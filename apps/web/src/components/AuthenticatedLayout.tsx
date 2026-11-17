@@ -4,7 +4,7 @@ import { AppShell } from './AppShell';
 
 const DEMO_SCHOLAR_USER = {
   id: 'demo-scholar',
-  username: '科研工作台 (演示)',
+  username: '访客体验模式',
   createdAt: '2026-11-17T00:00:00Z',
 };
 

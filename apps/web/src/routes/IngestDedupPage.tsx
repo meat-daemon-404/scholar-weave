@@ -77,10 +77,10 @@ export function IngestDedupPage() {
     <div className="flex flex-col gap-5">
       <section className="zhicheng-card">
         <span className="rounded-[var(--r-pill)] bg-gold-wash px-3 py-1 text-xs font-semibold text-gold-ink">
-          Module 1 · PDF 解析、扫描件 OCR 与语义去重
+          文献解析与去重
         </span>
         <h1 className="mt-2 text-2xl font-bold text-ink">
-          跨版本去重 (1706.03762v1 vs v7)、扫描件 OCR 与长教材分层分块
+          同源版本比对、扫描件 OCR 与长教材分块
         </h1>
         <div className="mt-4 flex flex-wrap gap-2">
           {[

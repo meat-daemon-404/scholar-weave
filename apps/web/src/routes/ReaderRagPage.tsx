@@ -53,10 +53,10 @@ export function ReaderRagPage() {
     <div className="flex flex-col gap-5">
       <section className="zhicheng-card">
         <span className="rounded-[var(--r-pill)] bg-gold-wash px-3 py-1 text-xs font-semibold text-gold-ink">
-          Module 2 & 3 · 版式感知双向跳转 + 抗幻觉 RAG 行级溯源
+          双语精读与问答核验
         </span>
         <h1 className="mt-2 text-2xl font-bold text-ink">
-          正文 [n] ↔ References 双向精准跳转、双语对照与抗幻觉核验
+          引文 [n] 双向跳转、中英对照与原文出处核验
         </h1>
       </section>
 

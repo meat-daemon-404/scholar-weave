@@ -17,6 +17,6 @@ describe('GET /api/health', () => {
     expect(body.version).toBeTruthy();
     expect(body.commit).toBeTruthy();
     expect(body.rulesetEngine).toBe('kernel-v1.0.0');
-    expect(body.env).toBe('preview');
+    expect(body.env).toBe('production');
   });
 });

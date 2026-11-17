@@ -45,10 +45,10 @@ export function DiscoveryGraphPage() {
     <div className="flex flex-col gap-5">
       <section className="zhicheng-card">
         <span className="rounded-[var(--r-pill)] bg-gold-wash px-3 py-1 text-xs font-semibold text-gold-ink">
-          Module 4 & 5 · arXiv 动态检索推荐 + 局域引用图谱 / Future Work
+          选题发现与引用图谱
         </span>
         <h1 className="mt-2 text-2xl font-bold text-ink">
-          结合专业课程画像的 arXiv 推荐与 Swanson 交叉空白发现
+          arXiv 个性化推荐与引用脉络 / 后续方向梳理
         </h1>
       </section>
 

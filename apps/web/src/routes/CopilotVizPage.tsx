@@ -25,10 +25,10 @@ export function CopilotVizPage() {
     <div className="flex flex-col gap-5">
       <section className="zhicheng-card">
         <span className="rounded-[var(--r-pill)] bg-gold-wash px-3 py-1 text-xs font-semibold text-gold-ink">
-          Module 6 · 学术写作与 CSV → SVG / TikZ / Mermaid 可视化 Copilot
+          写作自查与实验制图
         </span>
         <h1 className="mt-2 text-2xl font-bold text-ink">
-          实验数据一键生成出版级 SVG、LaTeX TikZ 与 Mermaid 图表及确定性双语图注
+          实验 CSV 一键出 SVG / TikZ / Mermaid 配图与图注
         </h1>
       </section>
 

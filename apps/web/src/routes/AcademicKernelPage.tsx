@@ -164,13 +164,13 @@ export function AcademicKernelPage() {
     <div className="flex flex-col gap-5">
       <section className="zhicheng-card">
         <span className="rounded-[var(--r-pill)] bg-gold-wash px-3 py-1 text-xs font-semibold text-gold-ink">
-          融合基座 · @zhicheng/kernel 确定性学业核对引擎
+          培养方案核对
         </span>
         <h1 className="mt-2 text-2xl font-bold text-ink">
-          12 条培养方案规则校验、先修链检测与科研课程关联
+          学分进度核算与排课规则实时体检
         </h1>
         <p className="mt-1 mb-0 text-sm text-ink-2">
-          来自「织程 zhicheng-next」的纯 TypeScript 零 IO 内核，即时重算学分缺口、先修冲突与开课奇偶学期校验；调整下方排课学期即可触发实时重校。
+          选课调整后会按 12 条培养方案规则即时重算学分缺口、先修课顺序和开课学期限制，并把专业课背景同步给文献推荐。
         </p>
         <div className="mt-4">
           <WarpWeftProgress completedTerms={2} currentTerm={3} totalTerms={8} />

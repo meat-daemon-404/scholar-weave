@@ -11,12 +11,12 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: '/', label: '总览驾驶舱', mobileTab: true },
-  { to: '/ingest', label: 'M1 解析去重', mobileTab: true },
-  { to: '/reader', label: 'M2/3 阅读溯源', mobileTab: true },
-  { to: '/discovery', label: 'M4/5 推荐图谱', mobileTab: true },
-  { to: '/copilot', label: 'M6 写作制图', mobileTab: true },
-  { to: '/plan', label: '学业核对内核' },
+  { to: '/', label: '总览', mobileTab: true },
+  { to: '/ingest', label: '文献解析', mobileTab: true },
+  { to: '/reader', label: '精读问答', mobileTab: true },
+  { to: '/discovery', label: '发现图谱', mobileTab: true },
+  { to: '/copilot', label: '写作制图', mobileTab: true },
+  { to: '/plan', label: '学业核对' },
 ];
 
 interface AppShellProps {
@@ -72,7 +72,7 @@ export function AppShell({ user, children }: AppShellProps) {
               <XiaoZhiMascot size={40} />
               <div>
                 <div className="brand-wordmark text-2xl font-bold leading-tight">智阅织程</div>
-                <div className="text-xs text-ink-3">ScholarWeave · AI4S 科研内核</div>
+                <div className="text-xs text-ink-3">科研阅读与写作助手</div>
               </div>
             </Link>
 
@@ -111,14 +111,23 @@ export function AppShell({ user, children }: AppShellProps) {
               <div className="mb-3 truncate text-sm font-medium text-ink">
                 {user.username}
               </div>
-              <button
-                type="button"
-                onClick={handleLogout}
-                disabled={logout.isPending}
-                className="min-h-11 w-full rounded-[var(--r-sm)] border border-line bg-bg-soft px-3 text-sm font-medium text-ink-2 transition-colors hover:bg-gold-wash hover:text-gold-ink"
-              >
-                {logout.isPending ? '退出中…' : '退出登录'}
-              </button>
+              {user.id === 'demo-scholar' ? (
+                <Link
+                  to="/login"
+                  className="flex min-h-11 w-full items-center justify-center rounded-[var(--r-sm)] border border-line bg-bg-soft px-3 text-sm font-medium text-ink-2 no-underline transition-colors hover:bg-gold-wash hover:text-gold-ink"
+                >
+                  登录 / 保存进度
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  disabled={logout.isPending}
+                  className="min-h-11 w-full rounded-[var(--r-sm)] border border-line bg-bg-soft px-3 text-sm font-medium text-ink-2 transition-colors hover:bg-gold-wash hover:text-gold-ink"
+                >
+                  {logout.isPending ? '退出中…' : '退出登录'}
+                </button>
+              )}
             </div>
           </div>
         </aside>
@@ -139,13 +148,13 @@ export function AppShell({ user, children }: AppShellProps) {
               </div>
             </div>
             <p className="m-0 rounded-[var(--r-md)] bg-bg-soft p-4 text-sm leading-relaxed text-ink-2">
-              双核引擎已就绪：导入论文 PDF 即可完成双栏解析、语义去重、行级溯源问答与科研制图。
+              把论文拖进来，就能分栏整理、去重对比、按页追问，也能把实验数据直接画成期刊配图。
             </p>
             <Link
               to="/reader"
               className="flex min-h-12 items-center justify-center rounded-[var(--r-pill)] bg-gold-fill-deep px-4 text-sm font-semibold text-white no-underline transition-opacity hover:opacity-95"
             >
-              进入阅读与溯源
+              开始精读论文
             </Link>
           </div>
         </aside>

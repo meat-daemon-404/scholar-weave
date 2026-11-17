@@ -11,7 +11,6 @@ import {
   hierarchicalChunk,
   runVizCopilot,
 } from '@scholarweave/research-engine';
-import { WarpWeftProgress } from '../components/WarpWeftProgress';
 
 export function ResearchHomePage() {
   const dedup = comparePaperVersions(DEMO_PAPER_V1, DEMO_PAPER_V7);
@@ -23,38 +22,38 @@ export function ResearchHomePage() {
   const modules = [
     {
       to: '/ingest' as const,
-      tag: 'M1 · 解析与去重',
-      title: 'PDF 双栏解析、扫描件 OCR 与跨版本语义去重',
-      desc: '支持真实 PDF 上传（pdf.js 双栏重排 + Tesseract.js 本地 OCR），内置 1706.03762v1 vs v7 语义去重与 541 页教材分层分块。',
-      stat: `v1/v7 相似度 ${(dedup.textSimilarity * 100).toFixed(1)}% · ${dedup.summary.addedParagraphs} 处新增`,
+      tag: '文献解析与去重',
+      title: 'PDF 双栏阅读重排、扫描件 OCR 与版本对比',
+      desc: '直接上传论文 PDF 按双栏顺序提取正文，自动比对 v1/v7 修订差异并跳过重复入库，长教材按章节与页码切分。',
+      stat: `v1/v7 相似度 ${(dedup.textSimilarity * 100).toFixed(1)}% · 新增 ${dedup.summary.addedParagraphs} 段`,
     },
     {
       to: '/reader' as const,
-      tag: 'M2 & M3 · 阅读与溯源',
-      title: '版式感知双向跳转 & 抗幻觉 RAG 行级溯源',
-      desc: '正文 [n] 与 References 双向精准跳转、中英双语对照、KaTeX 公式渲染，以及数字/引用防幻觉核验。',
-      stat: `${refs.references.length} 条参考文献 · ${refs.occurrences.length} 处正文引用锚点`,
+      tag: '双语精读与问答',
+      title: '正文 [n] 双向跳转 & 有据可查的文献问答',
+      desc: '中英对照阅读配高清公式渲染，点引文标号直达参考文献并可反查原句；问答逐条核对原文数字，不瞎编、不凑数。',
+      stat: `${refs.references.length} 条参考文献 · ${refs.occurrences.length} 处正文引用`,
     },
     {
       to: '/discovery' as const,
-      tag: 'M4 & M5 · 推荐与图谱',
-      title: 'arXiv 动态推荐 & 局域引用图谱 / Future Work',
-      desc: '结合专业课程与文献库兴趣对 arXiv 论文可解释打分，并用 Swanson 桥接算法自动发现未直连的交叉研究空白。',
-      stat: `${graph.nodes.length} 篇图谱节点 · ${graph.futureWorkBridges.length} 个交叉方向`,
+      tag: '选题发现与图谱',
+      title: 'arXiv 论文推荐 & 引用网络与后续方向梳理',
+      desc: '结合你的专业课和在读文献筛选最新 arXiv 论文，画出引用脉络图，顺带标出还没人串联起来的交叉研究空白。',
+      stat: `${graph.nodes.length} 篇核心文献 · ${graph.futureWorkBridges.length} 个切入点`,
     },
     {
       to: '/copilot' as const,
-      tag: 'M6 · 写作与制图',
-      title: '学术写作蓝图自查 & CSV → SVG / TikZ / Mermaid',
-      desc: '粘贴实验 CSV 数据，确定性计算均值/标准差并一键生成 Nature/IEEE 风格 SVG、LaTeX TikZ 与 Mermaid 图表及双语图注。',
-      stat: `${viz.stats.length} 项统计指标 · 三端代码同步导出`,
+      tag: '写作与实验制图',
+      title: '论文结构自查 & CSV 一键出 SVG / TikZ / Mermaid',
+      desc: '把消融实验表格粘进来，自动算好均值和标准差，同步生成期刊矢量图、Overleaf 代码与中英双语图注。',
+      stat: `${viz.stats.length} 项实验指标 · 三种格式同步导出`,
     },
     {
       to: '/plan' as const,
-      tag: '双轨基座 · @zhicheng/kernel',
-      title: '确定性学业核对与 12 条培养方案规则校验',
-      desc: '保留「模型负责听懂，内核负责算对」的确定性计算内核，将课程先修/学分结构与科研方向推荐打通。',
-      stat: `当前教材索引 ${textbookChunks.length} 分块 · 12 条规则就绪`,
+      tag: '培养方案核对',
+      title: '学分进度核算与排课规则实时体检',
+      desc: '选课调整后立刻核对先修课顺序、开课学期和学分缺口，把专业基础课与科研方向连成一条线。',
+      stat: `教材索引 ${textbookChunks.length} 段 · 12 条核对规则`,
     },
   ];
 
@@ -63,23 +62,18 @@ export function ResearchHomePage() {
       <section className="zhicheng-card">
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <span className="rounded-[var(--r-pill)] bg-gold-wash px-3 py-1 text-xs font-semibold text-gold-ink">
-            智阅织程 ScholarWeave · 双核融合体
+            智阅织程 ScholarWeave
           </span>
           <span className="rounded-[var(--r-pill)] bg-teal-wash px-3 py-1 text-xs font-semibold text-teal">
-            模型负责听懂 · 内核负责算对
+            算得准 · 找得到原文 · 不编数字
           </span>
         </div>
         <h1 className="m-0 text-2xl font-bold tracking-tight text-ink sm:text-3xl">
-          全流程 AI4S 科研助手与确定性学业核对工作台
+          从读懂第一篇论文，到画出你的实验配图
         </h1>
-        <p className="mt-2 max-w-3xl text-sm leading-relaxed text-ink-2">
-          融合「智阅矩阵 ScholarMatrix」的 PDF 双栏解析、本地 OCR、LCS 行级溯源、引用网络与出版级制图引擎，
-          以及「织程 zhicheng-next」的 TypeScript 严格类型单仓、Hono + D1 边缘架构与确定性校验内核，
-          覆盖从文献摄取、抗幻觉问答、双向精读到实验可视化的完整科研闭环。
+        <p className="mt-2 mb-0 max-w-2xl text-sm leading-relaxed text-ink-2">
+          读论文怕双栏乱序、怕长书翻不到重点、更怕模型随口编出个漂亮数字。这里把论文解析、双语精读、出处核验、引用梳理和实验制图放在一张桌面上，每一步都有原文和确定性计算兜底。
         </p>
-        <div className="mt-4">
-          <WarpWeftProgress completedTerms={5} currentTerm={6} totalTerms={6} />
-        </div>
       </section>
 
       <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -98,7 +92,7 @@ export function ResearchHomePage() {
             </div>
             <div className="flex items-center justify-between border-t border-line pt-3 text-xs font-medium text-teal">
               <span>{m.stat}</span>
-              <span>进入模块 →</span>
+              <span>打开 →</span>
             </div>
           </Link>
         ))}
