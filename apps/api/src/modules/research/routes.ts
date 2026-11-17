@@ -17,6 +17,7 @@ import {
   comparePaperVersions,
   hierarchicalChunk,
   planOcrPages,
+  runResearchAgent,
   runVizCopilot,
   scoreArxivRecommendations,
 } from '@scholarweave/research-engine';
@@ -68,6 +69,13 @@ const vizSchema = z.object({
   theme: z.enum(['nature', 'science', 'ieee', 'okabeIto']).optional(),
   yCol: z.string().optional(),
   draft: z.string().optional(),
+});
+
+const agentSchema = z.object({
+  goal: z.string().min(1),
+  csv: z.string().optional(),
+  claimToVerify: z.string().optional(),
+  major: z.string().optional(),
 });
 
 const SAMPLE_SNAPSHOT: StudentSnapshot = {
@@ -241,6 +249,15 @@ export const researchRoutes = new Hono<{ Bindings: Env; Variables: AppVariables 
     });
     const writingAudit = body.draft ? auditWritingDraft(body.draft) : null;
     return c.json({ ok: true, data: { ...viz, writingAudit } });
+  })
+  .post('/agent', validateJson(agentSchema), (c) => {
+    const body = c.req.valid('json');
+    const result = runResearchAgent(body.goal, {
+      csv: body.csv,
+      claimToVerify: body.claimToVerify,
+      major: body.major,
+    });
+    return c.json({ ok: true, data: result });
   })
   .get('/academic-audit', (c) => {
     const audit = auditProgram(SAMPLE_SNAPSHOT, SAMPLE_PLAN);

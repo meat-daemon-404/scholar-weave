@@ -18,6 +18,7 @@ import {
   orderLines,
   planOcrPages,
   runVizCopilot,
+  runResearchAgent,
   scoreArxivRecommendations,
   verifyClaimAgainstSources,
 } from '../src/index';
@@ -115,5 +116,16 @@ describe('research-engine: id=10040 core modules', () => {
     const audit = auditWritingDraft('## 1. Introduction\nWe study attention [1].\n## 2. Methodology\nDetails [2].');
     expect(audit.matchedSections.length).toBe(2);
     expect(audit.citationCount).toBe(2);
+  });
+
+  it('runs multi-step Research Agent loop with tool planning and anti-hallucination reflection', () => {
+    const res = runResearchAgent('请帮我把 v1 和 v7 去重，查 Transformer 的 BLEU 分数，并画出消融实验图和后续研究方向');
+    expect(res.plannedTools).toContain('dedup_versions');
+    expect(res.plannedTools).toContain('viz_copilot');
+    expect(res.plannedTools).toContain('citation_graph');
+    expect(res.recalledAntibodies.length).toBeGreaterThanOrEqual(1);
+    expect(res.steps.some((s) => s.phase === 'immune')).toBe(true);
+    expect(res.steps.some((s) => s.phase === 'reflection')).toBe(true);
+    expect(res.svgArtifact).toContain('<svg');
   });
 });
