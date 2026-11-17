@@ -1,0 +1,9 @@
+module_code,module_name,parent_code,required_credits,select_rule,choose_n,source_page
+GEN,通识教育,,45.5,all,,3
+GEN-REQ,通识必修,GEN,37.5,all,,3
+GEN-EL,通识选修,GEN,8.0,credits,,3
+MAJ,专业教育,,62.5,all,,4
+MAJ-BASE,专业基础,MAJ,24.0,all,,4
+MAJ-REQ,专业核心,MAJ,26.5,all,,5
+MAJ-SEL,专业选修（5选3）,MAJ,12.0,choose_n,3,6
+PRAC,实践教学,,39.0,all,,7

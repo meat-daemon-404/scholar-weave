@@ -1,0 +1,33 @@
+{
+  "name": "@zhicheng/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "wrangler dev --ip 127.0.0.1 --port 8788",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate:local": "wrangler d1 migrations apply zhicheng-next-preview-db --local",
+    "db:migrate:preview": "wrangler d1 migrations apply zhicheng-next-preview-db --remote",
+    "cf-typegen": "wrangler types",
+    "deploy:preview": "wrangler deploy"
+  },
+  "dependencies": {
+    "@hono/zod-validator": "^0.9.1",
+    "@scholarweave/research-engine": "workspace:*",
+    "@zhicheng/kernel": "workspace:*",
+    "@zhicheng/shared": "workspace:*",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^4.13.19",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.8.3",
+    "@cloudflare/workers-types": "^5.20261116.1",
+    "drizzle-kit": "^0.31.11",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.0",
+    "wrangler": "^4.163.0"
+  }
+}

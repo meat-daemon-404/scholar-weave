@@ -1,0 +1,9 @@
+node_modules
+dist
+coverage
+.wrangler
+apps/api/drizzle
+apps/api/src/build-info.generated.ts
+playwright-report
+test-results
+pnpm-lock.yaml

@@ -1,0 +1,4 @@
+# Copy to apps/api/.dev.vars for local wrangler dev (never commit .dev.vars)
+SESSION_SECRET=dev-session-secret-change-in-wrangler-secret
+ENCRYPTION_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+LLM_API_KEY=replace-with-local-dev-key

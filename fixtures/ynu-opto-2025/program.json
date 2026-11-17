@@ -1,0 +1,10 @@
+{
+  "school": "云南大学",
+  "major": "光电信息科学与工程",
+  "grade": 2025,
+  "version": "2025-fixture-v1",
+  "total_credits": 147,
+  "duration_terms": 8,
+  "default_max_credits": 28,
+  "note": "合成样板测试夹具：总学分 147、通识 45.5、专业教育 62.5 与「5选3」结构对齐 SPEC §6/§13；课程明细用于闭环测试，正式数据须以官方原件替换。"
+}

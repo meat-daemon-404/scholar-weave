@@ -1,0 +1,152 @@
+@import 'tailwindcss';
+@import './tokens.css';
+
+@theme {
+  --color-bg: var(--bg);
+  --color-bg-soft: var(--bg-soft);
+  --color-card: var(--card);
+  --color-gold: var(--gold);
+  --color-gold-soft: var(--gold-soft);
+  --color-gold-wash: var(--gold-wash);
+  --color-gold-ink: var(--gold-ink);
+  --color-gold-fill-deep: var(--gold-fill-deep);
+  --color-focus: var(--color-focus);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-teal: var(--teal);
+  --color-teal-wash: var(--teal-wash);
+  --color-warn: var(--warn);
+  --color-warn-wash: var(--warn-wash);
+  --color-ok: var(--ok);
+  --color-ok-ink: var(--ok-ink);
+  --color-ok-wash: var(--ok-wash);
+  --color-danger: var(--danger);
+  --color-danger-wash: var(--danger-wash);
+  --color-line: var(--line);
+  --color-line-field: var(--line-field);
+
+  --radius-lg: var(--r-lg);
+  --radius-md: var(--r-md);
+  --radius-sm: var(--r-sm);
+  --radius-pill: var(--r-pill);
+
+  --shadow-card: var(--shadow);
+  --shadow-strong: var(--shadow-strong);
+}
+
+@layer base {
+  html {
+    background-color: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    line-height: 1.5;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    min-block-size: 100dvh;
+    background-color: var(--bg);
+    color: var(--ink);
+    overflow-x: clip;
+  }
+
+  input,
+  select,
+  textarea,
+  button {
+    font: inherit;
+    color: inherit;
+  }
+
+  :where(a:any-link, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 3px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+}
+
+.brand-wordmark {
+  font-family: var(--font-serif);
+  letter-spacing: 0.06em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.zhicheng-card {
+  background-color: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+  padding: 28px;
+}
+
+@media (min-width: 1024px) {
+  .zhicheng-card {
+    padding: 32px;
+  }
+}
+
+.zhicheng-field {
+  min-block-size: 48px;
+  font-size: max(1rem, 1em);
+  background-color: var(--card);
+  border: 1.5px solid var(--line-field);
+  border-radius: var(--r-sm);
+  padding: 0.625rem 0.875rem;
+  inline-size: 100%;
+  box-sizing: border-box;
+}
+
+.zhicheng-field:is(:user-invalid, .user-invalid-fallback) {
+  border-color: var(--danger);
+  background-color: var(--danger-wash);
+}
+
+.zhicheng-field-error {
+  display: none;
+  color: var(--danger);
+  font-size: 0.875rem;
+  margin-block-start: 0.375rem;
+}
+
+.zhicheng-field:is(:user-invalid, .user-invalid-fallback) + .zhicheng-field-error,
+.zhicheng-input-wrap:has(.zhicheng-field:is(:user-invalid, .user-invalid-fallback))
+  + .zhicheng-field-error {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  inline-size: 1px !important;
+  block-size: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.skip-link:focus {
+  position: fixed;
+  inset-block-start: 0.75rem;
+  inset-inline-start: 0.75rem;
+  z-index: 60;
+  padding: 0.75rem 1rem;
+  border-radius: var(--r-sm);
+  background-color: var(--gold-fill-deep);
+  color: #ffffff;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+@media (forced-colors: active) {
+  [aria-current='page'] {
+    outline: 2px solid LinkText;
+  }
+}

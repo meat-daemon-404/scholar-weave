@@ -1,0 +1,8 @@
+course_code,weekday,period_from,period_to,weeks_from,weeks_to,parity
+CS2001,2,3,4,1,16,all
+GEN3005,2,3,4,1,16,odd
+OPT2002,4,3,4,1,16,odd
+OPT2001,3,5,6,1,16,all
+OPT3S03,3,5,6,1,16,all
+OPT3S05,4,1,2,1,16,even
+OPT3S02,4,1,2,1,16,odd

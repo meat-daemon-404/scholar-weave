@@ -1,0 +1,38 @@
+{
+  "name": "zhicheng-next",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.7.0",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "gen:build-info": "node scripts/gen-build-info.mjs",
+    "dev:api": "pnpm gen:build-info && pnpm --filter @zhicheng/api dev",
+    "dev:web": "pnpm --filter @zhicheng/web dev",
+    "build": "pnpm gen:build-info && pnpm --filter @zhicheng/web build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "pnpm --filter @zhicheng/kernel test && pnpm --filter @zhicheng/shared test && pnpm --filter @zhicheng/api test && pnpm --filter @zhicheng/web test",
+    "check": "pnpm gen:build-info && pnpm typecheck && pnpm lint && pnpm test",
+    "e2e": "playwright test",
+    "deploy:preview": "pnpm check && pnpm build && pnpm --filter @zhicheng/api deploy:preview && node --use-env-proxy scripts/verify-preview-health.mjs",
+    "deploy": "node -e \"console.error('Production deploy is locked until M6 approval (AGENTS.md #7). Use pnpm deploy:preview.'); process.exit(1)\""
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.6",
+    "eslint": "^10.15.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^17.14.0",
+    "prettier": "^3.10.1",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.72.2",
+    "vitest": "^5.1.0"
+  }
+}

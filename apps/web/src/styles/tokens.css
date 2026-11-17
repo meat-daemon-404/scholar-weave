@@ -1,0 +1,36 @@
+:root {
+  --bg: #F7EFE1;
+  --bg-soft: #FBF5EA;
+  --card: #FFFDF8;
+  --gold: #C08A2E;
+  --gold-soft: #E8C98D;
+  --gold-wash: #F6E7CB;
+  --gold-ink: #87601E;
+  --gold-fill-deep: #916822;
+  --color-focus: #8E6622;
+  --ink: #3A2E22;
+  --ink-2: #6E5F4C;
+  --ink-3: #75654F;
+  --teal: #2F5D5A;
+  --teal-wash: #E3EDEA;
+  --warn: #8E4D12;
+  --warn-wash: #F7E3CF;
+  --ok: #2F7D5A;
+  --ok-ink: #2A7052;
+  --ok-wash: #E3EFE8;
+  --danger: #A33A2E;
+  --danger-wash: #F7DEDA;
+  --line: #E7DCC8;
+  --line-field: #8F7E66;
+
+  --r-lg: 28px;
+  --r-md: 18px;
+  --r-sm: 10px;
+  --r-pill: 999px;
+
+  --shadow: 0 6px 24px rgba(122, 95, 55, 0.08);
+  --shadow-strong: 0 10px 32px rgba(122, 95, 55, 0.14);
+
+  --font-serif: 'Source Han Serif SC', 'Songti SC', 'Noto Serif CJK SC', serif;
+  --font-sans: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif;
+}

@@ -1,0 +1,4 @@
+target_code,group_label,logic,min_courses,required_code,min_score,allow_concurrent,source_page
+OPT2002,测试环路A,AND,1,OPT3001,,0,10
+OPT3001,测试环路B,AND,1,OPT3002,,0,10
+OPT3002,测试环路C,AND,1,OPT2002,,0,10

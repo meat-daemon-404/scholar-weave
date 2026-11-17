@@ -1,0 +1,39 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "zhicheng-next-preview",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-16",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "preview.zhicheng.app",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "APP_ENV": "preview",
+    "LLM_BASE_URL": "https://chatapi.weixin.qq.com/openai/v1",
+    "LLM_MODEL": "Deepseek-v4-flash"
+  },
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "zhicheng-next-preview-db",
+      "database_id": "9d85cdd6-7569-4f7a-a1e0-44256273ab58",
+      "migrations_dir": "drizzle"
+    }
+  ]
+}

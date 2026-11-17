@@ -1,0 +1,10 @@
+export const APP_NAME = '织程';
+export const APP_VERSION = '0.1.0';
+export const USERNAME_MIN_LENGTH = 2;
+export const USERNAME_MAX_LENGTH = 32;
+export const PASSWORD_MIN_LENGTH = 8;
+export const PASSWORD_MAX_LENGTH = 128;
+export const SESSION_COOKIE_NAME = 'zhicheng_session';
+export const SESSION_TTL_DAYS = 30;
+export const SESSION_TTL_SECONDS = SESSION_TTL_DAYS * 24 * 60 * 60;
+export const DEFAULT_DURATION_TERMS = 8;

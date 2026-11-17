@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.wrangler/
+.dev.vars
+.env
+.env.*
+!.dev.vars.example
+playwright-report/
+test-results/
+apps/api/src/build-info.generated.ts
+*.tsbuildinfo
+.DS_Store
+Thumbs.db
