@@ -14,10 +14,12 @@ import {
 
 export function IngestDedupPage() {
   const [activeTab, setActiveTab] = useState<'dedup' | 'ocr' | 'textbook' | 'upload'>('dedup');
-  const [uploadStatus, setUploadStatus] = useState('选择本地 PDF，按双栏顺序提取正文与公式');
+  const [uploadStatus, setUploadStatus] = useState('选择本地 PDF（支持双栏文献、扫描件自动 OCR 及 500+ 页长教材分层切片）');
   const [parsedPreview, setParsedPreview] = useState<{
     pageCount: number;
     mathLines: number;
+    ocrPagesRun: number;
+    chunksCount: number;
     sampleText: string;
   } | null>(null);
 
@@ -27,18 +29,23 @@ export function IngestDedupPage() {
 
   async function handlePdfUpload(file: File | undefined) {
     if (!file) return;
-    setUploadStatus(`正在解析 ${file.name}…`);
+    setUploadStatus(`正在读取 ${file.name}…`);
     try {
       const pdfjs = await import('pdfjs-dist');
       const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
       pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
       const buf = await file.arrayBuffer();
       const doc = await pdfjs.getDocument({ data: buf }).promise;
-      const maxPages = Math.min(doc.numPages, 5);
+
+      const maxPages = Math.min(doc.numPages, 600);
       let mathLines = 0;
-      const pageTexts: string[] = [];
+      const rawPages: Array<{ num: number; text: string }> = [];
 
       for (let p = 1; p <= maxPages; p++) {
+        if (p % 25 === 0) {
+          setUploadStatus(`正在解析第 ${p} / ${doc.numPages} 页…`);
+          await new Promise((r) => setTimeout(r, 0));
+        }
         const page = await doc.getPage(p);
         const content = await page.getTextContent();
         const lines: PdfTextLine[] = content.items
@@ -57,15 +64,59 @@ export function IngestDedupPage() {
         for (const l of ordered) {
           if (detectMath(l.str)) mathLines += 1;
         }
-        pageTexts.push(`[第 ${p} 页]\n${ordered.map((l) => l.str).join(' ')}`);
+        rawPages.push({ num: p, text: ordered.map((l) => l.str).join('\n') });
       }
+
+      // 扫描页自动规划并用 Tesseract.js 对前 3 页贫瘠页执行真实本地 OCR
+      const ocrTargets = planOcrPages(rawPages, { maxPages: 3 }).filter((t) => {
+        const pg = rawPages.find((r) => r.num === t.page);
+        return pg && pg.text.trim().length < 20;
+      });
+
+      let ocrPagesRun = 0;
+      if (ocrTargets.length > 0 && typeof document !== 'undefined') {
+        setUploadStatus(`检测到 ${ocrTargets.length} 个扫描/无文字层页面，启动本地 Tesseract OCR…`);
+        const { createWorker } = await import('tesseract.js');
+        const worker = await createWorker('eng');
+        try {
+          for (const target of ocrTargets) {
+            const page = await doc.getPage(target.page);
+            const viewport = page.getViewport({ scale: 1.5 });
+            const canvas = document.createElement('canvas');
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+              const ocrRes = await worker.recognize(canvas);
+              const idx = rawPages.findIndex((r) => r.num === target.page);
+              if (idx !== -1 && ocrRes.data.text.trim()) {
+                rawPages[idx] = { num: target.page, text: ocrRes.data.text.trim() };
+                ocrPagesRun += 1;
+              }
+            }
+          }
+        } finally {
+          await worker.terminate();
+        }
+      }
+
+      const fullJoined = rawPages.map((p) => p.text).join('\f');
+      const chunks = hierarchicalChunk(file.name, fullJoined);
 
       setParsedPreview({
         pageCount: doc.numPages,
         mathLines,
-        sampleText: pageTexts.join('\n\n').slice(0, 1800),
+        ocrPagesRun,
+        chunksCount: chunks.length,
+        sampleText: rawPages
+          .slice(0, 4)
+          .map((p) => `[第 ${p.num} 页]\n${p.text.slice(0, 500)}`)
+          .join('\n\n'),
       });
-      setUploadStatus(`共 ${doc.numPages} 页（已提取前 ${maxPages} 页，含 ${mathLines} 条公式特征行）`);
+      setUploadStatus(
+        `解析完成：共 ${doc.numPages} 页 · 分层切片 ${chunks.length} 块 · 公式特征行 ${mathLines}${ocrPagesRun ? ` · 已完成 ${ocrPagesRun} 页本地 OCR` : ''}`,
+      );
     } catch (err) {
       setUploadStatus(`解析失败：${err instanceof Error ? err.message : String(err)}`);
     }
@@ -88,8 +139,8 @@ export function IngestDedupPage() {
               onClick={() => setActiveTab(tab.id as typeof activeTab)}
               className={
                 activeTab === tab.id
-                  ? 'rounded-full bg-gold-ink px-3.5 py-1.5 text-xs font-semibold text-white'
-                  : 'rounded-full border border-line bg-card px-3.5 py-1.5 text-xs text-ink-2 hover:bg-gold-wash'
+                  ? 'rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-black'
+                  : 'rounded-full border border-line bg-card px-3.5 py-1.5 text-xs text-ink-2 hover:text-ink'
               }
             >
               {tab.label}
@@ -134,7 +185,7 @@ export function IngestDedupPage() {
 
       {activeTab === 'ocr' && (
         <section className="zhicheng-card flex flex-col gap-3">
-          <p className="m-0 text-xs text-ink-2">仅对首页和文字层不足 20 字的页面执行本地识别，跳过已有文字层的页面。</p>
+          <p className="m-0 text-xs text-ink-2">仅对首页和文字层不足 20 字的页面执行本地识别，跳过已有文字层的页面；切换到「上传 PDF」可直接上传真实扫描件验证。</p>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {ocrPlan.map((p) => (
               <div key={p.page} className="rounded-xl border border-line bg-bg-soft p-3 text-xs">

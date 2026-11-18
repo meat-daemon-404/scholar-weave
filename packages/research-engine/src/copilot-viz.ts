@@ -9,6 +9,7 @@
  */
 
 export type FigureTheme = 'nature' | 'science' | 'ieee' | 'okabeIto';
+export type ChartKind = 'bar' | 'line';
 
 export interface CsvDataset {
   headers: string[];
@@ -121,9 +122,10 @@ function escapeXml(s: string): string {
 /** 生成出版级 SVG（白底、仅左/下坐标轴、无顶部右侧边框、色盲友好配色） */
 export function buildPublicationChartSvg(
   dataset: CsvDataset,
-  opts: { title?: string; theme?: FigureTheme; yCol?: string } = {},
+  opts: { title?: string; theme?: FigureTheme; yCol?: string; chartKind?: ChartKind } = {},
 ): string {
   const theme = opts.theme ?? 'nature';
+  const chartKind = opts.chartKind ?? 'bar';
   const palette = THEME_PALETTES[theme];
   const yCol = opts.yCol && dataset.numericColumns.includes(opts.yCol)
     ? opts.yCol
@@ -147,21 +149,42 @@ export function buildPublicationChartSvg(
   const barSlot = plotW / dataset.rows.length;
   const barW = Math.min(48, barSlot * 0.62);
 
-  const bars = dataset.rows
-    .map((row, idx) => {
+  let marksSvg: string;
+  if (chartKind === 'line') {
+    const pts = dataset.rows.map((row, idx) => {
       const val = Number(row[yCol]);
+      const cx = pad.left + idx * barSlot + barSlot / 2;
+      const cy = pad.top + plotH - ((val - minVal) / range) * plotH;
       const label = String(row[dataset.labelColumn] ?? idx + 1);
-      const h = ((val - minVal) / range) * plotH;
-      const x = pad.left + idx * barSlot + (barSlot - barW) / 2;
-      const y = pad.top + plotH - h;
-      const color = palette[idx % palette.length];
-      return [
-        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${color}" rx="2" />`,
-        `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" font-size="11" fill="#1e293b">${val}</text>`,
-        `<text x="${(x + barW / 2).toFixed(1)}" y="${pad.top + plotH + 18}" text-anchor="middle" font-size="11" fill="#334155">${escapeXml(label.slice(0, 14))}</text>`,
-      ].join('');
-    })
-    .join('\n  ');
+      return { cx, cy, val, label, color: palette[idx % palette.length] ?? '#0072B2' };
+    });
+    const pathD = pts.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.cx.toFixed(1)} ${pt.cy.toFixed(1)}`).join(' ');
+    marksSvg = [
+      `<path d="${pathD}" fill="none" stroke="${palette[0] ?? '#0072B2'}" stroke-width="2.5" stroke-linejoin="round" />`,
+      ...pts.map(
+        (pt) =>
+          `<circle cx="${pt.cx.toFixed(1)}" cy="${pt.cy.toFixed(1)}" r="5" fill="${pt.color}" stroke="#ffffff" stroke-width="1.5" />` +
+          `<text x="${pt.cx.toFixed(1)}" y="${(pt.cy - 10).toFixed(1)}" text-anchor="middle" font-size="11" fill="#1e293b">${pt.val}</text>` +
+          `<text x="${pt.cx.toFixed(1)}" y="${pad.top + plotH + 18}" text-anchor="middle" font-size="11" fill="#334155">${escapeXml(pt.label.slice(0, 14))}</text>`,
+      ),
+    ].join('\n  ');
+  } else {
+    marksSvg = dataset.rows
+      .map((row, idx) => {
+        const val = Number(row[yCol]);
+        const label = String(row[dataset.labelColumn] ?? idx + 1);
+        const h = ((val - minVal) / range) * plotH;
+        const x = pad.left + idx * barSlot + (barSlot - barW) / 2;
+        const y = pad.top + plotH - h;
+        const color = palette[idx % palette.length];
+        return [
+          `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${color}" rx="2" />`,
+          `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" font-size="11" fill="#1e293b">${val}</text>`,
+          `<text x="${(x + barW / 2).toFixed(1)}" y="${pad.top + plotH + 18}" text-anchor="middle" font-size="11" fill="#334155">${escapeXml(label.slice(0, 14))}</text>`,
+        ].join('');
+      })
+      .join('\n  ');
+  }
 
   const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
     const val = minVal + t * range;
@@ -179,7 +202,7 @@ export function buildPublicationChartSvg(
     `  ${yTicks.join('\n  ')}`,
     `  <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + plotH}" stroke="#0f172a" stroke-width="1.2" />`,
     `  <line x1="${pad.left}" y1="${pad.top + plotH}" x2="${pad.left + plotW}" y2="${pad.top + plotH}" stroke="#0f172a" stroke-width="1.2" />`,
-    `  ${bars}`,
+    `  ${marksSvg}`,
     `  <text x="${pad.left + plotW / 2}" y="${height - 12}" text-anchor="middle" font-size="12" fill="#0f172a">${escapeXml(dataset.labelColumn)}</text>`,
     `</svg>`,
   ].join('\n');
@@ -234,7 +257,7 @@ export function generateMermaidCode(dataset: CsvDataset, yCol?: string, title = 
 /** 一键运行 CSV -> SVG + TikZ + Mermaid + 确定性统计图注 Copilot */
 export function runVizCopilot(
   csvText: string,
-  opts: { title?: string; theme?: FigureTheme; yCol?: string } = {},
+  opts: { title?: string; theme?: FigureTheme; yCol?: string; chartKind?: ChartKind } = {},
 ): VizCopilotResult {
   const dataset = parseCsvDataset(csvText);
   const stats = computeColumnStats(dataset);
@@ -259,7 +282,7 @@ export function runVizCopilot(
   return {
     dataset,
     stats,
-    svg: buildPublicationChartSvg(dataset, { title, theme: opts.theme, yCol }),
+    svg: buildPublicationChartSvg(dataset, { title, theme: opts.theme, yCol, chartKind: opts.chartKind }),
     tikz: generateTikzCode(dataset, yCol, title),
     mermaid: generateMermaidCode(dataset, yCol, title),
     captionZh,

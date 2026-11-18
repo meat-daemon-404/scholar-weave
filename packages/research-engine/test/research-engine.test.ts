@@ -94,8 +94,8 @@ describe('research-engine: id=10040 core modules', () => {
 
   it('builds citation graph with Swanson Future Work bridges and scores arXiv recommendations', () => {
     const graph = buildCitationGraph(DEMO_GRAPH_PAPERS);
-    expect(graph.nodes.length).toBe(5);
-    expect(graph.edges.length).toBeGreaterThanOrEqual(4);
+    expect(graph.nodes.length).toBe(22);
+    expect(graph.edges.length).toBeGreaterThanOrEqual(20);
     expect(graph.futureWorkBridges.length).toBeGreaterThanOrEqual(1);
 
     const recs = scoreArxivRecommendations(DEMO_ARXIV_CANDIDATES, {
