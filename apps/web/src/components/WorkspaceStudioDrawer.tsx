@@ -1,0 +1,426 @@
+import { useState } from 'react';
+import type { ResearchAntibody } from '@scholarweave/research-engine';
+import { useWorkspace } from '../lib/workspace-store';
+
+interface WorkspaceStudioDrawerProps {
+  open: boolean;
+  initialTab?: 'llm' | 'immune' | 'audit';
+  onClose: () => void;
+}
+
+const LLM_PRESETS = [
+  { label: 'DeepSeek-V3', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { label: 'DeepSeek-R1', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-reasoner' },
+  { label: 'OpenAI GPT-4o', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { label: '通义千问 Qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  { label: '智谱 GLM-4', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
+];
+
+export function WorkspaceStudioDrawer({
+  open,
+  initialTab = 'llm',
+  onClose,
+}: WorkspaceStudioDrawerProps) {
+  const {
+    llmConfig,
+    setLlmConfig,
+    antibodies,
+    addAntibody,
+    removeAntibody,
+    resetAntibodies,
+    auditLogs,
+    clearAuditLogs,
+    papers,
+  } = useWorkspace();
+
+  const [tab, setTab] = useState<'llm' | 'immune' | 'audit'>(initialTab);
+  const [newTrigger, setNewTrigger] = useState('');
+  const [newAvoid, setNewAvoid] = useState('');
+  const [newPrescription, setNewPrescription] = useState('');
+  const [selectedAuditId, setSelectedAuditId] = useState<string | null>(null);
+
+  if (!open) return null;
+
+  const activeAudit = auditLogs.find((a) => a.id === selectedAuditId) ?? auditLogs[0] ?? null;
+
+  function handleAddAntibody() {
+    if (!newTrigger.trim() || !newAvoid.trim() || !newPrescription.trim()) return;
+    const ab: ResearchAntibody = {
+      id: `ab-custom-${Date.now().toString(36)}`,
+      triggers: newTrigger
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+      avoid: newAvoid.trim(),
+      prescription: newPrescription.trim(),
+      rubricScore: 92,
+      hits: 1,
+      source: 'distilled',
+    };
+    addAntibody(ab);
+    setNewTrigger('');
+    setNewAvoid('');
+    setNewPrescription('');
+  }
+
+  function exportAuditReport(format: 'md' | 'json') {
+    const content =
+      format === 'json'
+        ? JSON.stringify(
+            {
+              project: '智阅织程 ScholarWeave',
+              exportedAt: new Date().toISOString(),
+              papersCount: papers.length,
+              antibodiesCount: antibodies.length,
+              records: auditLogs,
+            },
+            null,
+            2,
+          )
+        : [
+            '# 智阅织程（ScholarWeave）Prompt 与抗幻觉审计报告',
+            '',
+            `- 导出时间：${new Date().toLocaleString('zh-CN')}`,
+            `- 当前文献库：${papers.length} 篇`,
+            `- 因果免疫规则：${antibodies.length} 条`,
+            `- 记录轮次：${auditLogs.length} 轮`,
+            '',
+            ...auditLogs.flatMap((rec, i) => [
+              `## ${i + 1}. ${rec.goal}`,
+              `- 时间：${rec.timestamp} · 模式：\`${rec.mode}\` · 模型：\`${rec.modelUsed}\` · 耗时：${rec.latencyMs}ms`,
+              `- 事实落地分：${(rec.groundednessScore * 100).toFixed(0)}% · 拦截未证实数字：${rec.unverifiedNumbersBlocked.length ? rec.unverifiedNumbersBlocked.join(', ') : '无'}`,
+              `- 规划工具链：${rec.plannedTools.join(' → ')}`,
+              '',
+              '### System Prompt (<immune_memory> + 原文证据)',
+              '```text',
+              rec.systemPrompt,
+              '```',
+              '',
+            ]),
+          ].join('\n');
+
+    const blob = new Blob([content], {
+      type: format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `scholarweave-prompt-audit.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="模型配置与 Prompt 审计台"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#181818] text-ink shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-bold text-white">科研引擎控制与审计台</span>
+            <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-ink-2">
+              {llmConfig.apiKey.trim() && llmConfig.mode !== 'deterministic'
+                ? `实时 LLM · ${llmConfig.model}`
+                : '本地确定性零幻觉引擎'}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg px-2 py-1 text-xs text-ink-3 hover:bg-white/10 hover:text-ink"
+          >
+            关闭 ✕
+          </button>
+        </div>
+
+        <div className="flex gap-1.5 border-b border-white/[0.08] px-5 py-2.5">
+          {[
+            { id: 'llm', label: '模型配置 (BYOK)' },
+            { id: 'immune', label: `因果免疫库 (${antibodies.length})` },
+            { id: 'audit', label: `Prompt 审计台 (${auditLogs.length})` },
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id as typeof tab)}
+              className={
+                tab === item.id
+                  ? 'rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black'
+                  : 'rounded-full border border-white/10 bg-white/[0.04] px-3.5 py-1 text-xs text-ink-2 hover:text-ink'
+              }
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5">
+          {tab === 'llm' && (
+            <div className="flex flex-col gap-4 text-xs">
+              <p className="m-0 leading-relaxed text-ink-2">
+                支持接入任意 OpenAI 兼容大模型（DeepSeek-V3/R1、GPT-4o、通义千问等）。API Key
+                仅保存在当前浏览器的 <code>localStorage</code>，通过流式代理直连上游，绝不落盘服务器；不填 Key
+                时自动无缝运行本地零幻觉确定性科研引擎。
+              </p>
+
+              <div className="flex flex-wrap gap-1.5">
+                {LLM_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() =>
+                      setLlmConfig({
+                        ...llmConfig,
+                        baseUrl: preset.baseUrl,
+                        model: preset.model,
+                        mode: 'auto',
+                      })
+                    }
+                    className="rounded-full border border-line bg-bg-soft px-3 py-1 text-[11px] text-ink-2 hover:border-white/30 hover:text-ink"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="flex flex-col gap-1 text-ink-2">
+                  <span>推理模式</span>
+                  <select
+                    value={llmConfig.mode}
+                    onChange={(e) =>
+                      setLlmConfig({
+                        ...llmConfig,
+                        mode: e.target.value as 'auto' | 'byok' | 'deterministic',
+                      })
+                    }
+                    className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"
+                  >
+                    <option value="auto">自动（配置 Key 时流式调用 LLM + 确定性防幻觉复核）</option>
+                    <option value="deterministic">纯离线确定性引擎（零 API 成本，毫秒响应）</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1 text-ink-2">
+                  <span>模型名称 (Model)</span>
+                  <input
+                    value={llmConfig.model}
+                    onChange={(e) => setLlmConfig({ ...llmConfig, model: e.target.value })}
+                    placeholder="deepseek-chat"
+                    className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 text-ink-2 sm:col-span-2">
+                  <span>兼容 API Base URL</span>
+                  <input
+                    value={llmConfig.baseUrl}
+                    onChange={(e) => setLlmConfig({ ...llmConfig, baseUrl: e.target.value })}
+                    placeholder="https://api.deepseek.com/v1"
+                    className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"
+                  />
+                </label>
+
+                <label className="flex flex-col gap-1 text-ink-2 sm:col-span-2">
+                  <span>API Key（仅存本机浏览器，留空即使用离线确定性引擎）</span>
+                  <input
+                    type="password"
+                    value={llmConfig.apiKey}
+                    onChange={(e) => setLlmConfig({ ...llmConfig, apiKey: e.target.value })}
+                    placeholder="sk-..."
+                    className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+
+          {tab === 'immune' && (
+            <div className="flex flex-col gap-4 text-xs">
+              <div className="flex items-center justify-between">
+                <p className="m-0 text-ink-2">
+                  每次拦截未证实数字或越界结论后，系统会自动蒸馏新的因果规则（触发词 → 避坑 → 处方），在后续推理前自动注入
+                  <code>&lt;immune_memory&gt;</code>。
+                </p>
+                <button
+                  type="button"
+                  onClick={resetAntibodies}
+                  className="shrink-0 rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-[11px] text-ink-2 hover:text-ink"
+                >
+                  恢复默认规则
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 rounded-xl border border-line bg-bg-soft p-3 sm:grid-cols-3">
+                <input
+                  value={newTrigger}
+                  onChange={(e) => setNewTrigger(e.target.value)}
+                  placeholder="触发关键词（空格或逗号分隔）"
+                  className="rounded-lg border border-line-field bg-card px-2.5 py-1.5 text-xs text-ink"
+                />
+                <input
+                  value={newAvoid}
+                  onChange={(e) => setNewAvoid(e.target.value)}
+                  placeholder="避坑行为（Avoid）"
+                  className="rounded-lg border border-line-field bg-card px-2.5 py-1.5 text-xs text-ink"
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    value={newPrescription}
+                    onChange={(e) => setNewPrescription(e.target.value)}
+                    placeholder="标准处方（Prescription）"
+                    className="min-w-0 flex-1 rounded-lg border border-line-field bg-card px-2.5 py-1.5 text-xs text-ink"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddAntibody}
+                    className="shrink-0 rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-semibold text-black"
+                  >
+                    添加
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                {antibodies.map((ab) => (
+                  <div
+                    key={ab.id}
+                    className="flex items-start justify-between gap-3 rounded-xl border border-line bg-bg-soft p-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[11px] font-semibold text-white">{ab.id}</span>
+                        <span className="rounded bg-[#d4b475]/15 px-1.5 py-0.5 text-[10px] text-[#e9cf96]">
+                          评分 {ab.rubricScore}
+                        </span>
+                        <span className="text-[11px] text-ink-3">触发词：{ab.triggers.join(' / ')}</span>
+                      </div>
+                      <div className="mt-1 text-ink-2">
+                        <strong className="text-red-400">忌：</strong>
+                        {ab.avoid}
+                      </div>
+                      <div className="mt-0.5 text-ink">
+                        <strong className="text-[#7dd3a8]">宜：</strong>
+                        {ab.prescription}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => removeAntibody(ab.id)}
+                      className="rounded-lg border border-line bg-card px-2 py-1 text-[11px] text-ink-3 hover:text-danger"
+                    >
+                      删除
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tab === 'audit' && (
+            <div className="flex flex-col gap-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-ink-2">
+                  完整记录每次 Agent 调用的 System Prompt、唤醒的免疫记忆、工具轨迹与抗幻觉拦截结果（可直接导出用于答辩举证）。
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={auditLogs.length === 0}
+                    onClick={() => exportAuditReport('md')}
+                    className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black disabled:opacity-40"
+                  >
+                    导出 Markdown 报告
+                  </button>
+                  <button
+                    type="button"
+                    disabled={auditLogs.length === 0}
+                    onClick={() => exportAuditReport('json')}
+                    className="rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-[11px] text-ink-2 hover:text-ink disabled:opacity-40"
+                  >
+                    导出 JSON
+                  </button>
+                  {auditLogs.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearAuditLogs}
+                      className="rounded-lg border border-line bg-bg-soft px-2 py-1 text-[11px] text-ink-3 hover:text-danger"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {auditLogs.length === 0 ? (
+                <div className="rounded-xl border border-line bg-bg-soft p-6 text-center text-ink-3">
+                  尚无审计记录。在首页发起一次科研对话或点击任意 Bento 任务卡片，系统将自动生成完整的 Prompt 审计链路。
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                  <div className="flex flex-col gap-1.5 md:col-span-4">
+                    {auditLogs.map((rec) => (
+                      <button
+                        key={rec.id}
+                        type="button"
+                        onClick={() => setSelectedAuditId(rec.id)}
+                        className={`rounded-xl border p-2.5 text-left transition ${
+                          activeAudit?.id === rec.id
+                            ? 'border-white/30 bg-white/10 text-white'
+                            : 'border-line bg-bg-soft text-ink-2 hover:border-line-field'
+                        }`}
+                      >
+                        <div className="truncate font-semibold">{rec.goal}</div>
+                        <div className="mt-1 flex items-center justify-between text-[10px] text-ink-3">
+                          <span>{rec.modelUsed}</span>
+                          <span>{(rec.groundednessScore * 100).toFixed(0)}% 可信</span>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+
+                  {activeAudit && (
+                    <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-bg-soft p-3.5 md:col-span-8">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
+                        <strong className="text-white">{activeAudit.goal}</strong>
+                        <span className="text-[11px] text-ink-3">
+                          {activeAudit.mode} · {activeAudit.latencyMs}ms
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <span className="rounded bg-[#7dd3a8]/15 px-2 py-0.5 text-[10px] text-[#7dd3a8]">
+                          事实落地分 {(activeAudit.groundednessScore * 100).toFixed(0)}%
+                        </span>
+                        <span className="rounded bg-[#d4b475]/15 px-2 py-0.5 text-[10px] text-[#e9cf96]">
+                          唤醒免疫规则 {activeAudit.recalledAntibodies.length} 条
+                        </span>
+                        {activeAudit.unverifiedNumbersBlocked.length > 0 && (
+                          <span className="rounded bg-red-400/15 px-2 py-0.5 text-[10px] text-red-400">
+                            拦截虚假数字：{activeAudit.unverifiedNumbersBlocked.join(', ')}
+                          </span>
+                        )}
+                      </div>
+                      <div>
+                        <div className="mb-1 text-[11px] font-semibold text-ink-2">完整 System Prompt</div>
+                        <pre className="m-0 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-card p-2.5 font-mono text-[11px] text-ink-2">
+                          {activeAudit.systemPrompt}
+                        </pre>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

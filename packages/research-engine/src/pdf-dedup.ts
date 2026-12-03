@@ -71,6 +71,26 @@ export interface HierarchicalChunk {
   hasMath: boolean;
 }
 
+export interface OutlineNode {
+  id: string;
+  title: string;
+  level: 1 | 2 | 3;
+  page: number;
+}
+
+export interface ExtractedCaption {
+  kind: 'figure' | 'table';
+  label: string;
+  caption: string;
+  page: number;
+}
+
+export interface DuplicateMatch {
+  existingId: string;
+  existingTitle: string;
+  diff: PaperDedupResult;
+}
+
 /** 双栏阅读顺序重排：利用 x 中心直方图寻找栏间空隙，左栏自上而下接右栏自上而下 */
 export function orderLines(lines: PdfTextLine[]): PdfTextLine[] {
   if (lines.length < 6) {
@@ -365,4 +385,109 @@ export function hierarchicalChunk(
   }
 
   return chunks;
+}
+
+/** 从带 \f 分页符的论文/教材全文中提取层级标题树（TOC），供阅读器一键跳转 */
+export function extractOutlineTree(fullText: string): OutlineNode[] {
+  const rawPages = String(fullText || '').split('\f');
+  const nodes: OutlineNode[] = [];
+  const seen = new Set<string>();
+
+  for (let p = 0; p < rawPages.length; p++) {
+    const pageNum = p + 1;
+    const lines = (rawPages[p] ?? '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    for (const line of lines) {
+      if (line.length > 96) continue;
+      let level: 1 | 2 | 3 | null = null;
+      const cleanTitle = line.replace(/^#{1,4}\s*/, '');
+
+      if (/^(?:Chapter\s+\d+|第[一二三四五六七八九十\d]+章|Abstract|References|Bibliography|Appendix|参考文献)\b/i.test(cleanTitle)) {
+        level = 1;
+      } else if (/^\d+\s+[A-Z\u4e00-\u9fa5]/.test(cleanTitle)) {
+        level = 1;
+      } else if (/^\d+\.\d+\s+\S/.test(cleanTitle)) {
+        level = 2;
+      } else if (/^\d+\.\d+\.\d+\s+\S/.test(cleanTitle)) {
+        level = 3;
+      }
+
+      if (level) {
+        const key = `${pageNum}:${cleanTitle.toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          nodes.push({
+            id: `toc-${nodes.length + 1}`,
+            title: cleanTitle,
+            level,
+            page: pageNum,
+          });
+        }
+      }
+    }
+  }
+
+  return nodes;
+}
+
+/** 提取全文中的图表题注（Figure / Table / 图 / 表） */
+export function extractFiguresAndTables(fullText: string): ExtractedCaption[] {
+  const rawPages = String(fullText || '').split('\f');
+  const items: ExtractedCaption[] = [];
+
+  for (let p = 0; p < rawPages.length; p++) {
+    const pageNum = p + 1;
+    const lines = (rawPages[p] ?? '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    for (const line of lines) {
+      const figMatch = line.match(/^(Fig(?:ure)?\.?\s*\d+|图\s*\d+)[:.\s-]+(.+)$/i);
+      if (figMatch && figMatch[1] && figMatch[2]) {
+        items.push({
+          kind: 'figure',
+          label: figMatch[1].trim(),
+          caption: figMatch[2].trim().slice(0, 180),
+          page: pageNum,
+        });
+        continue;
+      }
+      const tabMatch = line.match(/^(Table\s*\d+|表\s*\d+)[:.\s-]+(.+)$/i);
+      if (tabMatch && tabMatch[1] && tabMatch[2]) {
+        items.push({
+          kind: 'table',
+          label: tabMatch[1].trim(),
+          caption: tabMatch[2].trim().slice(0, 180),
+          page: pageNum,
+        });
+      }
+    }
+  }
+
+  return items;
+}
+
+/** 上传新论文时自动扫描库内全部文献，检测语义重复/版本演进（如 v1 vs v7） */
+export function findDuplicateInLibrary(
+  candidate: PaperInput,
+  existingPapers: PaperInput[],
+): DuplicateMatch | null {
+  let best: DuplicateMatch | null = null;
+  for (const existing of existingPapers) {
+    if (existing.id === candidate.id) continue;
+    const diff = comparePaperVersions(existing, candidate);
+    if (!diff.isSameWork) continue;
+    if (!best || diff.textSimilarity > best.diff.textSimilarity) {
+      best = {
+        existingId: existing.id,
+        existingTitle: existing.title,
+        diff,
+      };
+    }
+  }
+  return best;
 }

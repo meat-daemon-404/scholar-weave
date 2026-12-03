@@ -250,6 +250,60 @@ export const researchRoutes = new Hono<{ Bindings: Env; Variables: AppVariables 
     const writingAudit = body.draft ? auditWritingDraft(body.draft) : null;
     return c.json({ ok: true, data: { ...viz, writingAudit } });
   })
+  .get('/arxiv/search', async (c) => {
+    const q = (c.req.query('q') ?? '').trim();
+    const maxRaw = Number(c.req.query('max') ?? '10');
+    const max = Number.isFinite(maxRaw) ? Math.min(Math.max(Math.floor(maxRaw), 1), 20) : 10;
+    if (!q) {
+      return c.json({ ok: false, error: 'Missing query parameter q' }, 400);
+    }
+    const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(q)}&start=0&max_results=${max}&sortBy=relevance`;
+    try {
+      const upstream = await fetch(url, {
+        headers: { 'User-Agent': 'ScholarWeave-Research-Agent/2.0' },
+      });
+      if (!upstream.ok) {
+        return c.json({ ok: false, error: `arXiv HTTP ${upstream.status}` }, 502);
+      }
+      const xml = await upstream.text();
+      const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) ?? [];
+      const data = entries
+        .map((entry) => {
+          const arxivId = (entry.match(/<id>([\s\S]*?)<\/id>/)?.[1] ?? '')
+            .replace(/^https?:\/\/arxiv\.org\/abs\//i, '')
+            .trim();
+          const title = (entry.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '').replace(/\s+/g, ' ').trim();
+          const abstract = (entry.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          const year = Number(entry.match(/<published>(\d{4})/)?.[1] ?? new Date().getFullYear());
+          const authors = Array.from(entry.matchAll(/<author>\s*<name>([\s\S]*?)<\/name>/g))
+            .map((m) => (m[1] ?? '').trim())
+            .filter(Boolean)
+            .slice(0, 6);
+          const categories = Array.from(
+            new Set(
+              Array.from(entry.matchAll(/<category[^>]*term="([^"]+)"/g))
+                .map((m) => m[1] ?? '')
+                .filter(Boolean),
+            ),
+          ).slice(0, 4);
+          return {
+            arxivId,
+            title,
+            authors,
+            year,
+            abstract,
+            categories,
+            pdfUrl: `https://arxiv.org/pdf/${arxivId}.pdf`,
+          };
+        })
+        .filter((item) => item.arxivId && item.title);
+      return c.json({ ok: true, query: q, count: data.length, data });
+    } catch (err) {
+      return c.json({ ok: false, error: err instanceof Error ? err.message : 'arXiv fetch failed' }, 502);
+    }
+  })
   .post('/agent', validateJson(agentSchema), (c) => {
     const body = c.req.valid('json');
     const result = runResearchAgent(body.goal, {

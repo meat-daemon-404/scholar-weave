@@ -2,6 +2,8 @@ import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import type { AuthUser } from '@zhicheng/shared';
 import { useLogoutMutation } from '../lib/auth';
+import { useWorkspace } from '../lib/workspace-store';
+import { WorkspaceStudioDrawer } from './WorkspaceStudioDrawer';
 
 interface NavItem {
   to: '/' | '/ingest' | '/reader' | '/discovery' | '/copilot' | '/plan';
@@ -28,7 +30,9 @@ export function AppShell({ user, children }: AppShellProps) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
   const logout = useLogoutMutation();
+  const { papers, antibodies, auditLogs, llmConfig } = useWorkspace();
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [studioOpen, setStudioOpen] = useState(false);
 
   const mobileTabs = NAV_ITEMS.filter((item) => item.mobileTab);
 
@@ -131,9 +135,23 @@ export function AppShell({ user, children }: AppShellProps) {
               <div className="mt-3 border-t border-white/[0.07] pt-3 px-2">
                 <div className="text-[11px] font-medium text-ink-3">科研工作区</div>
                 <div className="mt-2 rounded-lg border border-white/[0.06] bg-white/[0.03] px-2.5 py-2">
-                  <div className="text-xs font-medium text-ink">1706.03762 + UDL</div>
-                  <div className="mt-0.5 text-[11px] text-ink-3">已激活免疫记忆与原文溯源</div>
+                  <div className="text-xs font-medium text-ink">
+                    {papers.length} 篇文献 · {antibodies.length} 条规则
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-ink-3">
+                    {llmConfig.apiKey.trim() && llmConfig.mode !== 'deterministic'
+                      ? `LLM · ${llmConfig.model}`
+                      : '离线零幻觉引擎 · 就绪'}
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => setStudioOpen(true)}
+                  className="mt-2 flex min-h-8 w-full items-center justify-between rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 text-[11px] font-medium text-ink-2 transition-colors hover:bg-white/10 hover:text-ink"
+                >
+                  <span>模型与 Prompt 审计台</span>
+                  <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px]">{auditLogs.length}</span>
+                </button>
               </div>
             </>
           )}
@@ -176,7 +194,13 @@ export function AppShell({ user, children }: AppShellProps) {
             </span>
             <span className="text-sm font-bold">智阅织程</span>
           </Link>
-          <span className="text-xs text-ink-3">Research Agent</span>
+          <button
+            type="button"
+            onClick={() => setStudioOpen(true)}
+            className="rounded-full border border-white/10 bg-white/[0.05] px-2.5 py-1 text-[11px] text-ink-2"
+          >
+            模型 · 审计
+          </button>
         </header>
 
         <main
@@ -214,6 +238,7 @@ export function AppShell({ user, children }: AppShellProps) {
           })}
         </ul>
       </nav>
+      <WorkspaceStudioDrawer open={studioOpen} onClose={() => setStudioOpen(false)} />
     </div>
   );
 }

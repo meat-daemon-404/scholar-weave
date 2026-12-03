@@ -1,15 +1,28 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
-  SEED_RESEARCH_ANTIBODIES,
+  detectMath,
+  distillResearchAntibody,
+  orderLines,
+  parseArxivId,
   runResearchAgent,
+  verifyClaimAgainstSources,
   type AgentRunResult,
-  type ResearchAntibody,
+  type PdfPage,
+  type PdfTextLine,
 } from '@scholarweave/research-engine';
+import { WorkspaceStudioDrawer } from '../components/WorkspaceStudioDrawer';
+import { useWorkspace } from '../lib/workspace-store';
 
 interface ChatTurn {
   id: string;
   goal: string;
   result: AgentRunResult;
+  renderedAnswer: string;
+  visibleStepCount: number;
+  streaming: boolean;
+  mode: 'llm-grounded' | 'deterministic';
+  modelUsed: string;
+  postAuditBlocked: string[];
 }
 
 const BENTO_TASKS = {
@@ -22,28 +35,311 @@ const BENTO_TASKS = {
 };
 
 export function ResearchHomePage() {
+  const {
+    papers,
+    allChunks,
+    antibodies,
+    addAntibody,
+    addPaper,
+    llmConfig,
+    appendAuditLog,
+  } = useWorkspace();
+
   const [input, setInput] = useState('');
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [openTraceIds, setOpenTraceIds] = useState<Record<string, boolean>>({});
-  const [antibodies, setAntibodies] = useState<ResearchAntibody[]>(SEED_RESEARCH_ANTIBODIES);
+  const [attachedCsv, setAttachedCsv] = useState<{ name: string; content: string } | null>(null);
+  const [quickUploadMsg, setQuickUploadMsg] = useState<string | null>(null);
+  const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  function sendGoal(rawGoal: string) {
+  async function handleQuickFileUpload(file: File | undefined) {
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith('.csv')) {
+      const content = await file.text();
+      setAttachedCsv({ name: file.name, content });
+      setQuickUploadMsg(`已挂载实验数据 ${file.name}，下一轮绘图将直接使用该 CSV`);
+      return;
+    }
+
+    if (file.name.toLowerCase().endsWith('.pdf')) {
+      setQuickUploadMsg(`正在快速解析 ${file.name}…`);
+      try {
+        const pdfjs = await import('pdfjs-dist');
+        const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+        pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
+        const rawBuf = await file.arrayBuffer();
+        const storageBuf = rawBuf.slice(0);
+        const doc = await pdfjs.getDocument({ data: new Uint8Array(rawBuf) }).promise;
+        const maxPages = Math.min(doc.numPages, 200);
+        const parsedPages: PdfPage[] = [];
+        let mathLines = 0;
+
+        for (let p = 1; p <= maxPages; p++) {
+          const page = await doc.getPage(p);
+          const content = await page.getTextContent();
+          const lines: PdfTextLine[] = content.items
+            .filter(
+              (
+                item,
+              ): item is {
+                str: string;
+                transform: number[];
+                width: number;
+                height: number;
+                dir: string;
+                fontName: string;
+                hasEOL: boolean;
+              } => 'str' in item && 'transform' in item && typeof item.str === 'string' && item.str.trim().length > 0,
+            )
+            .map((item) => ({
+              str: item.str,
+              x: item.transform[4] ?? 0,
+              y: item.transform[5] ?? 0,
+              w: item.width ?? 0,
+              h: item.height ?? 0,
+            }));
+          const ordered = orderLines(lines);
+          for (const l of ordered) {
+            if (detectMath(l.str)) mathLines += 1;
+          }
+          parsedPages.push({ num: p, text: ordered.map((l) => l.str).join('\n'), lines: ordered });
+        }
+
+        const fullText = parsedPages.map((p) => p.text).join('\f');
+        const cleanTitle = file.name.replace(/\.pdf$/i, '');
+        const arxiv = parseArxivId(file.name) ?? parseArxivId(fullText.slice(0, 500));
+        const { paper, duplicate } = await addPaper(
+          {
+            id: `upload-${cleanTitle.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5.-]+/gi, '-')}-${Date.now().toString(36).slice(-4)}`,
+            title: cleanTitle,
+            arxivId: arxiv ? (arxiv.version !== undefined ? `${arxiv.base}v${arxiv.version}` : arxiv.base) : undefined,
+            year: new Date().getFullYear(),
+            pageCount: doc.numPages,
+            text: fullText,
+            pages: parsedPages,
+            mathLines,
+            ocrPagesRun: 0,
+            hasBinary: true,
+            source: 'upload',
+          },
+          storageBuf,
+        );
+        setQuickUploadMsg(
+          duplicate
+            ? `已入库「${paper.title}」（${doc.numPages} 页，检测到与「${duplicate.existingTitle}」同源，可在文献解析页合并）`
+            : `已入库「${paper.title}」（${doc.numPages} 页 · ${paper.chunks.length} 切片），现在可直接提问该论文`,
+        );
+      } catch (err) {
+        setQuickUploadMsg(`上传解析失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  async function streamLiveLlmIfConfigured(
+    goal: string,
+    result: AgentRunResult,
+    onDelta: (delta: string) => void,
+  ): Promise<{ usedLlm: boolean; modelUsed: string; fullText: string }> {
+    const hasKey = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
+    if (!hasKey) {
+      return { usedLlm: false, modelUsed: 'deterministic-grounded', fullText: result.finalAnswer };
+    }
+
+    try {
+      const resp = await fetch('/api/research/agent/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          goal,
+          systemPrompt: result.systemPrompt,
+          fallbackText: result.finalAnswer,
+          llmConfig,
+        }),
+      });
+
+      if (!resp.ok || !resp.body) {
+        return { usedLlm: false, modelUsed: 'deterministic-fallback', fullText: result.finalAnswer };
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let acc = '';
+      let mode: 'llm-grounded' | 'deterministic' = 'llm-grounded';
+      let modelUsed = llmConfig.model || 'deepseek-chat';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split('\n');
+        buf = lines.pop() ?? '';
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (payload === '[DONE]') break;
+          try {
+            const parsed = JSON.parse(payload) as {
+              delta?: string;
+              meta?: { mode?: 'llm-grounded' | 'deterministic'; model?: string };
+            };
+            if (parsed.meta?.mode) mode = parsed.meta.mode;
+            if (parsed.meta?.model) modelUsed = parsed.meta.model;
+            if (parsed.delta) {
+              acc += parsed.delta;
+              onDelta(parsed.delta);
+            }
+          } catch {
+            // ignore keepalive chunks
+          }
+        }
+      }
+
+      if (acc.trim().length > 0) {
+        return { usedLlm: mode === 'llm-grounded', modelUsed, fullText: acc };
+      }
+    } catch {
+      // Fallback cleanly to deterministic streaming
+    }
+    return { usedLlm: false, modelUsed: 'deterministic-fallback', fullText: result.finalAnswer };
+  }
+
+  async function sendGoal(rawGoal: string) {
     const trimmed = rawGoal.trim();
     if (!trimmed) return;
+    const t0 = performance.now();
+
     const hallucinationProbe = trimmed.includes('99.7')
       ? 'Our model achieves 99.7 BLEU using 512 TPUs.'
       : undefined;
+
     const result = runResearchAgent(trimmed, {
+      csv: attachedCsv?.content,
       claimToVerify: hallucinationProbe,
       major: '光电信息科学与工程',
       antibodies,
+      customChunks: allChunks,
+      papers: papers.map((p) => ({ id: p.id, title: p.title, arxivId: p.arxivId, text: p.text })),
     });
+
     if (result.distilledAntibody) {
-      setAntibodies((prev) => [result.distilledAntibody!, ...prev]);
+      addAntibody(result.distilledAntibody);
     }
-    const id = `turn-${Date.now()}-${turns.length}`;
-    setTurns((prev) => [...prev, { id, goal: trimmed, result }]);
+
+    const turnId = `turn-${Date.now()}-${turns.length}`;
+    const hasLiveKey = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
+
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: turnId,
+        goal: trimmed,
+        result,
+        renderedAnswer: '',
+        visibleStepCount: 1,
+        streaming: true,
+        mode: hasLiveKey ? 'llm-grounded' : 'deterministic',
+        modelUsed: hasLiveKey ? llmConfig.model : 'deterministic-grounded',
+        postAuditBlocked: result.unverifiedNumbers,
+      },
+    ]);
     setInput('');
+
+    // Progressive step trace animation
+    for (let s = 2; s <= result.steps.length; s++) {
+      await new Promise((r) => setTimeout(r, 70));
+      setTurns((prev) =>
+        prev.map((t) => (t.id === turnId ? { ...t, visibleStepCount: s } : t)),
+      );
+    }
+
+    // Stream either live LLM synthesis or deterministic grounded output
+    let finalFullText = result.finalAnswer;
+    let usedMode: 'llm-grounded' | 'deterministic' = 'deterministic';
+    let modelUsed = 'deterministic-grounded';
+
+    if (hasLiveKey) {
+      const llmRes = await streamLiveLlmIfConfigured(trimmed, result, (delta) => {
+        setTurns((prev) =>
+          prev.map((t) =>
+            t.id === turnId ? { ...t, renderedAnswer: t.renderedAnswer + delta } : t,
+          ),
+        );
+      });
+      finalFullText = llmRes.fullText;
+      usedMode = llmRes.usedLlm ? 'llm-grounded' : 'deterministic';
+      modelUsed = llmRes.modelUsed;
+      if (!llmRes.usedLlm) {
+        const pieces = result.finalAnswer.match(/.{1,14}/gs) ?? [result.finalAnswer];
+        for (const piece of pieces) {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.id === turnId ? { ...t, renderedAnswer: t.renderedAnswer + piece } : t,
+            ),
+          );
+          await new Promise((r) => setTimeout(r, 14));
+        }
+      }
+    } else {
+      const pieces = result.finalAnswer.match(/.{1,16}/gs) ?? [result.finalAnswer];
+      for (const piece of pieces) {
+        setTurns((prev) =>
+          prev.map((t) =>
+            t.id === turnId ? { ...t, renderedAnswer: t.renderedAnswer + piece } : t,
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 12));
+      }
+    }
+
+    // Post-generation anti-hallucination gate on LLM output
+    let postBlocked = result.unverifiedNumbers;
+    let finalGroundedness = result.groundednessScore;
+    if (usedMode === 'llm-grounded' && result.ragHits.length > 0) {
+      const postAudit = verifyClaimAgainstSources(finalFullText, result.ragHits);
+      if (postAudit.unverifiedNumbers.length > 0) {
+        postBlocked = Array.from(new Set([...postBlocked, ...postAudit.unverifiedNumbers]));
+        finalGroundedness = Math.min(finalGroundedness, postAudit.groundednessScore);
+        const distilled = distillResearchAntibody(trimmed, postAudit.unverifiedNumbers, antibodies).antibody;
+        addAntibody(distilled);
+      }
+    }
+
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.id === turnId
+          ? {
+              ...t,
+              streaming: false,
+              mode: usedMode,
+              modelUsed,
+              postAuditBlocked: postBlocked,
+            }
+          : t,
+      ),
+    );
+
+    appendAuditLog({
+      id: turnId,
+      timestamp: new Date().toISOString(),
+      goal: trimmed,
+      mode: usedMode,
+      modelUsed,
+      systemPrompt: result.systemPrompt,
+      recalledAntibodies: result.recalledAntibodies,
+      plannedTools: result.plannedTools,
+      toolTrace: result.steps.map((s) => ({
+        phase: s.phase,
+        title: s.title,
+        detail: s.detail,
+        passed: s.passed,
+      })),
+      groundednessScore: finalGroundedness,
+      unverifiedNumbersBlocked: postBlocked,
+      latencyMs: Math.round(performance.now() - t0),
+    });
   }
 
   function toggleTrace(id: string) {
@@ -51,24 +347,33 @@ export function ResearchHomePage() {
   }
 
   const isEmpty = turns.length === 0;
+  const hasLiveLlm = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
 
   return (
     <div className="flex flex-1 flex-col justify-between gap-6">
       {isEmpty ? (
         <div className="my-auto flex flex-col gap-5 py-4">
-          <div>
-            <h1 className="m-0 text-3xl font-bold tracking-tight text-white">晚上好，研究者</h1>
-            <p className="mt-1.5 mb-0 text-sm text-ink-2">
-              我是智阅织程 Science Agent，为文献推理、溯源核验与端到端科研工作流而设计。
-            </p>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h1 className="m-0 text-3xl font-bold tracking-tight text-white">晚上好，研究者</h1>
+              <p className="mt-1.5 mb-0 text-sm text-ink-2">
+                我是智阅织程 Science Agent，为文献推理、溯源核验与端到端科研工作流而设计。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuditDrawerOpen(true)}
+              className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-ink-2 transition hover:border-white/25 hover:text-white"
+            >
+              {hasLiveLlm ? `● ${llmConfig.model}` : '○ 配置模型 / 审计台'}
+            </button>
           </div>
 
           {/* ClawsGO 同款三格非对称 Bento 卡片 */}
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-12">
-            {/* 左侧大卡：研究 RESEARCH */}
             <button
               type="button"
-              onClick={() => sendGoal(BENTO_TASKS.research)}
+              onClick={() => void sendGoal(BENTO_TASKS.research)}
               className="group relative flex min-h-[260px] flex-col justify-between overflow-hidden rounded-2xl border border-white/[0.08] bg-[#202020] p-5 text-left transition-colors hover:border-[#7dd3a8]/40 hover:bg-[#242424] md:col-span-6"
             >
               <div>
@@ -98,11 +403,10 @@ export function ResearchHomePage() {
               </svg>
             </button>
 
-            {/* 右侧双小卡 */}
             <div className="flex flex-col gap-3.5 md:col-span-6">
               <button
                 type="button"
-                onClick={() => sendGoal(BENTO_TASKS.guides)}
+                onClick={() => void sendGoal(BENTO_TASKS.guides)}
                 className="group relative flex min-h-[123px] items-center justify-between overflow-hidden rounded-2xl border border-white/[0.08] bg-[#202020] p-5 text-left transition-colors hover:border-[#d4b475]/40 hover:bg-[#242424]"
               >
                 <div className="max-w-[200px]">
@@ -130,7 +434,7 @@ export function ResearchHomePage() {
 
               <button
                 type="button"
-                onClick={() => sendGoal(BENTO_TASKS.handoff)}
+                onClick={() => void sendGoal(BENTO_TASKS.handoff)}
                 className="group relative flex min-h-[123px] items-center justify-between overflow-hidden rounded-2xl border border-white/[0.08] bg-[#202020] p-5 text-left transition-colors hover:border-sky-400/40 hover:bg-[#242424]"
               >
                 <div className="max-w-[200px]">
@@ -160,22 +464,32 @@ export function ResearchHomePage() {
         </div>
       ) : (
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto pb-2">
-          <div className="flex items-center justify-between border-b border-white/[0.08] pb-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-2.5">
             <span className="text-xs text-ink-3">
-              当前研究任务 · {turns.length} 轮 · 免疫规则 {antibodies.length} 条
+              当前研究任务 · {turns.length} 轮 · {papers.length} 篇文献 · 免疫规则 {antibodies.length} 条
             </span>
-            <button
-              type="button"
-              onClick={() => setTurns([])}
-              className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-ink-2 hover:bg-white/10 hover:text-ink"
-            >
-              + 新任务
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setAuditDrawerOpen(true)}
+                className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-ink-2 hover:bg-white/10 hover:text-ink"
+              >
+                Prompt 审计台
+              </button>
+              <button
+                type="button"
+                onClick={() => setTurns([])}
+                className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs text-ink-2 hover:bg-white/10 hover:text-ink"
+              >
+                + 新任务
+              </button>
+            </div>
           </div>
 
           {turns.map((turn) => {
             const isOpen = Boolean(openTraceIds[turn.id]);
-            const reflection = turn.result.steps.find((s) => s.phase === 'reflection');
+            const visibleSteps = turn.result.steps.slice(0, turn.visibleStepCount);
+            const hasBlocked = turn.postAuditBlocked.length > 0;
             return (
               <div key={turn.id} className="flex flex-col gap-3">
                 <div className="max-w-[82%] self-end rounded-2xl bg-white/10 px-4 py-2.5 text-sm text-white">
@@ -191,31 +505,36 @@ export function ResearchHomePage() {
                     >
                       <span className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-white">
-                          已调度 {turn.result.plannedTools.length} 个工具
+                          {turn.streaming
+                            ? `正在执行工具链 (${turn.visibleStepCount}/${turn.result.steps.length})…`
+                            : `已调度 ${turn.result.plannedTools.length} 个工具`}
+                        </span>
+                        <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-ink-2">
+                          {turn.modelUsed}
                         </span>
                         {turn.result.recalledAntibodies.length > 0 && (
                           <span className="rounded-full bg-[#d4b475]/15 px-2 py-0.5 text-[11px] font-medium text-[#e9cf96]">
                             免疫记忆 {turn.result.recalledAntibodies.length} 条
                           </span>
                         )}
-                        {reflection && (
-                          <span
-                            className={
-                              reflection.passed
-                                ? 'rounded-full bg-[#7dd3a8]/15 px-2 py-0.5 text-[11px] font-medium text-[#7dd3a8]'
-                                : 'rounded-full bg-red-400/15 px-2 py-0.5 text-[11px] font-medium text-red-400'
-                            }
-                          >
-                            {reflection.passed ? '数值核验通过' : '已拦截未证实数字'}
-                          </span>
-                        )}
+                        <span
+                          className={
+                            !hasBlocked
+                              ? 'rounded-full bg-[#7dd3a8]/15 px-2 py-0.5 text-[11px] font-medium text-[#7dd3a8]'
+                              : 'rounded-full bg-red-400/15 px-2 py-0.5 text-[11px] font-medium text-red-400'
+                          }
+                        >
+                          {!hasBlocked
+                            ? '数值核验通过'
+                            : `已拦截未证实数字 (${turn.postAuditBlocked.join(', ')})`}
+                        </span>
                       </span>
                       <span className="text-ink-3">{isOpen ? '收起 ▲' : '展开 ▼'}</span>
                     </button>
 
                     {isOpen && (
                       <div className="mt-2.5 flex flex-col gap-1.5 border-t border-white/[0.08] pt-2.5 text-xs text-ink-2">
-                        {turn.result.steps.map((step) => (
+                        {visibleSteps.map((step) => (
                           <div key={step.index} className="leading-relaxed">
                             <strong className="text-white">
                               {step.index}. [{step.phase}] {step.title}：
@@ -228,10 +547,25 @@ export function ResearchHomePage() {
                   </div>
 
                   <pre className="m-0 whitespace-pre-wrap font-sans text-sm leading-relaxed text-zinc-200">
-                    {turn.result.finalAnswer}
+                    {turn.renderedAnswer}
+                    {turn.streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-[#7dd3a8]" />}
                   </pre>
 
-                  {turn.result.svgArtifact && (
+                  {!turn.streaming && turn.result.evidenceSnippets.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-ink-3">原文溯源：</span>
+                      {turn.result.evidenceSnippets.slice(0, 3).map((ev, idx) => (
+                        <span
+                          key={idx}
+                          className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-ink-2"
+                        >
+                          [{ev.paperId} · P.{ev.page} · {ev.section}]
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {!turn.streaming && turn.result.svgArtifact && (
                     <div
                       className="overflow-hidden rounded-xl border border-white/10 bg-white p-3"
                       dangerouslySetInnerHTML={{ __html: turn.result.svgArtifact }}
@@ -248,14 +582,54 @@ export function ResearchHomePage() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          sendGoal(input);
+          void sendGoal(input);
         }}
         className="rounded-2xl border border-white/10 bg-[#222222] p-3 shadow-lg"
       >
-        <div className="mb-2 flex items-center gap-3 border-b border-white/[0.06] pb-2 text-[11px] text-ink-3">
-          <span className="text-ink-2">● 本地科研沙盒</span>
-          <span>1706.03762 + UDL 教材</span>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2 text-[11px] text-ink-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-ink-2">
+              {hasLiveLlm ? `● ${llmConfig.model} (抗幻觉门禁已开启)` : '● 本地零幻觉科研引擎'}
+            </span>
+            <span>文献库 {papers.length} 篇 · {allChunks.length} 切片</span>
+            {attachedCsv && (
+              <span className="rounded bg-[#7dd3a8]/15 px-1.5 py-0.5 text-[#7dd3a8]">
+                CSV: {attachedCsv.name}
+                <button
+                  type="button"
+                  onClick={() => setAttachedCsv(null)}
+                  className="ml-1 text-ink-2 hover:text-white"
+                >
+                  ×
+                </button>
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-ink-2 hover:border-white/25 hover:text-white"
+          >
+            + 上传 PDF / CSV
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".pdf,.csv,application/pdf,text/csv"
+            className="sr-only"
+            onChange={(e) => {
+              void handleQuickFileUpload(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
         </div>
+
+        {quickUploadMsg && (
+          <div className="mb-2 rounded-lg bg-white/[0.05] px-2.5 py-1.5 text-[11px] text-[#7dd3a8]">
+            {quickUploadMsg}
+          </div>
+        )}
+
         <textarea
           rows={2}
           aria-label="描述你的科研任务"
@@ -264,10 +638,10 @@ export function ResearchHomePage() {
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
-              sendGoal(input);
+              void sendGoal(input);
             }
           }}
-          placeholder="描述你的科研任务，例如：把 v1 和 v7 去重、核验 BLEU 指标并画图…"
+          placeholder="描述你的科研任务，例如：把 v1 和 v7 去重、核验 BLEU 指标并画图，或直接上传你的 PDF 提问…"
           className="w-full resize-none border-0 bg-transparent p-0 text-sm text-white outline-none placeholder:text-zinc-500"
         />
         <div className="mt-2 flex items-center justify-between">
@@ -284,6 +658,12 @@ export function ResearchHomePage() {
           </button>
         </div>
       </form>
+
+      <WorkspaceStudioDrawer
+        open={auditDrawerOpen}
+        initialTab="audit"
+        onClose={() => setAuditDrawerOpen(false)}
+      />
     </div>
   );
 }

@@ -10,11 +10,11 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: '织程 · 个人学业规划伙伴',
-        short_name: '织程',
-        description: '把四年课程与经历织成完整学程的个人学业规划伙伴',
-        theme_color: '#C08A2E',
-        background_color: '#F7EFE1',
+        name: '智阅织程 · ScholarWeave AI4S 科研智能体',
+        short_name: '智阅织程',
+        description: '从多模态文献解析、因果免疫抗幻觉精读到出版级可视化的一体化科研智能体工作台',
+        theme_color: '#111111',
+        background_color: '#111111',
         display: 'standalone',
         start_url: '/',
         icons: [

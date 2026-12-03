@@ -1,36 +1,157 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
 import {
   DEMO_BILINGUAL_PAIRS,
   DEMO_PAPER_V7,
-  DEMO_TEXTBOOK_EXCERPT,
   alignBilingualParagraphs,
   answerQuestionFromCorpus,
   buildBidirectionalIndex,
-  hierarchicalChunk,
+  locateLine,
   verifyClaimAgainstSources,
+  type LineLocateResult,
 } from '@scholarweave/research-engine';
+import { loadPdfBinary } from '../lib/pdf-idb';
+import { useWorkspace } from '../lib/workspace-store';
+
+const TERM_GLOSSARY: Array<[RegExp, string]> = [
+  [/\bself-attention\b/gi, '自注意力机制 (Self-Attention)'],
+  [/\bmulti-head attention\b/gi, '多头注意力 (Multi-Head Attention)'],
+  [/\btransformer\b/gi, 'Transformer 架构'],
+  [/\bencoder-decoder\b/gi, '编码器-解码器结构'],
+  [/\bpositional encoding\b/gi, '位置编码'],
+  [/\bresidual connection\b/gi, '残差连接'],
+  [/\blayer normalization\b/gi, '层归一化'],
+  [/\bdiffusion\b/gi, '扩散模型'],
+  [/\bgradient descent\b/gi, '梯度下降'],
+  [/\bbleu\b/gi, 'BLEU 机器翻译评测分'],
+  [/\brecurrent\b/gi, '循环网络 (RNN)'],
+  [/\bconvolutional\b/gi, '卷积网络 (CNN)'],
+];
+
+function quickAcademicTranslate(selection: string): string {
+  const hits: string[] = [];
+  for (const [pattern, zh] of TERM_GLOSSARY) {
+    if (pattern.test(selection)) hits.push(zh);
+  }
+  const uniqueHits = Array.from(new Set(hits));
+  if (uniqueHits.length > 0) {
+    return `学术术语直译命中：${uniqueHits.join(' · ')}。\n原文片段：「${selection.slice(0, 140)}」`;
+  }
+  return `选区语义摘要（本地术语库）：「${selection.slice(0, 140)}」— 可在左侧「模型配置」填入 API Key 获取全文深度意译，或点击“追问原文”检索上下文依据。`;
+}
 
 export function ReaderRagPage() {
+  const { papers, activePaper, setActivePaperId, allChunks } = useWorkspace();
+
+  const [viewMode, setViewMode] = useState<'bilingual' | 'document'>(
+    activePaper.hasBinary ? 'document' : 'bilingual',
+  );
+  const [showToc, setShowToc] = useState(true);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pdfScale, setPdfScale] = useState(1.25);
+  const [pdfStatus, setPdfStatus] = useState<string>('');
+  const [searchScope, setSearchScope] = useState<'current' | 'all'>('current');
+
   const [selectedRefNum, setSelectedRefNum] = useState<number | null>(1);
   const [question, setQuestion] = useState('Transformer achieves how many BLEU on WMT 2014?');
   const [customClaim, setCustomClaim] = useState('Our model achieves 99.7 BLEU using 512 TPUs.');
+  const [highlightedLine, setHighlightedLine] = useState<LineLocateResult | null>(null);
+  const [selectionPopover, setSelectionPopover] = useState<{
+    text: string;
+    translation?: string;
+  } | null>(null);
+  const [syncScroll, setSyncScroll] = useState(true);
 
-  const refIndex = useMemo(() => buildBidirectionalIndex(DEMO_PAPER_V7.text), []);
-  const bilingual = useMemo(
-    () => alignBilingualParagraphs(DEMO_BILINGUAL_PAIRS.en, DEMO_BILINGUAL_PAIRS.zh),
-    [],
-  );
-  const allChunks = useMemo(
-    () => [
-      ...hierarchicalChunk(DEMO_PAPER_V7.id, DEMO_PAPER_V7.text),
-      ...hierarchicalChunk('udl-541', DEMO_TEXTBOOK_EXCERPT),
-    ],
-    [],
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const enPaneRef = useRef<HTMLDivElement | null>(null);
+  const zhPaneRef = useRef<HTMLDivElement | null>(null);
+  const lineRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  function handleSwitchPaper(paperId: string) {
+    const next = papers.find((p) => p.id === paperId);
+    setActivePaperId(paperId);
+    setCurrentPage(1);
+    setHighlightedLine(null);
+    setSelectionPopover(null);
+    if (next) {
+      setViewMode(next.hasBinary ? 'document' : 'bilingual');
+    }
+  }
+
+  // Render real PDF.js Canvas when viewing an uploaded PDF with IndexedDB binary
+  useEffect(() => {
+    if (viewMode !== 'document' || !activePaper.hasBinary) {
+      return;
+    }
+
+    let cancelled = false;
+    async function renderCanvas() {
+      try {
+        const buf = await loadPdfBinary(activePaper.id);
+        if (!buf || cancelled) {
+          if (!cancelled) setPdfStatus('本地原件缓存不存在，已切换为结构化版面文本视图。');
+          return;
+        }
+        const pdfjs = await import('pdfjs-dist');
+        const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+        pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
+
+        const doc = await pdfjs.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
+        const safePage = Math.min(Math.max(currentPage, 1), doc.numPages);
+        const page = await doc.getPage(safePage);
+        if (cancelled) return;
+
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const viewport = page.getViewport({ scale: pdfScale });
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+        if (!cancelled) {
+          setPdfStatus(`PDF 原件渲染就绪 · 第 ${safePage} / ${doc.numPages} 页`);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setPdfStatus(`PDF 渲染降级为文本版面：${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+
+    void renderCanvas();
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, activePaper.id, activePaper.hasBinary, currentPage, pdfScale]);
+
+  const refIndex = useMemo(() => buildBidirectionalIndex(activePaper.text), [activePaper.text]);
+
+  const bilingual = useMemo(() => {
+    if (activePaper.id === DEMO_PAPER_V7.id || activePaper.arxivId?.startsWith('1706.03762')) {
+      return alignBilingualParagraphs(DEMO_BILINGUAL_PAIRS.en, DEMO_BILINGUAL_PAIRS.zh);
+    }
+    const paras = activePaper.text
+      .split(/\n{2,}|\f/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 24)
+      .slice(0, 12);
+    const zhNotes = paras.map((p, idx) => `【段落 ${idx + 1} 导读】${quickAcademicTranslate(p)}`);
+    return alignBilingualParagraphs(paras, zhNotes);
+  }, [activePaper]);
+
+  const targetChunks = useMemo(
+    () => (searchScope === 'current' ? activePaper.chunks : allChunks),
+    [searchScope, activePaper.chunks, allChunks],
   );
 
-  const ragResult = useMemo(() => answerQuestionFromCorpus(allChunks, question), [allChunks, question]);
+  const ragResult = useMemo(
+    () => answerQuestionFromCorpus(targetChunks, question),
+    [targetChunks, question],
+  );
+
   const hallucinationAudit = useMemo(
     () => verifyClaimAgainstSources(customClaim, ragResult.hits),
     [customClaim, ragResult.hits],
@@ -38,90 +159,471 @@ export function ReaderRagPage() {
 
   const formulaHtml = useMemo(
     () =>
-      katex.renderToString('\\mathrm{Attention}(Q,K,V) = \\mathrm{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V', {
-        throwOnError: false,
-        displayMode: true,
-      }),
+      katex.renderToString(
+        '\\mathrm{Attention}(Q,K,V) = \\mathrm{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V',
+        { throwOnError: false, displayMode: true },
+      ),
     [],
   );
 
+  const activePages = activePaper.pages ?? [];
+  const currentPageObj =
+    activePages.find((p) => p.num === currentPage) ?? activePages[0] ?? { num: 1, text: activePaper.text, lines: [] };
+
+  function handleLocateEvidence(snippet: string, fallbackPage: number) {
+    const located = locateLine(activePages, snippet);
+    const targetPage = located?.page ?? fallbackPage;
+    setViewMode('document');
+    setCurrentPage(targetPage);
+    if (located) {
+      setHighlightedLine(located);
+      setTimeout(() => {
+        const key = `${located.page}-${located.lineIdx}`;
+        lineRefs.current[key]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 60);
+    } else {
+      setHighlightedLine({
+        page: targetPage,
+        lineIdx: 0,
+        lineText: snippet.slice(0, 120),
+        matchType: 'lcs',
+        score: 0.7,
+      });
+    }
+  }
+
+  function handleTextSelection() {
+    if (typeof window === 'undefined') return;
+    const sel = window.getSelection()?.toString().trim() ?? '';
+    if (sel.length >= 3 && sel.length <= 360) {
+      setSelectionPopover({ text: sel });
+    }
+  }
+
+  function handleSyncScroll(source: 'en' | 'zh') {
+    if (!syncScroll) return;
+    const src = source === 'en' ? enPaneRef.current : zhPaneRef.current;
+    const dst = source === 'en' ? zhPaneRef.current : enPaneRef.current;
+    if (!src || !dst) return;
+    const ratio = src.scrollTop / Math.max(1, src.scrollHeight - src.clientHeight);
+    dst.scrollTop = ratio * (dst.scrollHeight - dst.clientHeight);
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="m-0 text-xl font-bold text-ink">双语精读与问答</h1>
+      {/* 顶部控制栏 */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="m-0 text-xl font-bold text-ink">双语精读与原文溯源</h1>
+          <select
+            aria-label="切换阅读文献"
+            value={activePaper.id}
+            onChange={(e) => handleSwitchPaper(e.target.value)}
+            className="max-w-[260px] rounded-full border border-line-field bg-card px-3 py-1 text-xs text-ink"
+          >
+            {papers.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.title} ({p.pageCount}p)
+              </option>
+            ))}
+          </select>
+        </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <section className="zhicheng-card flex flex-col gap-3">
-          <div className="text-sm font-bold text-ink">双语对照与 [n] 跳转</div>
-          <div
-            className="overflow-x-auto rounded-xl border border-line bg-bg-soft p-2.5 text-center"
-            dangerouslySetInnerHTML={{ __html: formulaHtml }}
-          />
-          {bilingual.map((b) => (
-            <div key={b.index} className="rounded-xl border border-line bg-bg-soft p-3 text-xs leading-relaxed">
-              <p className="m-0 font-medium text-ink">{b.en}</p>
-              <p className="mt-1 mb-0 text-ink-2">{b.zh}</p>
-              {b.refNums.length > 0 && (
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {b.refNums.map((num) => (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setShowToc((v) => !v)}
+            className="rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 hover:text-ink"
+          >
+            {showToc ? '隐藏目录树' : '展开目录树'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('bilingual')}
+            className={
+              viewMode === 'bilingual'
+                ? 'rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black'
+                : 'rounded-full border border-line bg-card px-3.5 py-1 text-xs text-ink-2 hover:text-ink'
+            }
+          >
+            双语联动
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('document')}
+            className={
+              viewMode === 'document'
+                ? 'rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black'
+                : 'rounded-full border border-line bg-card px-3.5 py-1 text-xs text-ink-2 hover:text-ink'
+            }
+          >
+            原件与行级高亮
+          </button>
+        </div>
+      </div>
+
+      {/* 划词悬浮操作条 */}
+      {selectionPopover && (
+        <div className="flex flex-col gap-2 rounded-xl border border-[#7dd3a8]/40 bg-[#1f2622] px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="truncate text-ink">
+              已划词：<strong className="text-[#7dd3a8]">“{selectionPopover.text.slice(0, 64)}”</strong>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectionPopover((prev) =>
+                    prev ? { ...prev, translation: quickAcademicTranslate(prev.text) } : null,
+                  )
+                }
+                className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black"
+              >
+                划词翻译
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuestion(selectionPopover.text);
+                  setSelectionPopover(null);
+                }}
+                className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] text-white"
+              >
+                追问原文依据
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectionPopover(null)}
+                className="px-1.5 text-ink-3 hover:text-ink"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+          {selectionPopover.translation && (
+            <div className="whitespace-pre-wrap rounded-lg bg-black/30 p-2 text-[11px] text-ink-2">
+              {selectionPopover.translation}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 主体三栏：目录树 + 阅读画布 + 抗幻觉问答溯源 */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {showToc && (
+          <aside className="zhicheng-card flex flex-col gap-3 lg:col-span-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-ink">章节目录树</span>
+              <span className="text-[11px] text-ink-3">{activePaper.outline.length} 项</span>
+            </div>
+            {activePaper.outline.length === 0 ? (
+              <p className="m-0 text-[11px] text-ink-3">未识别到编号标题，可直接在阅读区翻页。</p>
+            ) : (
+              <div className="flex max-h-64 flex-col gap-1 overflow-y-auto pr-1">
+                {activePaper.outline.map((node) => (
+                  <button
+                    key={node.id}
+                    type="button"
+                    onClick={() => {
+                      setViewMode('document');
+                      setCurrentPage(node.page);
+                    }}
+                    style={{ paddingLeft: `${(node.level - 1) * 10 + 8}px` }}
+                    className={`flex items-center justify-between rounded-lg py-1.5 pr-2 text-left text-[11px] transition ${
+                      currentPage === node.page && viewMode === 'document'
+                        ? 'bg-white/10 font-semibold text-white'
+                        : 'text-ink-2 hover:bg-white/[0.05] hover:text-ink'
+                    }`}
+                  >
+                    <span className="truncate">{node.title}</span>
+                    <span className="ml-1 shrink-0 text-[10px] text-ink-3">P.{node.page}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {activePaper.captions.length > 0 && (
+              <div className="border-t border-line pt-2.5">
+                <div className="mb-1.5 text-xs font-bold text-ink">
+                  图表索引 ({activePaper.captions.length})
+                </div>
+                <div className="flex max-h-40 flex-col gap-1 overflow-y-auto">
+                  {activePaper.captions.map((cap, idx) => (
                     <button
-                      key={num}
+                      key={idx}
                       type="button"
-                      onClick={() => setSelectedRefNum(num)}
-                      className={
-                        selectedRefNum === num
-                          ? 'rounded-full bg-teal px-2.5 py-0.5 text-[11px] font-semibold text-white'
-                          : 'rounded-full border border-line bg-card px-2.5 py-0.5 text-[11px] text-teal'
-                      }
+                      onClick={() => {
+                        setViewMode('document');
+                        setCurrentPage(cap.page);
+                      }}
+                      className="rounded-lg bg-bg-soft px-2 py-1.5 text-left text-[11px] text-ink-2 hover:text-ink"
                     >
-                      [{num}]
+                      <strong className="text-teal">{cap.label}</strong> (P.{cap.page})：{cap.caption.slice(0, 44)}
                     </button>
                   ))}
                 </div>
-              )}
-            </div>
-          ))}
+              </div>
+            )}
+          </aside>
+        )}
 
-          <div className="border-t border-line pt-2.5">
-            <div className="mb-2 text-xs font-bold text-ink">参考文献（点击反查正文）</div>
-            <div className="flex flex-col gap-1.5">
-              {refIndex.references.map((ref) => {
-                const occs = refIndex.byRefNum[ref.num] ?? [];
-                const active = selectedRefNum === ref.num;
-                return (
+        {/* 中央阅读区 */}
+        <section
+          onMouseUp={handleTextSelection}
+          className={`zhicheng-card flex flex-col gap-3 ${showToc ? 'lg:col-span-5' : 'lg:col-span-7'}`}
+        >
+          {viewMode === 'bilingual' ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-bold text-ink">双语对照 · 划词直译与 [n] 跳转</span>
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-ink-2">
+                  <input
+                    type="checkbox"
+                    checked={syncScroll}
+                    onChange={(e) => setSyncScroll(e.target.checked)}
+                  />
+                  双栏同步滚动
+                </label>
+              </div>
+
+              <div
+                className="overflow-x-auto rounded-xl border border-line bg-bg-soft p-2.5 text-center"
+                dangerouslySetInnerHTML={{ __html: formulaHtml }}
+              />
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div
+                  ref={enPaneRef}
+                  onScroll={() => handleSyncScroll('en')}
+                  className="flex max-h-80 flex-col gap-2 overflow-y-auto pr-1"
+                >
+                  <div className="sticky top-0 bg-card/95 py-0.5 text-[11px] font-semibold text-ink-3">
+                    英文原文（划词可翻译/追问）
+                  </div>
+                  {bilingual.map((b) => (
+                    <div
+                      key={b.index}
+                      className="rounded-xl border border-line bg-bg-soft p-2.5 text-xs leading-relaxed text-ink"
+                    >
+                      <p className="m-0">{b.en}</p>
+                      {b.refNums.length > 0 && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {b.refNums.map((num) => (
+                            <button
+                              key={num}
+                              type="button"
+                              onClick={() => setSelectedRefNum(num)}
+                              className={
+                                selectedRefNum === num
+                                  ? 'rounded-full bg-teal px-2 py-0.5 text-[10px] font-semibold text-white'
+                                  : 'rounded-full border border-line bg-card px-2 py-0.5 text-[10px] text-teal'
+                              }
+                            >
+                              [{num}]
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div
+                  ref={zhPaneRef}
+                  onScroll={() => handleSyncScroll('zh')}
+                  className="flex max-h-80 flex-col gap-2 overflow-y-auto pr-1"
+                >
+                  <div className="sticky top-0 bg-card/95 py-0.5 text-[11px] font-semibold text-ink-3">
+                    中文精译与要点对照
+                  </div>
+                  {bilingual.map((b) => (
+                    <div
+                      key={b.index}
+                      className="rounded-xl border border-line bg-bg-soft p-2.5 text-xs leading-relaxed text-ink-2"
+                    >
+                      {b.zh}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="border-t border-line pt-2.5">
+                <div className="mb-2 text-xs font-bold text-ink">
+                  参考文献双向溯源（共 {refIndex.references.length} 条，点击反查正文）
+                </div>
+                {refIndex.references.length === 0 ? (
+                  <p className="m-0 text-xs text-ink-3">当前文献未检测到标准 [n] 参考文献段落。</p>
+                ) : (
+                  <div className="flex max-h-44 flex-col gap-1.5 overflow-y-auto">
+                    {refIndex.references.map((ref) => {
+                      const occs = refIndex.byRefNum[ref.num] ?? [];
+                      const active = selectedRefNum === ref.num;
+                      return (
+                        <button
+                          key={ref.num}
+                          type="button"
+                          onClick={() => setSelectedRefNum(ref.num)}
+                          className={
+                            active
+                              ? 'rounded-xl border border-teal bg-teal-wash/40 p-2.5 text-left text-xs'
+                              : 'rounded-xl border border-line bg-bg-soft p-2.5 text-left text-xs'
+                          }
+                        >
+                          <div className="font-medium text-ink">
+                            [{ref.num}] {ref.raw}
+                          </div>
+                          {active &&
+                            occs.map((o) => (
+                              <div key={o.id} className="mt-1 text-teal">
+                                P.{o.page} · {o.sentence}
+                              </div>
+                            ))}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
                   <button
-                    key={ref.num}
                     type="button"
-                    onClick={() => setSelectedRefNum(ref.num)}
-                    className={
-                      active
-                        ? 'rounded-xl border border-teal bg-teal-wash/40 p-2.5 text-left text-xs'
-                        : 'rounded-xl border border-line bg-bg-soft p-2.5 text-left text-xs'
-                    }
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                    className="rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-xs text-ink disabled:opacity-40"
                   >
-                    <div className="font-medium text-ink">[{ref.num}] {ref.raw}</div>
-                    {active && occs.map((o) => (
-                      <div key={o.id} className="mt-1 text-teal">
-                        P.{o.page} · {o.sentence}
-                      </div>
-                    ))}
+                    上一页
                   </button>
-                );
-              })}
-            </div>
-          </div>
+                  <span className="text-xs text-ink-2">
+                    第 {currentPage} / {Math.max(1, activePaper.pageCount)} 页
+                  </span>
+                  <button
+                    type="button"
+                    disabled={currentPage >= Math.max(1, activePaper.pageCount)}
+                    onClick={() => setCurrentPage((p) => Math.min(activePaper.pageCount, p + 1))}
+                    className="rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-xs text-ink disabled:opacity-40"
+                  >
+                    下一页
+                  </button>
+                </div>
+
+                {activePaper.hasBinary && (
+                  <div className="flex items-center gap-1 text-[11px]">
+                    {[1, 1.25, 1.5].map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setPdfScale(s)}
+                        className={
+                          pdfScale === s
+                            ? 'rounded bg-white px-2 py-0.5 font-semibold text-black'
+                            : 'rounded border border-line bg-bg-soft px-2 py-0.5 text-ink-2'
+                        }
+                      >
+                        {Math.round(s * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {activePaper.hasBinary && (
+                <div className="flex flex-col gap-1.5">
+                  {pdfStatus && <span className="text-[11px] text-ink-3">{pdfStatus}</span>}
+                  <div className="max-h-96 overflow-auto rounded-xl border border-line bg-black/50 p-2">
+                    <canvas ref={canvasRef} className="mx-auto block max-w-full rounded" />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-[11px] text-ink-3">
+                  <span>第 {currentPageObj.num} 页结构化原文行（点击右侧溯源标签自动高亮定位）</span>
+                  {highlightedLine && highlightedLine.page === currentPageObj.num && (
+                    <span className="text-[#e9cf96]">
+                      已命中第 {highlightedLine.lineIdx + 1} 行 ({highlightedLine.matchType})
+                    </span>
+                  )}
+                </div>
+                <div className="flex max-h-80 flex-col gap-1 overflow-y-auto rounded-xl border border-line bg-bg-soft p-3 text-xs leading-relaxed">
+                  {(currentPageObj.lines && currentPageObj.lines.length > 0
+                    ? currentPageObj.lines
+                    : currentPageObj.text.split(/\r?\n/).map((str) => ({ str, x: 0, y: 0 }))
+                  ).map((line, lineIdx) => {
+                    const isHit =
+                      highlightedLine !== null &&
+                      highlightedLine.page === currentPageObj.num &&
+                      highlightedLine.lineIdx === lineIdx;
+                    const key = `${currentPageObj.num}-${lineIdx}`;
+                    return (
+                      <div
+                        key={key}
+                        ref={(el) => {
+                          lineRefs.current[key] = el;
+                        }}
+                        className={
+                          isHit
+                            ? 'rounded-md bg-[#d4b475]/25 px-2 py-1 text-white ring-1 ring-[#d4b475]'
+                            : 'rounded-md px-2 py-0.5 text-ink-2 hover:bg-white/[0.04]'
+                        }
+                      >
+                        <span className="mr-2 select-none font-mono text-[10px] text-ink-3">
+                          {lineIdx + 1}
+                        </span>
+                        <span>{line.str}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
         </section>
 
-        <section className="zhicheng-card flex flex-col gap-3">
-          <div className="text-sm font-bold text-ink">原文溯源问答</div>
+        {/* 右侧：抗幻觉 RAG 问答与行级溯源 */}
+        <section className={`zhicheng-card flex flex-col gap-3 ${showToc ? 'lg:col-span-4' : 'lg:col-span-5'}`}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-bold text-ink">原文溯源问答</span>
+            <div className="flex gap-1 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setSearchScope('current')}
+                className={
+                  searchScope === 'current'
+                    ? 'rounded-full bg-white px-2.5 py-0.5 font-semibold text-black'
+                    : 'rounded-full border border-line bg-bg-soft px-2.5 py-0.5 text-ink-2'
+                }
+              >
+                当前文献
+              </button>
+              <button
+                type="button"
+                onClick={() => setSearchScope('all')}
+                className={
+                  searchScope === 'all'
+                    ? 'rounded-full bg-white px-2.5 py-0.5 font-semibold text-black'
+                    : 'rounded-full border border-line bg-bg-soft px-2.5 py-0.5 text-ink-2'
+                }
+              >
+                全库 ({papers.length}篇)
+              </button>
+            </div>
+          </div>
+
           <input
             aria-label="向文献库提问"
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
+            placeholder="输入问题，例如：BLEU score / self-attention complexity…"
             className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"
           />
+
           <div className="rounded-xl border border-line bg-bg-soft p-3 text-xs leading-relaxed">
             <div className="mb-1.5 flex items-center justify-between">
-              <span className="font-semibold text-ink">检索结果</span>
+              <span className="font-semibold text-ink">检索结论</span>
               <span className={ragResult.refusedDueToInsufficientEvidence ? 'text-warn' : 'text-ok-ink'}>
                 {ragResult.refusedDueToInsufficientEvidence
                   ? '证据不足已拒答'
@@ -131,8 +633,37 @@ export function ReaderRagPage() {
             <pre className="m-0 whitespace-pre-wrap font-sans text-ink-2">{ragResult.answer}</pre>
           </div>
 
+          {ragResult.hits.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <div className="text-[11px] font-semibold text-ink-3">
+                点击证据卡片，在左侧高亮定位原文行：
+              </div>
+              {ragResult.hits.slice(0, 3).map((hit) => (
+                <button
+                  key={hit.chunk.id}
+                  type="button"
+                  onClick={() => {
+                    if (hit.chunk.paperId !== activePaper.id) {
+                      setActivePaperId(hit.chunk.paperId);
+                    }
+                    handleLocateEvidence(hit.chunk.text.slice(0, 90), hit.chunk.pageStart);
+                  }}
+                  className="rounded-xl border border-line bg-bg-soft p-2.5 text-left text-[11px] transition hover:border-[#d4b475]/50 hover:bg-white/[0.04]"
+                >
+                  <div className="flex items-center justify-between font-semibold text-teal">
+                    <span>
+                      [P.{hit.chunk.pageStart} · {hit.chunk.section}]
+                    </span>
+                    <span className="text-[10px] text-[#e9cf96]">定位原文行 →</span>
+                  </div>
+                  <p className="mt-1 mb-0 line-clamp-2 text-ink-2">{hit.chunk.text}</p>
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="border-t border-line pt-2.5">
-            <div className="mb-1.5 text-xs font-bold text-ink">数值幻觉核验</div>
+            <div className="mb-1.5 text-xs font-bold text-ink">数值幻觉核验沙盒</div>
             <textarea
               rows={2}
               value={customClaim}
@@ -140,8 +671,16 @@ export function ReaderRagPage() {
               className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 text-xs text-ink"
             />
             <div className="mt-2 text-xs">
-              <span className={hallucinationAudit.verdict === 'grounded' ? 'font-semibold text-ok-ink' : 'font-semibold text-danger'}>
-                {hallucinationAudit.verdict === 'grounded' ? '全部数字可在原文核实' : `拦截未证实数字：${hallucinationAudit.unverifiedNumbers.join(', ')}`}
+              <span
+                className={
+                  hallucinationAudit.verdict === 'grounded'
+                    ? 'font-semibold text-ok-ink'
+                    : 'font-semibold text-danger'
+                }
+              >
+                {hallucinationAudit.verdict === 'grounded'
+                  ? '全部数字可在原文核实'
+                  : `拦截未证实数字：${hallucinationAudit.unverifiedNumbers.join(', ')}`}
               </span>
             </div>
           </div>
