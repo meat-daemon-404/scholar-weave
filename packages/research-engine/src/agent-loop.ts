@@ -78,6 +78,27 @@ export interface AgentRunResult {
   systemPrompt: string;
 }
 
+export interface OpenAiToolParameterProperty {
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object';
+  description: string;
+  enum?: readonly string[];
+  items?: { type: 'string' | 'number' | 'integer' | 'boolean' | 'object' };
+}
+
+export interface OpenAiFunctionToolSchema {
+  type: 'function';
+  function: {
+    name: AgentToolName;
+    description: string;
+    parameters: {
+      type: 'object';
+      properties: Record<string, OpenAiToolParameterProperty>;
+      required: string[];
+      additionalProperties: false;
+    };
+  };
+}
+
 export const AGENT_TOOL_CATALOG: Array<{ name: AgentToolName; description: string }> = [
   { name: 'dedup_versions', description: '比对两篇同源论文（如 1706.03762 v1 与 v7）的段落差异并推荐保留版本' },
   { name: 'ocr_plan', description: '规划扫描版 PDF 需要本地 Tesseract OCR 重建的页码' },
@@ -89,6 +110,120 @@ export const AGENT_TOOL_CATALOG: Array<{ name: AgentToolName; description: strin
   { name: 'viz_copilot', description: '根据实验 CSV 计算均值/标准差并生成 SVG、TikZ 与 Mermaid 配图' },
   { name: 'writing_audit', description: '检查论文草稿结构完整度与引用计数并附 AI 声明' },
 ];
+
+const AGENT_TOOL_PARAMETERS: Record<
+  AgentToolName,
+  OpenAiFunctionToolSchema['function']['parameters']
+> = {
+  dedup_versions: {
+    type: 'object',
+    properties: {
+      paperAId: { type: 'string', description: '基准论文或较早版本 ID / arXiv 编号（如 1706.03762v1）' },
+      paperBId: { type: 'string', description: '待比对论文或更新版本 ID / arXiv 编号（如 1706.03762v7）' },
+    },
+    required: ['paperAId', 'paperBId'],
+    additionalProperties: false,
+  },
+  ocr_plan: {
+    type: 'object',
+    properties: {
+      maxPages: { type: 'integer', description: '单次本地 OCR 允许重建的最大页数预算（默认 60）' },
+      textFloor: { type: 'integer', description: '判定页面文字层贫瘠需 OCR 的最小字符数阈值（默认 20）' },
+    },
+    required: [],
+    additionalProperties: false,
+  },
+  rag_qa: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: '科研问题或检索关键词（支持中英文混合查询）' },
+      paperId: { type: 'string', description: '可选：限定检索范围的单篇论文 ID' },
+      topK: { type: 'integer', description: '返回的高相关原文分块上限（默认 4）' },
+    },
+    required: ['query'],
+    additionalProperties: false,
+  },
+  verify_claim: {
+    type: 'object',
+    properties: {
+      claim: { type: 'string', description: '待核验的科研陈述或回答文本（检测幻觉数字与越界引用号）' },
+      maxKnownRef: { type: 'integer', description: '可选：当前文献已知的最大参考文献编号，用于拦截越界引用 [n]' },
+    },
+    required: ['claim'],
+    additionalProperties: false,
+  },
+  ref_jump: {
+    type: 'object',
+    properties: {
+      paperId: { type: 'string', description: '可选：目标论文 ID（默认当前工作区首篇文献）' },
+      refNum: { type: 'integer', description: '可选：定位指定正文引用编号 [n]' },
+    },
+    required: [],
+    additionalProperties: false,
+  },
+  citation_graph: {
+    type: 'object',
+    properties: {
+      focusPaperId: { type: 'string', description: '可选：中心论文节点 ID，用于计算最短引用路径' },
+      includeSurvey: { type: 'boolean', description: '是否同步生成带 PageRank 排序与 Swanson 桥接的综述大纲' },
+    },
+    required: [],
+    additionalProperties: false,
+  },
+  arxiv_recommend: {
+    type: 'object',
+    properties: {
+      query: { type: 'string', description: '研究方向或检索主题' },
+      major: { type: 'string', description: '专业名称（如 光电信息科学与工程）' },
+      courseTopics: {
+        type: 'array',
+        description: '关联课程与先修知识主题列表',
+        items: { type: 'string' },
+      },
+    },
+    required: ['query'],
+    additionalProperties: false,
+  },
+  viz_copilot: {
+    type: 'object',
+    properties: {
+      csv: { type: 'string', description: '实验消融数据 CSV 文本（首行为字段列名）' },
+      chartKind: {
+        type: 'string',
+        description: '图表类型',
+        enum: ['bar', 'scatter', 'radar'],
+      },
+      theme: {
+        type: 'string',
+        description: '出版期刊或界面配色主题',
+        enum: ['nature', 'ieee', 'obsidian'],
+      },
+      yCol: { type: 'string', description: '可选：指定纵轴评价指标列名（如 BLEU）' },
+    },
+    required: ['csv'],
+    additionalProperties: false,
+  },
+  writing_audit: {
+    type: 'object',
+    properties: {
+      draft: { type: 'string', description: '待检查结构完整度与引用规范的论文草稿 Markdown 文本' },
+    },
+    required: ['draft'],
+    additionalProperties: false,
+  },
+};
+
+/** OpenAI Function-Calling 兼容工具 Schema，供真实 LLM 工具调用审计与答辩展示 */
+export const AGENT_TOOLS_OPENAI_SCHEMA: OpenAiFunctionToolSchema[] = AGENT_TOOL_CATALOG.map(
+  (tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: AGENT_TOOL_PARAMETERS[tool.name],
+    },
+  }),
+);
 
 /** 清洗免疫记忆字段中的尖括号，保障 <immune_memory> 定界符隔离 */
 function sanitizeDelimiterText(text: string): string {
@@ -289,13 +424,25 @@ export function runResearchAgent(
       const audit = verifyClaimAgainstSources(candidateClaim, lastRagHits);
       groundednessScore = audit.groundednessScore;
       unverifiedNumbers = audit.unverifiedNumbers;
-      if (audit.unverifiedNumbers.length > 0) {
-        distilledAntibody = distillResearchAntibody(goal, audit.unverifiedNumbers, library).antibody;
+      const unverifiedCitations = audit.unverifiedCitations ?? [];
+      const hasHallucination =
+        audit.unverifiedNumbers.length > 0 || unverifiedCitations.length > 0;
+      if (hasHallucination) {
+        const flagged = [...audit.unverifiedNumbers, ...unverifiedCitations];
+        distilledAntibody = distillResearchAntibody(goal, flagged, library).antibody;
       }
-      const reflectedDetail =
-        audit.unverifiedNumbers.length > 0
-          ? `自省拦截：发现未在原文出现的数字 [${audit.unverifiedNumbers.join(', ')}]，已从最终结论中剔除，并自动蒸馏新免疫规则（${distilledAntibody?.id ?? 'ab-new'}）。`
-          : `自省通过：陈述数值与事实全部可在原文片段中核实（置信度 ${(audit.groundednessScore * 100).toFixed(0)}%）。`;
+      const reflectedDetail = hasHallucination
+        ? `自省拦截：发现未在原文出现的${[
+            audit.unverifiedNumbers.length > 0
+              ? `数字 [${audit.unverifiedNumbers.join(', ')}]`
+              : '',
+            unverifiedCitations.length > 0
+              ? `引用编号 [${unverifiedCitations.join(', ')}]`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('与')}，已从最终结论中剔除，并自动蒸馏新免疫规则（${distilledAntibody?.id ?? 'ab-new'}）。`
+        : `自省通过：陈述数值与事实全部可在原文片段中核实（置信度 ${(audit.groundednessScore * 100).toFixed(0)}%）。`;
       summaryParts.push(reflectedDetail);
       steps.push({
         index: idx++,
@@ -303,7 +450,7 @@ export function runResearchAgent(
         tool,
         title: '抗幻觉自省校验',
         detail: reflectedDetail,
-        passed: audit.unverifiedNumbers.length === 0,
+        passed: !hasHallucination,
       });
     } else if (tool === 'ref_jump') {
       steps.push({

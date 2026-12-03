@@ -86,158 +86,189 @@ export function LoginPage() {
   }
 
   return (
-    <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-bg px-4 py-8">
-      <main className="w-full max-w-md">
-        <div className="zhicheng-card">
-          <div className="mb-6 flex items-center gap-4">
-            <XiaoZhiMascot size={60} decorative={false} label="小织" />
-            <div>
-              <h1 className="brand-wordmark m-0 text-3xl font-bold text-ink">织程</h1>
-              <p className="m-0 mt-1 text-sm text-ink-2">
-                把四年课程与经历织成完整学程的伙伴
-              </p>
-            </div>
-          </div>
-
-          <div
-            role="group"
-            aria-label="选择登录或注册"
-            className="mb-6 grid grid-cols-2 gap-2 rounded-[var(--r-md)] bg-bg-soft p-1.5"
-          >
-            <button
-              type="button"
-              aria-pressed={mode === 'login'}
-              onClick={() => switchMode('login')}
-              className={
-                mode === 'login'
-                  ? 'min-h-11 rounded-[var(--r-sm)] bg-card text-sm font-semibold text-gold-ink shadow-sm'
-                  : 'min-h-11 rounded-[var(--r-sm)] text-sm font-medium text-ink-2 hover:text-ink'
-              }
-            >
-              登录已有账号
-            </button>
-            <button
-              type="button"
-              aria-pressed={mode === 'register'}
-              onClick={() => switchMode('register')}
-              className={
-                mode === 'register'
-                  ? 'min-h-11 rounded-[var(--r-sm)] bg-card text-sm font-semibold text-gold-ink shadow-sm'
-                  : 'min-h-11 rounded-[var(--r-sm)] text-sm font-medium text-ink-2 hover:text-ink'
-              }
-            >
-              注册新账号
-            </button>
-          </div>
-
-          {serverError ? (
-            <div
-              role="alert"
-              className="mb-5 rounded-[var(--r-sm)] border border-danger/30 bg-danger-wash px-4 py-3 text-sm font-medium text-danger"
-            >
-              {serverError}
-            </div>
-          ) : null}
-
-          <form onSubmit={handleSubmit} noValidate aria-label={mode === 'login' ? '登录' : '注册'}>
-            <div className="mb-5">
-              <label htmlFor="auth-username" className="mb-1.5 block text-sm font-semibold text-ink">
-                用户名 <span aria-hidden="true">*</span>
-              </label>
-              <span id="username-hint" className="mb-1.5 block text-xs text-ink-3">
-                {USERNAME_MIN_LENGTH}–{USERNAME_MAX_LENGTH} 位字符，不包含空格
-              </span>
-              <input
-                ref={usernameRef}
-                id="auth-username"
-                name="username"
-                type="text"
-                className={`zhicheng-field ${usernameInvalid ? 'user-invalid-fallback' : ''}`}
-                value={username}
-                onChange={(e) => {
-                  setUsername(e.target.value);
-                  if (serverError) setServerError(null);
-                }}
-                autoComplete="username"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                enterKeyHint="next"
-                minLength={USERNAME_MIN_LENGTH}
-                maxLength={USERNAME_MAX_LENGTH}
-                pattern="^\S{2,32}$"
-                required
-                aria-invalid={usernameInvalid ? 'true' : 'false'}
-                aria-describedby={usernameInvalid ? 'username-hint username-error' : 'username-hint'}
-              />
-              <div id="username-error" className="zhicheng-field-error">
-                请输入 {USERNAME_MIN_LENGTH}–{USERNAME_MAX_LENGTH} 位不含空格的用户名
+    <div className="sw-subtle-grid flex min-h-[100dvh] flex-col items-center justify-center bg-[#08090a] px-4 py-8 text-ink">
+      <main className="w-full max-w-[440px]">
+        <div className="rounded-[18px] border border-[#23252a] bg-[#0f1011] p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+          <div className="rounded-[14px] border border-[#23252a] bg-[#141516] p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]">
+            <div className="mb-6 flex items-start justify-between gap-3 border-b border-[#23252a] pb-5">
+              <div className="flex items-center gap-3.5">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[12px] border border-[#2e3138] bg-[#191a1b] shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]">
+                  <XiaoZhiMascot size={38} decorative={false} label="小织" />
+                </div>
+                <div>
+                  <div className="font-mono text-[10px] font-medium tracking-[0.08em] text-ink-3 uppercase">
+                    SCHOLARWEAVE · AI4S WORKSPACE
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-2">
+                    <h1 className="brand-wordmark m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+                      智阅织程
+                    </h1>
+                    <span className="rounded border border-[#23252a] bg-[#0f1011] px-1.5 py-0.5 font-mono text-[9.5px] text-teal">
+                      AI4S
+                    </span>
+                  </div>
+                  <p className="m-0 mt-1 text-xs text-ink-2">
+                    因果免疫抗幻觉科研工作台 · 同步文献库与培养方案
+                  </p>
+                </div>
               </div>
             </div>
 
-            <div className="mb-6">
-              <label htmlFor="auth-password" className="mb-1.5 block text-sm font-semibold text-ink">
-                密码 <span aria-hidden="true">*</span>
-              </label>
-              <span id="password-hint" className="mb-1.5 block text-xs text-ink-3">
-                {mode === 'register'
-                  ? `至少 ${PASSWORD_MIN_LENGTH} 位字符，支持粘贴密码`
-                  : '请输入账号密码'}
-              </span>
-              <div className="zhicheng-input-wrap relative flex items-center">
+            <div
+              role="group"
+              aria-label="选择登录或注册"
+              className="mb-5 grid grid-cols-2 gap-1 rounded-[12px] border border-[#23252a] bg-[#0f1011] p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={mode === 'login'}
+                onClick={() => switchMode('login')}
+                className={
+                  mode === 'login'
+                    ? 'min-h-10 rounded-[9px] bg-[#ffffff] text-xs font-semibold text-[#09090b] transition-colors duration-150'
+                    : 'min-h-10 rounded-[9px] text-xs font-medium text-ink-2 transition-colors duration-150 hover:bg-[#191a1b] hover:text-ink'
+                }
+              >
+                登录已有账号
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === 'register'}
+                onClick={() => switchMode('register')}
+                className={
+                  mode === 'register'
+                    ? 'min-h-10 rounded-[9px] bg-[#ffffff] text-xs font-semibold text-[#09090b] transition-colors duration-150'
+                    : 'min-h-10 rounded-[9px] text-xs font-medium text-ink-2 transition-colors duration-150 hover:bg-[#191a1b] hover:text-ink'
+                }
+              >
+                注册新账号
+              </button>
+            </div>
+
+            {serverError ? (
+              <div
+                role="alert"
+                className="mb-5 flex items-center gap-2 rounded-[10px] border border-danger/35 bg-danger-wash px-3.5 py-2.5 text-xs font-medium text-danger"
+              >
+                <span className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-danger" />
+                <span>{serverError}</span>
+              </div>
+            ) : null}
+
+            <form onSubmit={handleSubmit} noValidate aria-label={mode === 'login' ? '登录' : '注册'}>
+              <div className="mb-4">
+                <div className="mb-1.5 flex items-baseline justify-between gap-2">
+                  <label htmlFor="auth-username" className="block text-xs font-semibold text-ink">
+                    用户名 <span aria-hidden="true" className="text-danger">*</span>
+                  </label>
+                  <span id="username-hint" className="font-mono text-[10.5px] text-ink-3 tabular-nums">
+                    {USERNAME_MIN_LENGTH}–{USERNAME_MAX_LENGTH} 位，不含空格
+                  </span>
+                </div>
                 <input
-                  ref={passwordRef}
-                  id="auth-password"
-                  name="password"
-                  type={showPassword ? 'text' : 'password'}
-                  className={`zhicheng-field pr-20 ${passwordInvalid ? 'user-invalid-fallback' : ''}`}
-                  value={password}
+                  ref={usernameRef}
+                  id="auth-username"
+                  name="username"
+                  type="text"
+                  className={`zhicheng-field ${usernameInvalid ? 'user-invalid-fallback' : ''}`}
+                  value={username}
                   onChange={(e) => {
-                    setPassword(e.target.value);
+                    setUsername(e.target.value);
                     if (serverError) setServerError(null);
                   }}
-                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                  enterKeyHint="done"
-                  minLength={mode === 'register' ? PASSWORD_MIN_LENGTH : 1}
-                  maxLength={128}
+                  autoComplete="username"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  enterKeyHint="next"
+                  minLength={USERNAME_MIN_LENGTH}
+                  maxLength={USERNAME_MAX_LENGTH}
+                  pattern="^\S{2,32}$"
                   required
-                  aria-invalid={passwordInvalid ? 'true' : 'false'}
-                  aria-describedby={
-                    passwordInvalid ? 'password-hint password-error' : 'password-hint'
-                  }
+                  aria-invalid={usernameInvalid ? 'true' : 'false'}
+                  aria-describedby={usernameInvalid ? 'username-hint username-error' : 'username-hint'}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-pressed={showPassword}
-                  aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                  className="absolute right-2 min-h-10 rounded-[var(--r-sm)] px-2.5 text-xs font-medium text-teal hover:bg-teal-wash"
-                >
-                  {showPassword ? '隐藏' : '显示'}
-                </button>
+                <div id="username-error" className="zhicheng-field-error tabular-nums">
+                  请输入 {USERNAME_MIN_LENGTH}–{USERNAME_MAX_LENGTH} 位不含空格的用户名
+                </div>
               </div>
-              <div id="password-error" className="zhicheng-field-error">
-                {mode === 'register'
-                  ? `密码至少需要 ${PASSWORD_MIN_LENGTH} 位`
-                  : '请输入密码'}
-              </div>
-            </div>
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              aria-busy={isSubmitting}
-              className="min-h-12 w-full rounded-[var(--r-pill)] bg-gold-fill-deep px-6 text-base font-semibold text-white transition-opacity hover:opacity-95 disabled:opacity-70"
-            >
-              {isSubmitting
-                ? mode === 'register'
-                  ? '正在创建账号…'
-                  : '正在登录…'
-                : mode === 'register'
-                  ? '创建账号并进入织程'
-                  : '登录织程'}
-            </button>
-          </form>
+              <div className="mb-6">
+                <div className="mb-1.5 flex items-baseline justify-between gap-2">
+                  <label htmlFor="auth-password" className="block text-xs font-semibold text-ink">
+                    密码 <span aria-hidden="true" className="text-danger">*</span>
+                  </label>
+                  <span id="password-hint" className="font-mono text-[10.5px] text-ink-3 tabular-nums">
+                    {mode === 'register'
+                      ? `至少 ${PASSWORD_MIN_LENGTH} 位，支持粘贴`
+                      : '请输入账号密码'}
+                  </span>
+                </div>
+                <div className="zhicheng-input-wrap relative flex items-center">
+                  <input
+                    ref={passwordRef}
+                    id="auth-password"
+                    name="password"
+                    type={showPassword ? 'text' : 'password'}
+                    className={`zhicheng-field pr-20 ${passwordInvalid ? 'user-invalid-fallback' : ''}`}
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (serverError) setServerError(null);
+                    }}
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    enterKeyHint="done"
+                    minLength={mode === 'register' ? PASSWORD_MIN_LENGTH : 1}
+                    maxLength={128}
+                    required
+                    aria-invalid={passwordInvalid ? 'true' : 'false'}
+                    aria-describedby={
+                      passwordInvalid ? 'password-hint password-error' : 'password-hint'
+                    }
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-pressed={showPassword}
+                    aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                    className="absolute right-1.5 min-h-8 rounded-[8px] border border-transparent px-2.5 text-xs font-medium text-ink-2 transition-colors duration-150 hover:border-[#2e3138] hover:bg-[#202225] hover:text-ink"
+                  >
+                    {showPassword ? '隐藏' : '显示'}
+                  </button>
+                </div>
+                <div id="password-error" className="zhicheng-field-error tabular-nums">
+                  {mode === 'register'
+                    ? `密码至少需要 ${PASSWORD_MIN_LENGTH} 位`
+                    : '请输入密码'}
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                aria-busy={isSubmitting}
+                className="min-h-11 w-full rounded-[10px] bg-[#ffffff] px-6 text-sm font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7] disabled:opacity-60"
+              >
+                {isSubmitting
+                  ? mode === 'register'
+                    ? '正在创建账号…'
+                    : '正在登录…'
+                  : mode === 'register'
+                    ? '创建账号并进入织程'
+                    : '登录织程'}
+              </button>
+            </form>
+
+            <div className="mt-5 flex items-center justify-between border-t border-[#23252a] pt-3.5 text-[11px] text-ink-3">
+              <span className="flex items-center gap-1.5">
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
+                <span>本地零幻觉内核就绪</span>
+              </span>
+              <span className="font-mono text-[10px] tracking-[0.06em] uppercase">
+                PRECISION OBSIDIAN
+              </span>
+            </div>
+          </div>
         </div>
       </main>
     </div>

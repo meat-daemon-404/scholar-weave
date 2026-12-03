@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import {
   DEMO_PAPER_V1,
@@ -17,6 +17,39 @@ import {
 } from '@scholarweave/research-engine';
 import { useWorkspace } from '../lib/workspace-store';
 
+function buildBibtexEntry(paper: {
+  id: string;
+  title: string;
+  arxivId?: string;
+  year?: number;
+}): string {
+  const year = paper.year ?? new Date().getFullYear();
+  const slug =
+    paper.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .join('') ||
+    paper.id.replace(/[^a-z0-9]/gi, '').slice(0, 12) ||
+    'paper';
+  const citeKey = `${slug}${year}`;
+  const cleanTitle = paper.title.replace(/[{}]/g, '');
+  const lines = [
+    `@article{${citeKey},`,
+    `  title = {${cleanTitle}},`,
+    `  year = {${year}},`,
+  ];
+  if (paper.arxivId) {
+    lines.push(`  eprint = {${paper.arxivId}},`);
+    lines.push(`  archivePrefix = {arXiv},`);
+    lines.push(`  url = {https://arxiv.org/abs/${paper.arxivId}},`);
+  }
+  lines.push('}');
+  return lines.join('\n');
+}
+
 export function IngestDedupPage() {
   const navigate = useNavigate();
   const { papers, activePaperId, setActivePaperId, addPaper, removePaper } = useWorkspace();
@@ -28,6 +61,26 @@ export function IngestDedupPage() {
     '拖入或选择本地 PDF：自动执行双栏排序、公式识别、扫描页本地 OCR、目录提取与跨版本去重，解析后直接同步至问答与精读器。',
   );
   const [isParsing, setIsParsing] = useState(false);
+  const [copiedBibtexId, setCopiedBibtexId] = useState<string | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  function handleCopyBibtex(paper: { id: string; title: string; arxivId?: string; year?: number }) {
+    const bib = buildBibtexEntry(paper);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(bib).catch(() => {});
+    }
+    setCopiedBibtexId(paper.id);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedBibtexId((prev) => (prev === paper.id ? null : prev));
+    }, 1800);
+  }
   const [lastDuplicate, setLastDuplicate] = useState<{
     newPaperId: string;
     newPaperTitle: string;
@@ -408,7 +461,7 @@ export function IngestDedupPage() {
                           <span className="rounded bg-card px-1.5 py-0.5 text-[10px] text-ink-2">arXiv 导入</span>
                         )}
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-3 tabular-nums">
                         <span>{p.pageCount} 页</span>
                         <span>·</span>
                         <span>{p.chunks.length} 语义切片</span>
@@ -420,7 +473,7 @@ export function IngestDedupPage() {
                         <span>{p.mathLines} 公式段</span>
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -430,6 +483,17 @@ export function IngestDedupPage() {
                         className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200"
                       >
                         打开精读
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyBibtex(p)}
+                        className={
+                          copiedBibtexId === p.id
+                            ? 'rounded-lg border border-teal/40 bg-teal/15 px-2.5 py-1 text-[11px] font-medium text-teal transition-colors duration-150'
+                            : 'rounded-lg border border-line bg-card px-2.5 py-1 text-[11px] text-ink-2 transition-colors duration-150 hover:border-line-strong hover:text-ink'
+                        }
+                      >
+                        {copiedBibtexId === p.id ? '已复制 ✓' : '复制 BibTeX'}
                       </button>
                       <button
                         type="button"

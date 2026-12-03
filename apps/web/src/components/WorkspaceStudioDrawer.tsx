@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { ResearchAntibody } from '@scholarweave/research-engine';
 import { useWorkspace } from '../lib/workspace-store';
 
@@ -7,6 +8,15 @@ interface WorkspaceStudioDrawerProps {
   initialTab?: 'llm' | 'immune' | 'audit';
   onClose: () => void;
 }
+
+const QUICK_JUMP_ROUTES = [
+  { to: '/' as const, label: '科研对话', hint: 'Chat' },
+  { to: '/ingest' as const, label: '文献解析', hint: 'PDF' },
+  { to: '/reader' as const, label: '双语精读', hint: 'RAG' },
+  { to: '/discovery' as const, label: '引用图谱', hint: 'Graph' },
+  { to: '/copilot' as const, label: '科研制图', hint: 'SVG' },
+  { to: '/plan' as const, label: '培养方案', hint: 'Plan' },
+];
 
 const LLM_PRESETS = [
   { label: 'DeepSeek-V3', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
@@ -21,6 +31,8 @@ export function WorkspaceStudioDrawer({
   initialTab = 'llm',
   onClose,
 }: WorkspaceStudioDrawerProps) {
+  const navigate = useNavigate();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
   const {
     llmConfig,
     setLlmConfig,
@@ -40,6 +52,11 @@ export function WorkspaceStudioDrawer({
   const [selectedAuditId, setSelectedAuditId] = useState<string | null>(null);
 
   if (!open) return null;
+
+  function handleQuickJump(to: (typeof QUICK_JUMP_ROUTES)[number]['to']) {
+    onClose();
+    void navigate({ to });
+  }
 
   const activeAudit = auditLogs.find((a) => a.id === selectedAuditId) ?? auditLogs[0] ?? null;
 
@@ -141,6 +158,48 @@ export function WorkspaceStudioDrawer({
           </button>
         </div>
 
+        {/* Raycast Quick-Jump Route Command Bar */}
+        <div
+          role="navigation"
+          aria-label="快速跳转工作区页面"
+          className="border-b border-[#23252a] bg-[#0c0d0e] px-5 py-2.5"
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="font-mono text-[10px] font-medium tracking-[0.08em] text-ink-3 uppercase">
+              QUICK JUMP · 工作区直达
+            </span>
+            <span className="font-mono text-[10px] text-ink-3">点击即跳转并关闭面板</span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-6">
+            {QUICK_JUMP_ROUTES.map((item) => {
+              const isCurrent = pathname === item.to;
+              return (
+                <button
+                  key={item.to}
+                  type="button"
+                  onClick={() => handleQuickJump(item.to)}
+                  aria-current={isCurrent ? 'page' : undefined}
+                  className={
+                    isCurrent
+                      ? 'flex items-center justify-between gap-1.5 rounded-[10px] border border-[#34363d] bg-[#191a1b] px-2.5 py-1.5 text-left text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.07)] transition-colors duration-150'
+                      : 'flex items-center justify-between gap-1.5 rounded-[10px] border border-[#23252a] bg-[#141516] px-2.5 py-1.5 text-left text-xs font-medium text-ink-2 transition-colors duration-150 hover:border-[#34363d] hover:bg-[#191a1b] hover:text-ink'
+                  }
+                >
+                  <span className="flex items-center gap-1.5 truncate">
+                    <span
+                      className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
+                        isCurrent ? 'bg-teal' : 'bg-[#3c3f47]'
+                      }`}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-[9.5px] text-ink-3">{item.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="border-b border-[#23252a] px-5 py-2.5">
           <div className="sw-segmented">
             {[
@@ -153,7 +212,7 @@ export function WorkspaceStudioDrawer({
                 type="button"
                 data-active={tab === item.id}
                 onClick={() => setTab(item.id as typeof tab)}
-                className="sw-segmented-btn"
+                className="sw-segmented-btn tabular-nums"
               >
                 {item.label}
               </button>

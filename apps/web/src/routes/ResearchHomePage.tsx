@@ -39,6 +39,7 @@ export function ResearchHomePage() {
     papers,
     allChunks,
     antibodies,
+    auditLogs,
     addAntibody,
     addPaper,
     llmConfig,
@@ -374,6 +375,65 @@ export function ResearchHomePage() {
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
               <span>{hasLiveLlm ? llmConfig.model : '配置模型 / 审计台'}</span>
               <kbd className="sw-kbd">⌘K</kbd>
+            </button>
+          </div>
+
+          {/* 4-Metric Obsidian Telemetry KPI Strip */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <div className="rounded-[12px] border border-[#23252a] bg-[#141516] px-3.5 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-ink-3">工作区文献</span>
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-[20px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
+                  {papers.length}
+                </span>
+                <span className="font-mono text-[10px] text-ink-3">DOCS</span>
+              </div>
+            </div>
+
+            <div className="rounded-[12px] border border-[#23252a] bg-[#141516] px-3.5 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-ink-3">语义切片</span>
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal/70" />
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-[20px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
+                  {allChunks.length}
+                </span>
+                <span className="font-mono text-[10px] text-ink-3">CHUNKS</span>
+              </div>
+            </div>
+
+            <div className="rounded-[12px] border border-[#23252a] bg-[#141516] px-3.5 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-ink-3">因果免疫规则</span>
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-gold" />
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-[20px] font-semibold tracking-[-0.02em] text-gold-ink tabular-nums">
+                  {antibodies.length}
+                </span>
+                <span className="font-mono text-[10px] text-ink-3">RULES</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setAuditDrawerOpen(true)}
+              className="rounded-[12px] border border-[#23252a] bg-[#141516] px-3.5 py-2.5 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-colors duration-150 hover:border-[#34363d] hover:bg-[#191a1b]"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-ink-3">Prompt 审计记录</span>
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#57c1ff]" />
+              </div>
+              <div className="mt-1 flex items-baseline gap-1.5">
+                <span className="text-[20px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
+                  {auditLogs.length}
+                </span>
+                <span className="font-mono text-[10px] text-ink-3">TRACES</span>
+              </div>
             </button>
           </div>
 

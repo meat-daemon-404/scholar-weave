@@ -27,6 +27,7 @@ export interface HallucinationCheckResult {
   groundednessScore: number;
   verifiedNumbers: string[];
   unverifiedNumbers: string[];
+  unverifiedCitations?: string[];
   supportedSentences: number;
   totalSentences: number;
   provenance: Array<{
@@ -206,14 +207,60 @@ function extractSignificantNumbers(text: string): string[] {
   return Array.from(new Set(matches)).filter((n) => n.length >= 2 || n.includes('.'));
 }
 
-/** 抗幻觉核验：检查生成回答中的每句话与关键数值是否在检索片段中有真实依据 */
+function extractCitationBracketNumbers(text: string): number[] {
+  const nums: number[] = [];
+  const seen = new Set<number>();
+  const matches = String(text || '').matchAll(
+    /\[(\s*\d{1,3}(?:\s*[,，]\s*\d{1,3}|\s*[-–]\s*\d{1,3})*\s*)\]/g,
+  );
+  for (const match of matches) {
+    const inner = match[1];
+    if (!inner) continue;
+    const parts = inner.split(/[,，]/);
+    for (const part of parts) {
+      const trimmed = part.trim();
+      const rangeMatch = trimmed.match(/^(\d{1,3})\s*[-–]\s*(\d{1,3})$/);
+      if (rangeMatch && rangeMatch[1] && rangeMatch[2]) {
+        const start = Number(rangeMatch[1]);
+        const end = Number(rangeMatch[2]);
+        if (start > 0 && end >= start && end - start <= 20) {
+          for (let n = start; n <= end; n++) {
+            if (!seen.has(n)) {
+              seen.add(n);
+              nums.push(n);
+            }
+          }
+        } else {
+          for (const n of [start, end]) {
+            if (n > 0 && n <= 999 && !seen.has(n)) {
+              seen.add(n);
+              nums.push(n);
+            }
+          }
+        }
+        continue;
+      }
+      const n = Number(trimmed);
+      if (Number.isInteger(n) && n > 0 && n <= 999 && !seen.has(n)) {
+        seen.add(n);
+        nums.push(n);
+      }
+    }
+  }
+  return nums;
+}
+
+/** 抗幻觉核验：检查生成回答中的每句话、关键数值与引用编号 [n] 是否在检索片段中有真实依据 */
 export function verifyClaimAgainstSources(
   answerText: string,
   hits: RagSearchHit[],
+  opts?: { maxKnownRef?: number },
 ): HallucinationCheckResult {
+  const trimmedAnswer = String(answerText ?? '');
+
   const sourceConcat = hits.map((h) => `${h.chunk.chapter} ${h.chunk.section} ${h.chunk.text}`).join('\n');
   const sourceLower = sourceConcat.toLowerCase();
-  const answerNums = extractSignificantNumbers(answerText);
+  const answerNums = extractSignificantNumbers(trimmedAnswer);
   const verifiedNumbers: string[] = [];
   const unverifiedNumbers: string[] = [];
 
@@ -222,7 +269,24 @@ export function verifyClaimAgainstSources(
     else unverifiedNumbers.push(num);
   }
 
-  const sentences = answerText
+  const sourceCitationNums = new Set(extractCitationBracketNumbers(sourceConcat));
+  const maxSourceRef = sourceCitationNums.size > 0 ? Math.max(...sourceCitationNums) : 0;
+  const maxKnownRef =
+    typeof opts?.maxKnownRef === 'number' && opts.maxKnownRef >= 0
+      ? opts.maxKnownRef
+      : maxSourceRef;
+  const answerCitationNums = extractCitationBracketNumbers(trimmedAnswer);
+  const unverifiedCitations: string[] = [];
+
+  for (const refNum of answerCitationNums) {
+    const exceedsMax = maxKnownRef > 0 && refNum > maxKnownRef;
+    const missingFromChunks = !sourceCitationNums.has(refNum);
+    if (exceedsMax || missingFromChunks) {
+      unverifiedCitations.push(`[${refNum}]`);
+    }
+  }
+
+  const sentences = trimmedAnswer
     .split(/(?<=[。！？.!?])\s+|\n+/)
     .map((s) => s.trim())
     .filter((s) => s.length >= 6);
@@ -264,10 +328,24 @@ export function verifyClaimAgainstSources(
   const numRatio = answerNums.length
     ? verifiedNumbers.length / answerNums.length
     : 1;
-  const groundednessScore = Number((0.65 * sentRatio + 0.35 * numRatio).toFixed(3));
+  const citeRatio = answerCitationNums.length
+    ? (answerCitationNums.length - unverifiedCitations.length) / answerCitationNums.length
+    : 1;
+  const rawScore =
+    sentences.length === 0 && answerNums.length === 0 && answerCitationNums.length === 0
+      ? 0
+      : answerCitationNums.length > 0
+        ? 0.55 * sentRatio + 0.25 * numRatio + 0.2 * citeRatio
+        : 0.65 * sentRatio + 0.35 * numRatio;
+  const groundednessScore = Number(rawScore.toFixed(3));
 
   let verdict: HallucinationCheckResult['verdict'] = 'unverified';
-  if (hits.length > 0 && groundednessScore >= 0.7 && unverifiedNumbers.length === 0) {
+  if (
+    hits.length > 0 &&
+    groundednessScore >= 0.7 &&
+    unverifiedNumbers.length === 0 &&
+    unverifiedCitations.length === 0
+  ) {
     verdict = 'grounded';
   } else if (hits.length > 0 && groundednessScore >= 0.4) {
     verdict = 'partial';
@@ -278,6 +356,7 @@ export function verifyClaimAgainstSources(
     groundednessScore,
     verifiedNumbers,
     unverifiedNumbers,
+    unverifiedCitations,
     supportedSentences: supportedCount,
     totalSentences: sentences.length,
     provenance,
@@ -306,6 +385,7 @@ export function answerQuestionFromCorpus(
         groundednessScore: 0,
         verifiedNumbers: [],
         unverifiedNumbers: [],
+        unverifiedCitations: [],
         supportedSentences: 0,
         totalSentences: 1,
         provenance: [],

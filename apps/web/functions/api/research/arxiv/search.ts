@@ -58,20 +58,38 @@ function parseArxivAtomXml(xml: string): ArxivPaperResult[] {
   return results;
 }
 
+const ARXIV_TIMEOUT_MS = 12_000;
+const MAX_QUERY_LENGTH = 200;
+
+function sanitizeQuery(input: string): string {
+  let cleaned = '';
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    cleaned += code < 32 || code === 127 ? ' ' : input[i];
+  }
+  return cleaned.replace(/\s+/g, ' ').trim().slice(0, MAX_QUERY_LENGTH).trim();
+}
+
 export async function onRequestGet(context: { request: Request }): Promise<Response> {
+  const startedAt = Date.now();
+  const durationHeader = () => String(Date.now() - startedAt);
   const url = new URL(context.request.url);
-  const q = (url.searchParams.get('q') ?? '').trim();
+  const q = sanitizeQuery(url.searchParams.get('q') ?? '');
   const maxRaw = Number(url.searchParams.get('max') ?? '10');
   const max = Number.isFinite(maxRaw) ? Math.min(Math.max(Math.floor(maxRaw), 1), 20) : 10;
 
   if (!q) {
-    return Response.json({ ok: false, error: 'Missing query parameter q' }, { status: 400 });
+    return Response.json(
+      { ok: false, error: 'Missing query parameter q' },
+      { status: 400, headers: { 'X-Duration-Ms': durationHeader() } },
+    );
   }
 
   const arxivUrl = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(q)}&start=0&max_results=${max}&sortBy=relevance`;
 
   try {
     const upstream = await fetch(arxivUrl, {
+      signal: AbortSignal.timeout(ARXIV_TIMEOUT_MS),
       headers: {
         'User-Agent': 'ScholarWeave-Research-Agent/2.0 (Academic Research Prototype)',
       },
@@ -79,7 +97,7 @@ export async function onRequestGet(context: { request: Request }): Promise<Respo
     if (!upstream.ok) {
       return Response.json(
         { ok: false, error: `arXiv upstream HTTP ${upstream.status}` },
-        { status: 502 },
+        { status: 502, headers: { 'X-Duration-Ms': durationHeader() } },
       );
     }
     const xml = await upstream.text();
@@ -89,13 +107,26 @@ export async function onRequestGet(context: { request: Request }): Promise<Respo
       {
         headers: {
           'Cache-Control': 'public, max-age=300',
+          'X-Duration-Ms': durationHeader(),
         },
       },
     );
   } catch (err) {
+    const isTimeout =
+      err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
     return Response.json(
-      { ok: false, error: err instanceof Error ? err.message : 'arXiv proxy error' },
-      { status: 502 },
+      {
+        ok: false,
+        error: isTimeout
+          ? 'arXiv upstream timed out'
+          : err instanceof Error
+            ? err.message
+            : 'arXiv proxy error',
+      },
+      {
+        status: isTimeout ? 504 : 502,
+        headers: { 'X-Duration-Ms': durationHeader() },
+      },
     );
   }
 }

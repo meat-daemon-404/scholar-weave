@@ -66,53 +66,256 @@ export function AcademicKernelPage() {
   const report = useMemo(() => validate(BASE_SNAPSHOT, plan), [plan]);
   const gpa = useMemo(() => weightedGpa(BASE_SNAPSHOT.records, { program: BASE_SNAPSHOT.program }), []);
 
+  const totalPlanned =
+    audit.total.passedCredits + audit.total.inProgressCredits + audit.total.plannedCredits;
+  const completionPct = Math.min(
+    100,
+    Math.round((totalPlanned / Math.max(1, audit.total.requiredCredits)) * 100),
+  );
+
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="m-0 text-xl font-bold text-ink">培养方案核对</h1>
-        <span className="text-xs text-ink-2">
-          GPA {gpa.gpa !== null ? gpa.gpa.toFixed(2) : '--'} · 已修 {audit.total.passedCredits} / {audit.total.requiredCredits} 学分
-        </span>
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#23252a] pb-4">
+        <div>
+          <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
+            ACADEMIC KERNEL · CURRICULUM AUDIT
+          </div>
+          <h1 className="mt-0.5 mb-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+            培养方案核对
+          </h1>
+          <p className="mt-1 mb-0 text-xs text-ink-2">
+            {BASE_SNAPSHOT.program.major} · {BASE_SNAPSHOT.program.grade} 级培养方案确定性排课校验
+          </p>
+        </div>
+
+        <div className="inline-flex items-center gap-2 rounded-full border border-[#23252a] bg-[#141516] px-3 py-1.5 text-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+          <span
+            className={`inline-block h-1.5 w-1.5 rounded-full ${report.passed ? 'bg-teal' : 'bg-danger'}`}
+          />
+          <span className="font-medium text-ink tabular-nums">
+            {report.passed ? '合规校验通过' : `${report.blocking} 项阻断冲突`}
+          </span>
+          <span className="font-mono text-[10.5px] text-ink-3 tabular-nums">
+            v{BASE_SNAPSHOT.program.version}
+          </span>
+        </div>
       </div>
 
-      <section className="zhicheng-card flex flex-col gap-3">
+      {/* 3-Metric Obsidian KPI Strip */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <div className="rounded-[14px] border border-[#23252a] bg-[#141516] px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+          <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
+            WEIGHTED GPA
+          </div>
+          <div className="mt-1.5 flex items-baseline justify-between">
+            <span className="text-[22px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
+              {gpa.gpa !== null ? gpa.gpa.toFixed(2) : '--'}
+            </span>
+            <span className="text-[11px] text-teal tabular-nums">加权绩点</span>
+          </div>
+        </div>
+
+        <div className="rounded-[14px] border border-[#23252a] bg-[#141516] px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+          <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
+            CREDITS PROGRESS
+          </div>
+          <div className="mt-1.5 flex items-baseline justify-between">
+            <span className="text-[22px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
+              {audit.total.passedCredits}
+              <span className="ml-1 text-xs font-normal text-ink-3">
+                / {audit.total.requiredCredits} 学分
+              </span>
+            </span>
+            <span className="font-mono text-[11px] text-gold-ink tabular-nums">
+              含规划 {completionPct}%
+            </span>
+          </div>
+        </div>
+
+        <div className="rounded-[14px] border border-[#23252a] bg-[#141516] px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+          <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
+            CURRENT TERM
+          </div>
+          <div className="mt-1.5 flex items-baseline justify-between">
+            <span className="text-[22px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
+              第 {BASE_SNAPSHOT.currentTerm}
+              <span className="ml-1 text-xs font-normal text-ink-3">
+                / {BASE_SNAPSHOT.program.durationTerms} 学期
+              </span>
+            </span>
+            <span className="text-[11px] text-ink-2 tabular-nums">
+              在修 {audit.total.inProgressCredits} 学分
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* 交互排课与规则校验面板 */}
+      <section className="rounded-[14px] border border-[#23252a] bg-[#141516] p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
+              SCHEDULE SIMULATOR
+            </div>
+            <h2 className="mt-0.5 mb-0 text-sm font-semibold tracking-[-0.01em] text-ink">
+              关键课程排期沙盒与先修冲突检测
+            </h2>
+          </div>
+          <span className="rounded-full border border-[#23252a] bg-[#0f1011] px-2.5 py-0.5 font-mono text-[10.5px] text-ink-3 tabular-nums">
+            {BASE_SNAPSHOT.program.courses.length} 门课程 · {BASE_SNAPSHOT.program.prereqs.length} 条先修约束
+          </span>
+        </div>
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 text-xs text-ink-2">
-            深度学习与科学计算 (AI301)
-            <select value={aiTerm} onChange={(e) => setAiTerm(Number(e.target.value))} className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink">
-              {[2, 4, 5, 6].map((t) => <option key={t} value={t}>第 {t} 学期</option>)}
+          <label className="flex flex-col gap-1.5 text-xs text-ink-2">
+            <span className="flex items-center justify-between">
+              <span className="font-medium text-ink">深度学习与科学计算</span>
+              <span className="rounded border border-[#23252a] bg-[#0f1011] px-1.5 py-0.5 font-mono text-[10px] text-ink-3">
+                AI301
+              </span>
+            </span>
+            <select
+              value={aiTerm}
+              onChange={(e) => setAiTerm(Number(e.target.value))}
+              className="rounded-[10px] border border-[#2e3138] bg-[#191a1b] px-3 py-2 text-xs text-ink tabular-nums transition-colors duration-150 hover:border-[#3c3f47]"
+            >
+              {[2, 4, 5, 6].map((t) => (
+                <option key={t} value={t}>
+                  第 {t} 学期
+                </option>
+              ))}
             </select>
           </label>
-          <label className="flex flex-col gap-1 text-xs text-ink-2">
-            激光原理 (LASER301 · 仅秋季)
-            <select value={laserTerm} onChange={(e) => setLaserTerm(Number(e.target.value))} className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink">
-              {[2, 3, 4, 5, 7].map((t) => <option key={t} value={t}>第 {t} 学期</option>)}
+
+          <label className="flex flex-col gap-1.5 text-xs text-ink-2">
+            <span className="flex items-center justify-between">
+              <span className="font-medium text-ink">激光原理</span>
+              <span className="rounded border border-[#23252a] bg-[#0f1011] px-1.5 py-0.5 font-mono text-[10px] text-gold-ink">
+                LASER301 · 仅秋季
+              </span>
+            </span>
+            <select
+              value={laserTerm}
+              onChange={(e) => setLaserTerm(Number(e.target.value))}
+              className="rounded-[10px] border border-[#2e3138] bg-[#191a1b] px-3 py-2 text-xs text-ink tabular-nums transition-colors duration-150 hover:border-[#3c3f47]"
+            >
+              {[2, 3, 4, 5, 7].map((t) => (
+                <option key={t} value={t}>
+                  第 {t} 学期
+                </option>
+              ))}
             </select>
           </label>
         </div>
 
-        <div className="rounded-xl border border-line bg-bg-soft p-3 text-xs">
-          <div className={report.passed ? 'font-semibold text-ok-ink' : 'font-semibold text-danger'}>
-            {report.passed ? '排课校验通过 ✓' : `发现 ${report.blocking} 项冲突 / ${report.warning} 项提醒`}
+        <div
+          className={`mt-4 rounded-[12px] border p-3.5 text-xs ${
+            report.passed
+              ? 'border-teal/30 bg-teal/10'
+              : 'border-danger/35 bg-danger/10'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div
+              className={`flex items-center gap-2 font-semibold tabular-nums ${
+                report.passed ? 'text-teal' : 'text-danger'
+              }`}
+            >
+              <span
+                className={`inline-block h-1.5 w-1.5 rounded-full ${
+                  report.passed ? 'bg-teal' : 'bg-danger'
+                }`}
+              />
+              <span>
+                {report.passed
+                  ? '排课校验通过 ✓（先修链与开课季节全部合规）'
+                  : `发现 ${report.blocking} 项冲突 / ${report.warning} 项提醒`}
+              </span>
+            </div>
+            <span className="font-mono text-[10.5px] text-ink-3 tabular-nums">
+              {report.issues.length} ISSUES
+            </span>
           </div>
           {report.issues.length > 0 && (
-            <ul className="mt-1.5 mb-0 pl-4 text-ink-2">
+            <ul className="mt-2.5 mb-0 flex list-none flex-col gap-1.5 p-0 text-ink-2">
               {report.issues.map((iss, idx) => (
-                <li key={idx}>[{iss.ruleId}] {iss.message}</li>
+                <li
+                  key={idx}
+                  className="flex items-start gap-2 rounded-lg border border-[#23252a] bg-[#0f1011]/85 px-2.5 py-1.5"
+                >
+                  <span className="shrink-0 rounded bg-danger/15 px-1.5 py-0.5 font-mono text-[10px] text-danger">
+                    {iss.ruleId}
+                  </span>
+                  <span className="leading-relaxed text-ink">{iss.message}</span>
+                </li>
               ))}
             </ul>
           )}
         </div>
+      </section>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {audit.modules.map((m) => (
-            <div key={m.moduleId} className="rounded-xl border border-line bg-bg-soft p-3 text-xs">
-              <div className="font-semibold text-ink">{m.name}</div>
-              <div className="mt-0.5 text-ink-2">
-                {m.passedCredits + m.inProgressCredits + m.plannedCredits} / {m.requiredCredits} 学分（缺 {m.shortfallCredits}）
-              </div>
+      {/* 模块学分达成明细 */}
+      <section className="rounded-[14px] border border-[#23252a] bg-[#141516] p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+        <div className="mb-3 flex items-center justify-between">
+          <div>
+            <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
+              MODULE COVERAGE
             </div>
-          ))}
+            <h2 className="mt-0.5 mb-0 text-sm font-semibold tracking-[-0.01em] text-ink">
+              培养模块学分审计
+            </h2>
+          </div>
+          <span className="text-[11px] text-ink-3 tabular-nums">
+            共 {audit.modules.length} 个培养模块
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {audit.modules.map((m) => {
+            const covered = m.passedCredits + m.inProgressCredits + m.plannedCredits;
+            const pct = Math.min(100, Math.round((covered / Math.max(1, m.requiredCredits)) * 100));
+            const satisfied = m.shortfallCredits === 0;
+            return (
+              <div
+                key={m.moduleId}
+                className="rounded-[12px] border border-[#23252a] bg-[#191a1b] p-3.5 text-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-ink">{m.name}</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] tabular-nums ${
+                      satisfied
+                        ? 'border border-teal/25 bg-teal/10 text-teal'
+                        : 'border border-gold/30 bg-gold/10 text-gold-ink'
+                    }`}
+                  >
+                    {satisfied ? '已达标' : `缺 ${m.shortfallCredits} 学分`}
+                  </span>
+                </div>
+                <div className="mt-2 flex items-baseline justify-between text-[11px] text-ink-2 tabular-nums">
+                  <span>
+                    已覆盖 <strong className="text-ink">{covered}</strong> / {m.requiredCredits} 学分
+                  </span>
+                  <span className="font-mono text-ink-3">{pct}%</span>
+                </div>
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#0f1011]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-150 ${
+                      satisfied ? 'bg-teal' : 'bg-gold'
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <div className="mt-2 flex flex-wrap gap-2 text-[10.5px] text-ink-3 tabular-nums">
+                  <span>已修 {m.passedCredits}</span>
+                  <span>·</span>
+                  <span>在修 {m.inProgressCredits}</span>
+                  <span>·</span>
+                  <span>规划 {m.plannedCredits}</span>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </section>
     </div>

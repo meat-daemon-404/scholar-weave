@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AGENT_TOOLS_OPENAI_SCHEMA,
+  AGENT_TOOL_CATALOG,
   DEMO_ABLATION_CSV,
   DEMO_ARXIV_CANDIDATES,
+  DEMO_BILINGUAL_PAIRS,
   DEMO_GRAPH_PAPERS,
   DEMO_PAPER_V1,
   DEMO_PAPER_V7,
@@ -15,17 +18,21 @@ import {
   detectMath,
   extractFiguresAndTables,
   extractOutlineTree,
+  extractPaperMetadata,
   findDuplicateInLibrary,
   findShortestCitationPath,
   generateGroundedSurvey,
   hierarchicalChunk,
   locateLine,
   orderLines,
+  planAgentTools,
   planOcrPages,
   renderMermaidFlowchartSvg,
   runVizCopilot,
   runResearchAgent,
   scoreArxivRecommendations,
+  searchChunks,
+  tokenizeForSearch,
   verifyClaimAgainstSources,
 } from '../src/index';
 
@@ -177,5 +184,176 @@ describe('research-engine: id=10040 core modules', () => {
     expect(res.systemPrompt).toContain('<immune_memory>');
     expect(res.systemPrompt).toContain('<retrieved_evidence>');
     expect(res.evidenceSnippets.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('detects hallucinated citation bracket numbers while preserving backwards compatibility', () => {
+    const chunks = hierarchicalChunk(DEMO_PAPER_V7.id, DEMO_PAPER_V7.text);
+    const hits = searchChunks(chunks, 'Transformer attention recurrence convolutions', { topK: 4 });
+    expect(hits.length).toBeGreaterThan(0);
+
+    // Valid citations [1, 2] present in Abstract chunk
+    const validClaim = verifyClaimAgainstSources(
+      'We propose the Transformer architecture based solely on attention mechanisms, dispensing with recurrence and convolutions entirely [1, 2].',
+      hits,
+    );
+    expect(validClaim.verdict).toBe('grounded');
+    expect(validClaim.unverifiedNumbers).toEqual([]);
+    expect(validClaim.unverifiedCitations).toEqual([]);
+    expect(validClaim.supportedSentences).toBe(1);
+    expect(validClaim.totalSentences).toBe(1);
+
+    // Hallucinated out-of-bounds [99] and missing single-digit [7]
+    const fakeCite = verifyClaimAgainstSources(
+      'We propose the Transformer architecture based solely on attention mechanisms [1, 7, 99].',
+      hits,
+    );
+    expect(fakeCite.unverifiedCitations).toEqual(['[7]', '[99]']);
+    expect(fakeCite.unverifiedNumbers).toContain('99');
+    expect(fakeCite.verdict).not.toBe('grounded');
+
+    // Citation range expansion [1-3] and explicit maxKnownRef override
+    const rangeCheck = verifyClaimAgainstSources(
+      'Recurrent neural networks and attention mechanisms are established in sequence modeling [1-3, 13].',
+      hits,
+      { maxKnownRef: 10 },
+    );
+    expect(rangeCheck.unverifiedCitations).toContain('[13]');
+
+    // Non-citation brackets ([证据 1 · P.1], [E1], [P.4 · Experiments], [2024]) are ignored
+    const nonRefBrackets = verifyClaimAgainstSources(
+      '[证据 1 · P.1] [E1] [P.4 · Experiments] Transformer dispenses with recurrence and convolutions entirely [2024].',
+      hits,
+    );
+    expect(nonRefBrackets.unverifiedCitations).toEqual([]);
+  });
+
+  it('extracts deterministic paper metadata and valid BibTeX across English, fallback, and CJK inputs', () => {
+    const uploadedHeaderText = [
+      'arXiv:1706.03762v7 [cs.CL] 2 Aug 2023',
+      'Attention Is All You Need',
+      'Ashish Vaswani1*, Noam Shazeer1, Niki Parmar2, and Jakob Uszkoreit1',
+      '1Google Brain, 2Google Research',
+      'avaswani@google.com',
+      'Abstract',
+      'The dominant sequence transduction models are based on complex recurrent neural networks.',
+    ].join('\n');
+
+    const meta = extractPaperMetadata(uploadedHeaderText);
+    expect(meta.title).toBe('Attention Is All You Need');
+    expect(meta.authors).toEqual([
+      'Ashish Vaswani',
+      'Noam Shazeer',
+      'Niki Parmar',
+      'Jakob Uszkoreit',
+    ]);
+    expect(meta.arxivId).toBe('1706.03762');
+    expect(meta.year).toBe(2023);
+    expect(meta.bibtex).toContain('@article{vaswani2023attention,');
+    expect(meta.bibtex).toContain(
+      'author = {Ashish Vaswani and Noam Shazeer and Niki Parmar and Jakob Uszkoreit}',
+    );
+    expect(meta.bibtex).toContain('eprint = {1706.03762}');
+    expect(meta.bibtex).toContain('archivePrefix = {arXiv}');
+
+    // Body starting directly with Abstract uses fallbackTitle & derives year 2017 from 1706.03762v7
+    const demoMeta = extractPaperMetadata(
+      DEMO_PAPER_V7.text,
+      `${DEMO_PAPER_V7.title}.pdf`,
+      DEMO_PAPER_V7.arxivId,
+    );
+    expect(demoMeta.title).toBe('Attention Is All You Need');
+    expect(demoMeta.arxivId).toBe('1706.03762');
+    expect(demoMeta.year).toBe(2017);
+    expect(demoMeta.bibtex).toContain('@article{attention2017,');
+    expect(demoMeta.bibtex).toContain('year = {2017}');
+
+    // CJK paper without arXiv ID produces @misc BibTeX with escaped braces
+    const cjkPaper = [
+      '标题：基于稀疏自注意力机制的衍射光学神经网络 {DONN}',
+      '作者：陈立、王宇、孙哲',
+      '清华大学精密仪器系 2025',
+      '摘要',
+      '本文提出一种面向高分辨率光学计算的稀疏注意力架构。',
+    ].join('\n');
+    const cjkMeta = extractPaperMetadata(cjkPaper);
+    expect(cjkMeta.title).toBe('基于稀疏自注意力机制的衍射光学神经网络 {DONN}');
+    expect(cjkMeta.authors).toEqual(['陈立', '王宇', '孙哲']);
+    expect(cjkMeta.year).toBe(2025);
+    expect(cjkMeta.arxivId).toBeUndefined();
+    expect(cjkMeta.bibtex).toContain('@misc{donn2025,');
+    expect(cjkMeta.bibtex).toContain('author = {陈立 and 王宇 and 孙哲}');
+    expect(cjkMeta.bibtex).toContain('\\{DONN\\}');
+  });
+
+  it('exports valid OpenAI function-calling tool schemas derived 1:1 from AGENT_TOOL_CATALOG', () => {
+    expect(AGENT_TOOLS_OPENAI_SCHEMA.length).toBe(AGENT_TOOL_CATALOG.length);
+    const validPropTypes = new Set(['string', 'number', 'integer', 'boolean', 'array', 'object']);
+
+    for (let i = 0; i < AGENT_TOOL_CATALOG.length; i++) {
+      const catalogItem = AGENT_TOOL_CATALOG[i]!;
+      const schemaItem = AGENT_TOOLS_OPENAI_SCHEMA[i]!;
+      expect(schemaItem.type).toBe('function');
+      expect(schemaItem.function.name).toBe(catalogItem.name);
+      expect(schemaItem.function.description).toBe(catalogItem.description);
+
+      const params = schemaItem.function.parameters;
+      expect(params.type).toBe('object');
+      expect(params.additionalProperties).toBe(false);
+      const propKeys = Object.keys(params.properties);
+      expect(propKeys.length).toBeGreaterThan(0);
+
+      for (const reqKey of params.required) {
+        expect(params.properties[reqKey]).toBeDefined();
+      }
+      for (const prop of Object.values(params.properties)) {
+        expect(validPropTypes.has(prop.type)).toBe(true);
+        expect(prop.description.length).toBeGreaterThan(0);
+        if (prop.type === 'array') {
+          expect(prop.items).toBeDefined();
+        }
+      }
+    }
+  });
+
+  it('handles edge cases cleanly: empty inputs and CJK retrieval & agent reflection', () => {
+    // Empty inputs
+    expect(tokenizeForSearch('')).toEqual([]);
+    expect(searchChunks([], 'Transformer')).toEqual([]);
+    expect(hierarchicalChunk('empty-doc', '')).toEqual([]);
+    expect(locateLine([], 'attention')).toBeNull();
+    expect(planAgentTools('')).toEqual(['rag_qa', 'verify_claim']);
+
+    const emptyVerify = verifyClaimAgainstSources('   ', []);
+    expect(emptyVerify.verdict).toBe('unverified');
+    expect(emptyVerify.groundednessScore).toBe(0);
+    expect(emptyVerify.unverifiedNumbers).toEqual([]);
+    expect(emptyVerify.unverifiedCitations).toEqual([]);
+
+    const emptyQa = answerQuestionFromCorpus([], '');
+    expect(emptyQa.refusedDueToInsufficientEvidence).toBe(true);
+    expect(emptyQa.audit.unverifiedCitations).toEqual([]);
+
+    const emptyMeta = extractPaperMetadata('');
+    expect(emptyMeta.title).toBe('Untitled Paper');
+    expect(emptyMeta.authors).toEqual([]);
+    expect(emptyMeta.bibtex).toContain('@misc{untitled');
+    expect(emptyMeta.bibtex).toContain('author = {Unknown Author}');
+
+    // Pure CJK & mixed CJK-English queries + agent reflection on fake citation [99]
+    const zhDoc = DEMO_BILINGUAL_PAIRS.zh.join('\n\n');
+    const zhChunks = hierarchicalChunk('zh-transformer', zhDoc);
+    const zhQa = answerQuestionFromCorpus(zhChunks, '注意力机制在英德翻译上取得多少 BLEU？');
+    expect(zhQa.refusedDueToInsufficientEvidence).toBe(false);
+    expect(zhQa.hits.length).toBeGreaterThan(0);
+    expect(zhQa.answer).toContain('28.4');
+
+    const agentWithFakeRef = runResearchAgent('请查询注意力机制的翻译指标', {
+      customChunks: zhChunks,
+      claimToVerify: '模型在英德翻译取得 28.4 BLEU [99]。',
+    });
+    const reflection = agentWithFakeRef.steps.find((s) => s.phase === 'reflection');
+    expect(reflection?.passed).toBe(false);
+    expect(reflection?.detail).toContain('[99]');
+    expect(agentWithFakeRef.distilledAntibody).toBeDefined();
   });
 });

@@ -176,9 +176,7 @@ const SAMPLE_SNAPSHOT: StudentSnapshot = {
 const SAMPLE_PLAN: Plan = {
   mode: 'compliance',
   generator: 'manual',
-  items: [
-    { courseId: 'ai-301', term: 4, action: 'take' },
-  ],
+  items: [{ courseId: 'ai-301', term: 4, action: 'take' }],
 };
 
 export const researchRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>()
@@ -251,18 +249,22 @@ export const researchRoutes = new Hono<{ Bindings: Env; Variables: AppVariables 
     return c.json({ ok: true, data: { ...viz, writingAudit } });
   })
   .get('/arxiv/search', async (c) => {
-    const q = (c.req.query('q') ?? '').trim();
+    const startedAt = Date.now();
+    const q = (c.req.query('q') ?? '').replace(/\s+/g, ' ').trim().slice(0, 200).trim();
     const maxRaw = Number(c.req.query('max') ?? '10');
     const max = Number.isFinite(maxRaw) ? Math.min(Math.max(Math.floor(maxRaw), 1), 20) : 10;
     if (!q) {
+      c.header('X-Duration-Ms', String(Date.now() - startedAt));
       return c.json({ ok: false, error: 'Missing query parameter q' }, 400);
     }
     const url = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(q)}&start=0&max_results=${max}&sortBy=relevance`;
     try {
       const upstream = await fetch(url, {
+        signal: AbortSignal.timeout(12_000),
         headers: { 'User-Agent': 'ScholarWeave-Research-Agent/2.0' },
       });
       if (!upstream.ok) {
+        c.header('X-Duration-Ms', String(Date.now() - startedAt));
         return c.json({ ok: false, error: `arXiv HTTP ${upstream.status}` }, 502);
       }
       const xml = await upstream.text();
@@ -272,7 +274,9 @@ export const researchRoutes = new Hono<{ Bindings: Env; Variables: AppVariables 
           const arxivId = (entry.match(/<id>([\s\S]*?)<\/id>/)?.[1] ?? '')
             .replace(/^https?:\/\/arxiv\.org\/abs\//i, '')
             .trim();
-          const title = (entry.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '').replace(/\s+/g, ' ').trim();
+          const title = (entry.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '')
+            .replace(/\s+/g, ' ')
+            .trim();
           const abstract = (entry.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? '')
             .replace(/\s+/g, ' ')
             .trim();
@@ -299,9 +303,23 @@ export const researchRoutes = new Hono<{ Bindings: Env; Variables: AppVariables 
           };
         })
         .filter((item) => item.arxivId && item.title);
+      c.header('X-Duration-Ms', String(Date.now() - startedAt));
       return c.json({ ok: true, query: q, count: data.length, data });
     } catch (err) {
-      return c.json({ ok: false, error: err instanceof Error ? err.message : 'arXiv fetch failed' }, 502);
+      c.header('X-Duration-Ms', String(Date.now() - startedAt));
+      const isTimeout =
+        err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      return c.json(
+        {
+          ok: false,
+          error: isTimeout
+            ? 'arXiv upstream timed out'
+            : err instanceof Error
+              ? err.message
+              : 'arXiv fetch failed',
+        },
+        isTimeout ? 504 : 502,
+      );
     }
   })
   .post('/agent', validateJson(agentSchema), (c) => {

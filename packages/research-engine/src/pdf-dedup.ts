@@ -91,6 +91,14 @@ export interface DuplicateMatch {
   diff: PaperDedupResult;
 }
 
+export interface PaperMetadata {
+  title: string;
+  authors: string[];
+  year: number;
+  arxivId?: string;
+  bibtex: string;
+}
+
 /** 双栏阅读顺序重排：利用 x 中心直方图寻找栏间空隙，左栏自上而下接右栏自上而下 */
 export function orderLines(lines: PdfTextLine[]): PdfTextLine[] {
   if (lines.length < 6) {
@@ -490,4 +498,268 @@ export function findDuplicateInLibrary(
     }
   }
   return best;
+}
+
+const BIBTEX_TITLE_STOPWORDS = new Set([
+  'the',
+  'and',
+  'for',
+  'with',
+  'from',
+  'via',
+  'using',
+  'towards',
+  'toward',
+  'into',
+  'over',
+  'under',
+  'about',
+  'based',
+  'study',
+]);
+
+const HEADER_NOISE_RE =
+  /^(?:arXiv[:\s]|https?:\/\/|doi[:\s]|preprint\b|published\s+as\b|proceedings\s+of\b|accepted\s+(?:at|to)\b|under\s+review\b|copyright\b|©|\d+$|\d{1,2}\s+[A-Z][a-z]+\s+\d{4}$)/i;
+
+const BODY_START_RE =
+  /^(?:#{1,4}\s*)?(?:abstract|摘要|keywords?|关键词|references|bibliography|参考文献|chapter\s+\d+|第[一二三四五六七八九十\d]+章|(?:1|I)\.?\s+(?:introduction|引言|绪论))(?![A-Za-z0-9])/i;
+
+const AFFILIATION_RE =
+  /\b(?:university|institute|laboratory|lab|department|dept|college|school|academy|google|microsoft|meta|openai|deepmind|nvidia|tencent|alibaba|baidu|huawei|center|centre|research|corporation|inc|ltd)\b|大学|学院|研究所|实验室|中心|研究院|公司|@|https?:\/\//i;
+
+function escapeBibtexValue(value: string): string {
+  return value
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\{/g, '\\{')
+    .replace(/\}/g, '\\}');
+}
+
+function cleanFallbackTitle(fallbackTitle?: string): string {
+  const cleaned = String(fallbackTitle ?? '')
+    .trim()
+    .replace(/\.pdf$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || 'Untitled Paper';
+}
+
+function parseAuthorLine(line: string): string[] {
+  const hasExplicitLabel = /^(?:authors?|作者)\s*[:：]/i.test(line);
+  const withoutLabel = line.replace(/^(?:authors?|作者)\s*[:：]\s*/i, '').trim();
+  if (!hasExplicitLabel && /(?:[a-z]{2,}\.|[!?。！？])$/.test(withoutLabel)) {
+    return [];
+  }
+  const stripped = withoutLabel
+    .replace(/[*†‡§∗]+/g, '')
+    .replace(/(?<=[A-Za-z\u4e00-\u9fa5])\d+(?:,\s*\d+)*/g, '')
+    .replace(/\([^)]*\)/g, '')
+    .trim();
+  if (!stripped || AFFILIATION_RE.test(stripped)) return [];
+
+  const rawParts = stripped
+    .split(/\s*(?:,|，|、|;|；|\band\b|&)\s*/i)
+    .map((p) => p.replace(/^[\d.\s-]+/, '').trim())
+    .filter(Boolean);
+
+  const authors: string[] = [];
+  const seen = new Set<string>();
+  for (const part of rawParts) {
+    if (part.length < 2 || part.length > 50) continue;
+    if (/\d|@|https?:\/\//i.test(part) || AFFILIATION_RE.test(part)) continue;
+    if (/^(?:abstract|keywords?|introduction|preprint|arXiv|摘要|关键词)$/i.test(part)) continue;
+    const isCjk = /[\u4e00-\u9fa5]/.test(part);
+    if (isCjk) {
+      if (!/^[\u4e00-\u9fa5·•]{2,6}$/.test(part)) continue;
+      if (/[的了在是我本提出研究方法模型实验章节]/.test(part)) continue;
+    } else {
+      const words = part.split(/\s+/);
+      if (words.length > 5) continue;
+      if (!/[A-Za-z]{2,}/.test(part)) continue;
+      const validCap = words.every(
+        (w) =>
+          /^[A-ZÀ-ÖØ-Þ]/.test(w) ||
+          /^(?:van|von|de|del|della|di|da|dos|du|la|le|el|al|bin|ibn)$/.test(w),
+      );
+      if (!validCap) continue;
+    }
+    const key = part.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      authors.push(part);
+    }
+  }
+  return authors;
+}
+
+function yearFromArxivBase(base?: string): number | null {
+  if (!base) return null;
+  const yyMatch = base.match(/^(\d{2})\d{2}\.\d{4,5}$/);
+  if (!yyMatch || !yyMatch[1]) return null;
+  const yy = Number(yyMatch[1]);
+  if (!Number.isInteger(yy)) return null;
+  return yy >= 91 ? 1900 + yy : 2000 + yy;
+}
+
+function buildBibtexKey(title: string, authors: string[], year: number, arxivId?: string): string {
+  let authorSlug = '';
+  const firstAuthor = authors[0];
+  if (firstAuthor) {
+    const latinWords = firstAuthor.match(/[A-Za-z]+/g);
+    const surname = latinWords ? latinWords[latinWords.length - 1] : undefined;
+    if (surname && surname.length >= 2) {
+      authorSlug = surname.toLowerCase();
+    }
+  }
+
+  const titleWords = (title.toLowerCase().match(/[a-z]{3,}/g) ?? []).filter(
+    (w) => !BIBTEX_TITLE_STOPWORDS.has(w),
+  );
+  const titleSlug = titleWords[0] ?? '';
+
+  if (authorSlug && titleSlug) return `${authorSlug}${year}${titleSlug}`;
+  if (authorSlug) return `${authorSlug}${year}`;
+  if (titleSlug) return `${titleSlug}${year}`;
+  if (arxivId) return `arxiv${arxivId.replace(/\D/g, '')}`;
+  return `paper${year}`;
+}
+
+/** 确定性提取上传论文的标题、作者、年份、arXiv 编号与规范 BibTeX 引文 */
+export function extractPaperMetadata(
+  text: string,
+  fallbackTitle?: string,
+  fallbackArxivId?: string,
+): PaperMetadata {
+  const safeText = String(text || '');
+  const headerSlice = safeText.slice(0, 2500);
+
+  const explicitArxivMatch =
+    headerSlice.match(/arXiv[:\s]+(\d{4}\.\d{4,5}(?:v\d+)?)/i) ??
+    headerSlice.match(/arxiv\.org\/(?:abs|pdf)\/(\d{4}\.\d{4,5}(?:v\d+)?)/i);
+  const parsedArxiv = parseArxivId(fallbackArxivId) ?? parseArxivId(explicitArxivMatch?.[1]);
+  const arxivId = parsedArxiv?.base;
+
+  const firstPage = safeText.split('\f')[0] ?? '';
+  const firstPageLines = firstPage
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const bodyStartIdx = firstPageLines.findIndex((line) => BODY_START_RE.test(line));
+  const frontMatterLines = (
+    bodyStartIdx === -1 ? firstPageLines.slice(0, 12) : firstPageLines.slice(0, bodyStartIdx)
+  ).slice(0, 15);
+
+  let title = '';
+  let titleLineIdx = -1;
+  const authors: string[] = [];
+
+  for (let i = 0; i < frontMatterLines.length; i++) {
+    const line = frontMatterLines[i];
+    if (!line) continue;
+    const explicitTitle = line.match(/^(?:title|标题)\s*[:：]\s*(.+)$/i);
+    if (explicitTitle && explicitTitle[1]) {
+      title = explicitTitle[1].trim();
+      titleLineIdx = i;
+      break;
+    }
+  }
+
+  if (!title) {
+    for (let i = 0; i < frontMatterLines.length; i++) {
+      const line = frontMatterLines[i];
+      if (!line) continue;
+      if (HEADER_NOISE_RE.test(line)) continue;
+      if (/^(?:authors?|作者)\s*[:：]/i.test(line)) continue;
+      if (/@|https?:\/\//i.test(line)) continue;
+      const cleaned = line.replace(/^#{1,4}\s*/, '').trim();
+      if (cleaned.length >= 4 && cleaned.length <= 220) {
+        title = cleaned;
+        titleLineIdx = i;
+        break;
+      }
+    }
+  }
+
+  if (!title) {
+    title = cleanFallbackTitle(fallbackTitle);
+  }
+
+  for (let i = 0; i < frontMatterLines.length; i++) {
+    const line = frontMatterLines[i];
+    if (!line) continue;
+    if (/^(?:authors?|作者)\s*[:：]/i.test(line)) {
+      authors.push(...parseAuthorLine(line));
+      break;
+    }
+  }
+
+  if (authors.length === 0 && titleLineIdx !== -1) {
+    for (let i = titleLineIdx + 1; i < frontMatterLines.length; i++) {
+      const line = frontMatterLines[i];
+      if (!line || HEADER_NOISE_RE.test(line)) continue;
+      if (AFFILIATION_RE.test(line)) {
+        if (authors.length > 0) break;
+        continue;
+      }
+      const parsed = parseAuthorLine(line);
+      if (parsed.length > 0) {
+        for (const name of parsed) {
+          if (!authors.includes(name)) authors.push(name);
+        }
+        if (authors.length >= 8) break;
+      }
+    }
+  }
+
+  const frontMatterText = frontMatterLines.join('\n');
+  const frontYearMatch = frontMatterText.match(/\b(19\d{2}|20[0-3]\d)\b/);
+  const arxivYear = yearFromArxivBase(arxivId);
+  const textBeforeRefs =
+    safeText.split(/^\s*(?:#{1,3}\s*)?(?:references|bibliography|参考文献)\s*$/im)[0] ?? safeText;
+  const pubYearMatch = textBeforeRefs.match(
+    /(?:published|copyright|©|neurips|nips|iclr|icml|cvpr|iccv|eccv|acl|emnlp|aaai|ieee|acm|nature|science|arxiv)\D{0,24}\b(19\d{2}|20[0-3]\d)\b/i,
+  );
+  const earlyYearMatch = safeText.slice(0, 400).match(/\b(19\d{2}|20[0-3]\d)\b/);
+
+  const year = frontYearMatch?.[1]
+    ? Number(frontYearMatch[1])
+    : arxivYear !== null
+      ? arxivYear
+      : pubYearMatch?.[1]
+        ? Number(pubYearMatch[1])
+        : earlyYearMatch?.[1]
+          ? Number(earlyYearMatch[1])
+          : new Date().getFullYear();
+
+  const bibKey = buildBibtexKey(title, authors, year, arxivId);
+  const authorField =
+    authors.length > 0 ? authors.map(escapeBibtexValue).join(' and ') : 'Unknown Author';
+
+  const bibtex = arxivId
+    ? [
+        `@article{${bibKey},`,
+        `  title = {${escapeBibtexValue(title)}},`,
+        `  author = {${authorField}},`,
+        `  year = {${year}},`,
+        `  journal = {arXiv preprint arXiv:${arxivId}},`,
+        `  eprint = {${arxivId}},`,
+        `  archivePrefix = {arXiv}`,
+        `}`,
+      ].join('\n')
+    : [
+        `@misc{${bibKey},`,
+        `  title = {${escapeBibtexValue(title)}},`,
+        `  author = {${authorField}},`,
+        `  year = {${year}}`,
+        `}`,
+      ].join('\n');
+
+  return {
+    title,
+    authors,
+    year,
+    arxivId,
+    bibtex,
+  };
 }

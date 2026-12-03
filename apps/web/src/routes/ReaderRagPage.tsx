@@ -79,6 +79,42 @@ export function ReaderRagPage() {
     }
   }
 
+  // Keyboard ArrowLeft / ArrowRight page navigation in document mode (ignoring form inputs)
+  useEffect(() => {
+    if (viewMode !== 'document') return;
+
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+
+      const target = e.target;
+      if (target instanceof HTMLElement) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable ||
+          Boolean(target.closest('input, textarea, select, [contenteditable="true"]'))
+        ) {
+          return;
+        }
+      }
+
+      const maxPage = Math.max(1, activePaper.pageCount);
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setCurrentPage((p) => Math.max(1, p - 1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setCurrentPage((p) => Math.min(maxPage, p + 1));
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [viewMode, activePaper.pageCount]);
+
   // Render real PDF.js Canvas when viewing an uploaded PDF with IndexedDB binary
   useEffect(() => {
     if (viewMode !== 'document' || !activePaper.hasBinary) {
@@ -496,20 +532,22 @@ export function ReaderRagPage() {
                     type="button"
                     disabled={currentPage <= 1}
                     onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    className="rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-xs text-ink disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-xs text-ink transition-colors duration-150 hover:border-line-strong disabled:opacity-40"
                   >
-                    上一页
+                    <kbd className="sw-kbd">←</kbd>
+                    <span>上一页</span>
                   </button>
-                  <span className="text-xs text-ink-2">
+                  <span className="text-xs text-ink-2 tabular-nums">
                     第 {currentPage} / {Math.max(1, activePaper.pageCount)} 页
                   </span>
                   <button
                     type="button"
                     disabled={currentPage >= Math.max(1, activePaper.pageCount)}
-                    onClick={() => setCurrentPage((p) => Math.min(activePaper.pageCount, p + 1))}
-                    className="rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-xs text-ink disabled:opacity-40"
+                    onClick={() => setCurrentPage((p) => Math.min(Math.max(1, activePaper.pageCount), p + 1))}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-xs text-ink transition-colors duration-150 hover:border-line-strong disabled:opacity-40"
                   >
-                    下一页
+                    <span>下一页</span>
+                    <kbd className="sw-kbd">→</kbd>
                   </button>
                 </div>
 
