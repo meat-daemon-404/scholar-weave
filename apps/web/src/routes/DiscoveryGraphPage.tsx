@@ -174,17 +174,22 @@ export function DiscoveryGraphPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#23252a] pb-4">
         <div>
-          <h1 className="m-0 text-xl font-bold text-ink">引用图谱与 arXiv 发现</h1>
-          <p className="mt-1 mb-0 text-xs text-ink-3">
+          <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
+            PAGERANK CITATION NETWORK &amp; ARXIV PROXY
+          </div>
+          <h1 className="mt-0.5 mb-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+            引用图谱与 arXiv 发现
+          </h1>
+          <p className="mt-1 mb-0 text-xs text-ink-2 tabular-nums">
             {graph.nodes.length} 篇文献 · {graph.edges.length} 条引用链 · {graph.communities.length} 个社区聚类 · PageRank 排序
           </p>
         </div>
         <button
           type="button"
           onClick={() => setShowSurvey((v) => !v)}
-          className="rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-black hover:bg-neutral-200"
+          className="rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-[#09090b] transition-colors hover:bg-neutral-200"
         >
           {showSurvey ? '收起综述报告' : '一键生成综述与 Future Work'}
         </button>
@@ -263,7 +268,7 @@ export function DiscoveryGraphPage() {
             ))}
           </div>
 
-          <div className="overflow-auto rounded-xl border border-line bg-[#141414]">
+          <div className="sw-subtle-grid overflow-auto rounded-xl border border-[#23252a] bg-[#0b0c0e]">
             <svg
               viewBox="0 0 700 320"
               style={{ width: `${Math.round(zoom * 100)}%`, minWidth: '100%' }}

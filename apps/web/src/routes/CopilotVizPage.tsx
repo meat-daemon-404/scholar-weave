@@ -107,28 +107,29 @@ export function CopilotVizPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="m-0 text-xl font-bold text-ink">科研绘图与学术写作 Copilot</h1>
-        <div className="flex gap-1.5">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#23252a] pb-4">
+        <div>
+          <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
+            PUBLICATION FIGURES &amp; WRITING COPILOT
+          </div>
+          <h1 className="mt-0.5 mb-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+            科研绘图与学术写作 Copilot
+          </h1>
+        </div>
+        <div className="sw-segmented">
           <button
             type="button"
+            data-active={mode === 'chart'}
             onClick={() => setMode('chart')}
-            className={
-              mode === 'chart'
-                ? 'rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black'
-                : 'rounded-full border border-line bg-card px-3.5 py-1 text-xs text-ink-2'
-            }
+            className="sw-segmented-btn"
           >
             实验数据图表 (CSV)
           </button>
           <button
             type="button"
+            data-active={mode === 'mermaid'}
             onClick={() => setMode('mermaid')}
-            className={
-              mode === 'mermaid'
-                ? 'rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black'
-                : 'rounded-full border border-line bg-card px-3.5 py-1 text-xs text-ink-2'
-            }
+            className="sw-segmented-btn"
           >
             方法架构图 (Mermaid SVG)
           </button>

@@ -212,53 +212,56 @@ export function ReaderRagPage() {
   return (
     <div className="flex flex-col gap-4">
       {/* 顶部控制栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="m-0 text-xl font-bold text-ink">双语精读与原文溯源</h1>
-          <select
-            aria-label="切换阅读文献"
-            value={activePaper.id}
-            onChange={(e) => handleSwitchPaper(e.target.value)}
-            className="max-w-[260px] rounded-full border border-line-field bg-card px-3 py-1 text-xs text-ink"
-          >
-            {papers.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title} ({p.pageCount}p)
-              </option>
-            ))}
-          </select>
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#23252a] pb-4">
+        <div className="flex flex-col gap-1.5">
+          <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
+            BILINGUAL READER &amp; LINE-LEVEL PROVENANCE
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+              双语精读与原文溯源
+            </h1>
+            <select
+              aria-label="切换阅读文献"
+              value={activePaper.id}
+              onChange={(e) => handleSwitchPaper(e.target.value)}
+              className="max-w-[280px] rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
+            >
+              {papers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.title} ({p.pageCount}p)
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setShowToc((v) => !v)}
-            className="rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 hover:text-ink"
+            className="rounded-full border border-[#23252a] bg-[#141516] px-3 py-1.5 text-xs text-ink-2 transition-colors hover:border-[#34363d] hover:text-ink"
           >
             {showToc ? '隐藏目录树' : '展开目录树'}
           </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('bilingual')}
-            className={
-              viewMode === 'bilingual'
-                ? 'rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black'
-                : 'rounded-full border border-line bg-card px-3.5 py-1 text-xs text-ink-2 hover:text-ink'
-            }
-          >
-            双语联动
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('document')}
-            className={
-              viewMode === 'document'
-                ? 'rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black'
-                : 'rounded-full border border-line bg-card px-3.5 py-1 text-xs text-ink-2 hover:text-ink'
-            }
-          >
-            原件与行级高亮
-          </button>
+          <div className="sw-segmented">
+            <button
+              type="button"
+              data-active={viewMode === 'bilingual'}
+              onClick={() => setViewMode('bilingual')}
+              className="sw-segmented-btn"
+            >
+              双语联动
+            </button>
+            <button
+              type="button"
+              data-active={viewMode === 'document'}
+              onClick={() => setViewMode('document')}
+              className="sw-segmented-btn"
+            >
+              原件与行级高亮
+            </button>
+          </div>
         </div>
       </div>
 

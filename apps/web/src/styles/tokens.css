@@ -1,36 +1,50 @@
 :root {
-  --bg: #111111;
-  --bg-soft: #1c1c1c;
-  --card: #222222;
+  /* Linear × Raycast Obsidian 4-Step Surface Ladder */
+  --bg: #08090a;
+  --surface-1: #0f1011;
+  --card: #141516;
+  --bg-soft: #191a1b;
+  --surface-hover: #202225;
+
+  /* Crisp Hairlines & Top Specular Highlight */
+  --line: #23252a;
+  --line-field: #2e3138;
+  --line-strong: #3c3f47;
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  /* High-Contrast Ink Hierarchy */
+  --ink: #f7f8f8;
+  --ink-2: #a8aeb8;
+  --ink-3: #6c727f;
+
+  /* Strict Semantic Accents (No Decorative Noise) */
+  --teal: #59d499;
+  --teal-wash: rgba(89, 212, 153, 0.12);
   --gold: #d4b475;
   --gold-soft: #524632;
-  --gold-wash: rgba(212, 180, 117, 0.14);
+  --gold-wash: rgba(212, 180, 117, 0.12);
   --gold-ink: #e9cf96;
-  --gold-fill-deep: #2e2e2e;
-  --color-focus: #7dd3a8;
-  --ink: #f4f4f5;
-  --ink-2: #a1a1aa;
-  --ink-3: #71717a;
-  --teal: #7dd3a8;
-  --teal-wash: rgba(125, 211, 168, 0.14);
-  --warn: #fbbf24;
-  --warn-wash: rgba(251, 191, 36, 0.14);
-  --ok: #6ee7b7;
-  --ok-ink: #6ee7b7;
-  --ok-wash: rgba(110, 231, 183, 0.14);
-  --danger: #f87171;
-  --danger-wash: rgba(248, 113, 113, 0.14);
-  --line: rgba(255, 255, 255, 0.09);
-  --line-field: rgba(255, 255, 255, 0.14);
+  --gold-fill-deep: #202225;
+  --color-focus: rgba(89, 212, 153, 0.72);
+  --warn: #f5b942;
+  --warn-wash: rgba(245, 185, 66, 0.12);
+  --ok: #59d499;
+  --ok-ink: #59d499;
+  --ok-wash: rgba(89, 212, 153, 0.12);
+  --danger: #ff6161;
+  --danger-wash: rgba(255, 97, 97, 0.12);
 
-  --r-lg: 20px;
-  --r-md: 14px;
-  --r-sm: 10px;
-  --r-pill: 999px;
+  /* Linear Geometry Scale */
+  --r-lg: 14px;
+  --r-md: 10px;
+  --r-sm: 8px;
+  --r-pill: 9999px;
 
-  --shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
-  --shadow-strong: 0 14px 40px rgba(0, 0, 0, 0.5);
+  /* Specular Hairline Depth (Resists Muddy Shadows) */
+  --shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-strong: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 16px 48px rgba(0, 0, 0, 0.65);
 
   --font-serif: 'Source Han Serif SC', 'Songti SC', 'Noto Serif CJK SC', serif;
-  --font-sans: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }

@@ -352,54 +352,67 @@ export function ResearchHomePage() {
   return (
     <div className="flex flex-1 flex-col justify-between gap-6">
       {isEmpty ? (
-        <div className="my-auto flex flex-col gap-5 py-4">
-          <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="my-auto flex flex-col gap-6 py-4">
+          <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <h1 className="m-0 text-3xl font-bold tracking-tight text-white">晚上好，研究者</h1>
-              <p className="mt-1.5 mb-0 text-sm text-ink-2">
-                我是智阅织程 Science Agent，为文献推理、溯源核验与端到端科研工作流而设计。
+              <div className="mb-2.5 inline-flex items-center gap-2 rounded-full border border-[#23252a] bg-[#141516] px-3 py-1 text-[11px] font-medium text-ink-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
+                <span>ScholarWeave AI4S · 因果免疫抗幻觉内核就绪</span>
+              </div>
+              <h1 className="m-0 text-[30px] font-semibold tracking-[-0.028em] text-ink sm:text-[34px]">
+                晚上好，研究者
+              </h1>
+              <p className="mt-1.5 mb-0 text-[13.5px] leading-relaxed text-ink-2">
+                模型负责听懂，内核负责算对；执行前唤醒免疫记忆，输出前逐句核验原文数字。
               </p>
             </div>
             <button
               type="button"
               onClick={() => setAuditDrawerOpen(true)}
-              className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-ink-2 transition hover:border-white/25 hover:text-white"
+              className="flex items-center gap-2 rounded-full border border-[#23252a] bg-[#141516] px-3.5 py-1.5 text-xs font-medium text-ink-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] transition-colors hover:border-[#34363d] hover:bg-[#191a1b] hover:text-ink"
             >
-              {hasLiveLlm ? `● ${llmConfig.model}` : '○ 配置模型 / 审计台'}
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
+              <span>{hasLiveLlm ? llmConfig.model : '配置模型 / 审计台'}</span>
+              <kbd className="sw-kbd">⌘K</kbd>
             </button>
           </div>
 
-          {/* ClawsGO 同款三格非对称 Bento 卡片 */}
+          {/* Linear × Raycast Obsidian 三格非对称 Bento 卡片 */}
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-12">
             <button
               type="button"
               onClick={() => void sendGoal(BENTO_TASKS.research)}
-              className="group relative flex min-h-[260px] flex-col justify-between overflow-hidden rounded-2xl border border-white/[0.08] bg-[#202020] p-5 text-left transition-colors hover:border-[#7dd3a8]/40 hover:bg-[#242424] md:col-span-6"
+              className="sw-subtle-grid group relative flex min-h-[268px] flex-col justify-between overflow-hidden rounded-[16px] border border-[#23252a] bg-[#141516] p-5 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-all duration-150 hover:border-[#3c3f47] hover:bg-[#191a1b] md:col-span-6"
             >
               <div>
-                <div className="flex items-baseline gap-2">
-                  <span className="text-base font-bold text-white">研究</span>
-                  <span className="text-[11px] tracking-widest text-ink-3">RESEARCH</span>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="text-[16px] font-semibold tracking-[-0.015em] text-white">端到端研究</span>
+                    <span className="font-mono text-[10.5px] tracking-[0.08em] text-ink-3">RESEARCH</span>
+                  </div>
+                  <span className="rounded-full border border-teal/25 bg-teal/10 px-2 py-0.5 font-mono text-[10px] text-teal">
+                    5 Tools
+                  </span>
                 </div>
-                <p className="mt-2 mb-0 max-w-xs text-xs leading-relaxed text-ink-2">
-                  从文献版本去重、原文问答到实验对比绘图，一键跑通完整研究闭环
+                <p className="mt-2 mb-0 max-w-xs text-[12.5px] leading-relaxed text-ink-2">
+                  一键串联跨版本去重、原文 BLEU 核验、实验对比矢量制图与 Swanson 后续研究方向
                 </p>
               </div>
               <svg
                 viewBox="0 0 180 140"
-                className="ml-auto mt-2 h-36 w-44 text-[#7dd3a8]/80 transition-transform group-hover:scale-105"
+                className="ml-auto mt-2 h-36 w-44 text-teal/80 transition-transform duration-200 group-hover:scale-[1.04]"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.5"
+                strokeWidth="1.4"
               >
                 <path d="M98 20 L114 26 L96 76 L80 70 Z" />
-                <path d="M104 16 L112 19" strokeWidth="3" strokeLinecap="round" />
+                <path d="M104 16 L112 19" strokeWidth="2.8" strokeLinecap="round" />
                 <path d="M74 74 C56 80 54 108 76 116" />
                 <rect x="64" y="88" width="44" height="5" rx="2" />
                 <path d="M52 122 H126 L132 130 H46 Z" />
-                <circle cx="42" cy="52" r="14" strokeOpacity="0.45" />
-                <circle cx="42" cy="52" r="5" strokeOpacity="0.45" />
-                <path d="M138 38 v8 M134 42 h8 M142 96 v6 M139 99 h6" strokeOpacity="0.5" />
+                <circle cx="42" cy="52" r="14" strokeOpacity="0.4" />
+                <circle cx="42" cy="52" r="5" strokeOpacity="0.4" />
+                <path d="M138 38 v8 M134 42 h8 M142 96 v6 M139 99 h6" strokeOpacity="0.45" />
               </svg>
             </button>
 
@@ -407,27 +420,27 @@ export function ResearchHomePage() {
               <button
                 type="button"
                 onClick={() => void sendGoal(BENTO_TASKS.guides)}
-                className="group relative flex min-h-[123px] items-center justify-between overflow-hidden rounded-2xl border border-white/[0.08] bg-[#202020] p-5 text-left transition-colors hover:border-[#d4b475]/40 hover:bg-[#242424]"
+                className="group relative flex min-h-[127px] items-center justify-between overflow-hidden rounded-[16px] border border-[#23252a] bg-[#141516] p-5 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-all duration-150 hover:border-[#3c3f47] hover:bg-[#191a1b]"
               >
-                <div className="max-w-[200px]">
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-base font-bold text-white">核验</span>
-                    <span className="text-[11px] tracking-widest text-ink-3">VERIFY</span>
+                <div className="max-w-[260px]">
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="text-[15.5px] font-semibold tracking-[-0.015em] text-white">抗幻觉核验</span>
+                    <span className="font-mono text-[10.5px] tracking-[0.08em] text-gold-ink">VERIFY</span>
                   </div>
-                  <p className="mt-1.5 mb-0 text-xs leading-relaxed text-ink-2">
-                    信源检索、因果免疫避坑与虚假数字拦截测试
+                  <p className="mt-1.5 mb-0 text-[12.5px] leading-relaxed text-ink-2">
+                    唤醒免疫记忆并拦截未在原文出现的虚假数字与越界陈述
                   </p>
                 </div>
                 <svg
                   viewBox="0 0 100 100"
-                  className="h-20 w-20 shrink-0 text-[#d4b475]/80 transition-transform group-hover:rotate-12"
+                  className="h-20 w-20 shrink-0 text-gold/80 transition-transform duration-200 group-hover:rotate-12"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.5"
+                  strokeWidth="1.4"
                 >
                   <circle cx="50" cy="52" r="32" />
                   <circle cx="50" cy="52" r="24" strokeDasharray="3 3" strokeOpacity="0.5" />
-                  <polygon points="50,28 57,52 50,76 43,52" fill="currentColor" fillOpacity="0.2" />
+                  <polygon points="50,28 57,52 50,76 43,52" fill="currentColor" fillOpacity="0.18" />
                   <circle cx="50" cy="14" r="4" />
                 </svg>
               </button>
@@ -435,23 +448,23 @@ export function ResearchHomePage() {
               <button
                 type="button"
                 onClick={() => void sendGoal(BENTO_TASKS.handoff)}
-                className="group relative flex min-h-[123px] items-center justify-between overflow-hidden rounded-2xl border border-white/[0.08] bg-[#202020] p-5 text-left transition-colors hover:border-sky-400/40 hover:bg-[#242424]"
+                className="group relative flex min-h-[127px] items-center justify-between overflow-hidden rounded-[16px] border border-[#23252a] bg-[#141516] p-5 text-left shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-all duration-150 hover:border-[#3c3f47] hover:bg-[#191a1b]"
               >
-                <div className="max-w-[200px]">
-                  <div className="flex items-baseline gap-2">
-                    <span className="text-base font-bold text-white">接力</span>
-                    <span className="text-[11px] tracking-widest text-ink-3">HANDOFF</span>
+                <div className="max-w-[260px]">
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="text-[15.5px] font-semibold tracking-[-0.015em] text-white">多模态接力</span>
+                    <span className="font-mono text-[10.5px] tracking-[0.08em] text-[#57c1ff]">HANDOFF</span>
                   </div>
-                  <p className="mt-1.5 mb-0 text-xs leading-relaxed text-ink-2">
-                    扫描件 OCR、引文跳转与 arXiv 文献推荐
+                  <p className="mt-1.5 mb-0 text-[12.5px] leading-relaxed text-ink-2">
+                    扫描件 OCR 选页、参考文献双向索引与 arXiv 个性化推荐
                   </p>
                 </div>
                 <svg
                   viewBox="0 0 110 90"
-                  className="h-20 w-24 shrink-0 text-sky-300/75 transition-transform group-hover:translate-x-0.5"
+                  className="h-20 w-24 shrink-0 text-[#57c1ff]/75 transition-transform duration-200 group-hover:translate-x-0.5"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.5"
+                  strokeWidth="1.4"
                 >
                   <rect x="14" y="34" width="38" height="36" rx="4" />
                   <path d="M22 46 H44 M22 56 H38" strokeOpacity="0.6" />
@@ -497,7 +510,7 @@ export function ResearchHomePage() {
                 </div>
 
                 <div className="flex flex-col gap-2.5">
-                  <div className="rounded-xl border border-white/[0.08] bg-[#202020] px-3.5 py-2">
+                  <div className="rounded-xl border border-[#23252a] bg-[#141516] px-3.5 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
                     <button
                       type="button"
                       onClick={() => toggleTrace(turn.id)}
@@ -578,20 +591,21 @@ export function ResearchHomePage() {
         </div>
       )}
 
-      {/* 底部停靠式 ClawsGO 风格输入框 */}
+      {/* 底部停靠式 Linear × Raycast 精工输入框 */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void sendGoal(input);
         }}
-        className="rounded-2xl border border-white/10 bg-[#222222] p-3 shadow-lg"
+        className="rounded-[16px] border border-[#2e3138] bg-[#141516] p-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_10px_30px_rgba(0,0,0,0.45)] transition-colors focus-within:border-[#3c3f47]"
       >
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2 text-[11px] text-ink-3">
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#23252a] pb-2 text-[11px] text-ink-3">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="text-ink-2">
-              {hasLiveLlm ? `● ${llmConfig.model} (抗幻觉门禁已开启)` : '● 本地零幻觉科研引擎'}
+            <span className="flex items-center gap-1.5 text-ink-2">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
+              {hasLiveLlm ? `${llmConfig.model} (抗幻觉门禁已开启)` : '本地零幻觉科研内核'}
             </span>
-            <span>文献库 {papers.length} 篇 · {allChunks.length} 切片</span>
+            <span className="tabular-nums">文献库 {papers.length} 篇 · {allChunks.length} 切片</span>
             {attachedCsv && (
               <span className="rounded bg-[#7dd3a8]/15 px-1.5 py-0.5 text-[#7dd3a8]">
                 CSV: {attachedCsv.name}

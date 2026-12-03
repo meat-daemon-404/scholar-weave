@@ -252,14 +252,19 @@ export function IngestDedupPage() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#23252a] pb-4">
         <div>
-          <h1 className="m-0 text-xl font-bold text-ink">文献库与多模态解析</h1>
-          <p className="mt-1 mb-0 text-xs text-ink-2">
-            当前文献库共 {papers.length} 篇文献 · 上传的 PDF 会自动持久化并同步至科研问答与精读器
+          <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
+            MULTIMODAL LIBRARY &amp; SEMANTIC DEDUP
+          </div>
+          <h1 className="mt-0.5 mb-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+            文献库与多模态解析
+          </h1>
+          <p className="mt-1 mb-0 text-xs text-ink-2 tabular-nums">
+            工作区已持久化 {papers.length} 篇文献 · 上传的 PDF 自动同步至科研问答与精读器
           </p>
         </div>
-        <div className="flex flex-wrap gap-1.5">
+        <div className="sw-segmented">
           {[
             { id: 'library', label: `文献库 (${papers.length})` },
             { id: 'dedup', label: '跨版本对比' },
@@ -269,12 +274,9 @@ export function IngestDedupPage() {
             <button
               key={tab.id}
               type="button"
+              data-active={activeTab === tab.id}
               onClick={() => setActiveTab(tab.id as typeof activeTab)}
-              className={
-                activeTab === tab.id
-                  ? 'rounded-full bg-white px-3.5 py-1.5 text-xs font-semibold text-black'
-                  : 'rounded-full border border-line bg-card px-3.5 py-1.5 text-xs text-ink-2 hover:text-ink'
-              }
+              className="sw-segmented-btn"
             >
               {tab.label}
             </button>

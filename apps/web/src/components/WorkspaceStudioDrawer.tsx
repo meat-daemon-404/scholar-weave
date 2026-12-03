@@ -115,50 +115,50 @@ export function WorkspaceStudioDrawer({
       role="dialog"
       aria-modal="true"
       aria-label="模型配置与 Prompt 审计台"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#181818] text-ink shadow-2xl"
+        className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[18px] border border-[#2e3138] bg-[#0f1011] text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_24px_64px_rgba(0,0,0,0.75)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-bold text-white">科研引擎控制与审计台</span>
-            <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-ink-2">
+        <div className="flex items-center justify-between border-b border-[#23252a] px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <span className="text-sm font-semibold tracking-tight text-white">科研引擎控制与审计台</span>
+            <span className="rounded-full border border-[#23252a] bg-[#141516] px-2.5 py-0.5 font-mono text-[10px] text-teal">
               {llmConfig.apiKey.trim() && llmConfig.mode !== 'deterministic'
-                ? `实时 LLM · ${llmConfig.model}`
-                : '本地确定性零幻觉引擎'}
+                ? `LLM · ${llmConfig.model}`
+                : '本地零幻觉引擎'}
             </span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg px-2 py-1 text-xs text-ink-3 hover:bg-white/10 hover:text-ink"
+            className="flex items-center gap-1.5 rounded-lg border border-transparent px-2 py-1 text-xs text-ink-3 transition-colors hover:border-[#23252a] hover:bg-[#191a1b] hover:text-ink"
           >
-            关闭 ✕
+            <kbd className="sw-kbd">ESC</kbd>
+            <span>关闭</span>
           </button>
         </div>
 
-        <div className="flex gap-1.5 border-b border-white/[0.08] px-5 py-2.5">
-          {[
-            { id: 'llm', label: '模型配置 (BYOK)' },
-            { id: 'immune', label: `因果免疫库 (${antibodies.length})` },
-            { id: 'audit', label: `Prompt 审计台 (${auditLogs.length})` },
-          ].map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setTab(item.id as typeof tab)}
-              className={
-                tab === item.id
-                  ? 'rounded-full bg-white px-3.5 py-1 text-xs font-semibold text-black'
-                  : 'rounded-full border border-white/10 bg-white/[0.04] px-3.5 py-1 text-xs text-ink-2 hover:text-ink'
-              }
-            >
-              {item.label}
-            </button>
-          ))}
+        <div className="border-b border-[#23252a] px-5 py-2.5">
+          <div className="sw-segmented">
+            {[
+              { id: 'llm', label: '模型配置 (BYOK)' },
+              { id: 'immune', label: `因果免疫库 (${antibodies.length})` },
+              { id: 'audit', label: `Prompt 审计台 (${auditLogs.length})` },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                data-active={tab === item.id}
+                onClick={() => setTab(item.id as typeof tab)}
+                className="sw-segmented-btn"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-5">
