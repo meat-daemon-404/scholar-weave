@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { useNavigate } from '@tanstack/react-router';
 import {
   detectMath,
   distillResearchAntibody,
@@ -11,6 +12,7 @@ import {
   type PdfTextLine,
 } from '@scholarweave/research-engine';
 import { WorkspaceStudioDrawer } from '../components/WorkspaceStudioDrawer';
+import { useThemeMode } from '../components/theme';
 import { useWorkspace } from '../lib/workspace-store';
 
 function renderAnswerWithCitations(text: string): ReactNode[] {
@@ -28,6 +30,60 @@ function renderAnswerWithCitations(text: string): ReactNode[] {
     }
     return <Fragment key={idx}>{part}</Fragment>;
   });
+}
+
+function renderStructuredAnswer(text: string, streaming: boolean): ReactNode {
+  const lines = text.split('\n');
+  return (
+    <div className="flex flex-col gap-1.5 text-sm leading-relaxed text-ink">
+      {lines.map((line, idx) => {
+        const isLast = idx === lines.length - 1;
+        if (!line.trim()) {
+          return <div key={idx} className="h-1" />;
+        }
+        const leadMatch = line.match(/^((?:\d+\.\s*|[-•]\s*)?[\u4e00-\u9fa5A-Za-z0-9_/·\s]{2,18}：)(.*)$/);
+        return (
+          <p key={idx} className="m-0">
+            {leadMatch ? (
+              <>
+                <strong className="font-semibold text-ink">{leadMatch[1]}</strong>
+                <span className="text-ink-2">{renderAnswerWithCitations(leadMatch[2] ?? '')}</span>
+              </>
+            ) : (
+              renderAnswerWithCitations(line)
+            )}
+            {isLast && streaming && (
+              <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-teal align-middle" />
+            )}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
+function getTimelineDotClass(phase: string, passed?: boolean): string {
+  switch (phase) {
+    case 'immune':
+      return 'bg-gold';
+    case 'plan':
+      return 'bg-info';
+    case 'tool_call':
+    case 'observation':
+      return 'bg-teal';
+    case 'reflection':
+      return passed === false ? 'bg-danger' : 'bg-teal';
+    case 'answer':
+      return 'bg-ink';
+    default:
+      return 'bg-ink-3';
+  }
+}
+
+function handleSpotlightMove(e: MouseEvent<HTMLButtonElement>) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty('--mx', `${Math.round(e.clientX - rect.left)}px`);
+  e.currentTarget.style.setProperty('--my', `${Math.round(e.clientY - rect.top)}px`);
 }
 
 interface ChatTurn {
@@ -52,6 +108,8 @@ const BENTO_TASKS = {
 };
 
 export function ResearchHomePage() {
+  const navigate = useNavigate();
+  const { theme, toggleTheme } = useThemeMode();
   const {
     papers,
     allChunks,
@@ -69,10 +127,16 @@ export function ResearchHomePage() {
   const [attachedCsv, setAttachedCsv] = useState<{ name: string; content: string } | null>(null);
   const [quickUploadMsg, setQuickUploadMsg] = useState<string | null>(null);
   const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
+  const [auditDrawerTab, setAuditDrawerTab] = useState<'llm' | 'immune' | 'audit'>('audit');
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const turnsBottomRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  function openStudioOn(targetTab: 'llm' | 'immune' | 'audit') {
+    setAuditDrawerTab(targetTab);
+    setAuditDrawerOpen(true);
+  }
 
   useEffect(() => {
     return () => {
@@ -410,23 +474,51 @@ export function ResearchHomePage() {
                 模型负责听懂，内核负责算对；执行前唤醒免疫记忆，输出前逐句核验原文数字。
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setAuditDrawerOpen(true)}
-              className="flex items-center gap-2 rounded-full border border-line bg-card px-3.5 py-1.5 text-xs font-medium text-ink-2 shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
-            >
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
-              <span>{hasLiveLlm ? llmConfig.model : '配置模型 / 审计台'}</span>
-              <kbd className="sw-kbd">⌘K</kbd>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={theme === 'obsidian' ? '切换为晨光宣纸主题' : '切换为暗夜黑曜石主题'}
+                className="flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-xs font-medium text-ink-2 shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-1.5 w-1.5 rounded-full ${
+                    theme === 'obsidian' ? 'bg-teal' : 'bg-gold'
+                  }`}
+                />
+                <span>{theme === 'obsidian' ? '暗夜' : '宣纸'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openStudioOn('llm')}
+                className="flex items-center gap-2 rounded-full border border-line bg-card px-3.5 py-1.5 text-xs font-medium text-ink-2 shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
+              >
+                <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
+                <span>{hasLiveLlm ? llmConfig.model : '配置模型 / 审计台'}</span>
+                <kbd className="sw-kbd">⌘K</kbd>
+              </button>
+            </div>
           </div>
 
-          {/* 4-Metric Telemetry KPI Strip */}
+          {/* 4-Metric Clickable Telemetry KPI Strip */}
           <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-            <div className="rounded-[12px] border border-line bg-card px-3.5 py-2.5 shadow-card">
+            <button
+              type="button"
+              onClick={() => void navigate({ to: '/ingest' })}
+              className="group rounded-[12px] border border-line bg-card px-3.5 py-2.5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
+            >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-ink-3">工作区文献</span>
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
+                <span className="flex items-center gap-1.5 text-[11px] font-medium text-ink-3">
+                  <svg className="h-3.5 w-3.5 text-teal" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                  </svg>
+                  <span>工作区文献</span>
+                </span>
+                <span className="text-[11px] text-ink-3 opacity-60 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-ink group-hover:opacity-100">
+                  ↗
+                </span>
               </div>
               <div className="mt-1 flex items-baseline gap-1.5">
                 <span className="text-[20px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
@@ -434,12 +526,24 @@ export function ResearchHomePage() {
                 </span>
                 <span className="font-mono text-[10px] text-ink-3">DOCS</span>
               </div>
-            </div>
+            </button>
 
-            <div className="rounded-[12px] border border-line bg-card px-3.5 py-2.5 shadow-card">
+            <button
+              type="button"
+              onClick={() => void navigate({ to: '/reader' })}
+              className="group rounded-[12px] border border-line bg-card px-3.5 py-2.5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
+            >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-ink-3">语义切片</span>
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal/70" />
+                <span className="flex items-center gap-1.5 text-[11px] font-medium text-ink-3">
+                  <svg className="h-3.5 w-3.5 text-teal" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2 4h7a3 3 0 0 1 3 3v13a2 2 0 0 0-2-2H2z" />
+                    <path d="M22 4h-7a3 3 0 0 0-3 3v13a2 2 0 0 1 2-2h8z" />
+                  </svg>
+                  <span>语义切片</span>
+                </span>
+                <span className="text-[11px] text-ink-3 opacity-60 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-ink group-hover:opacity-100">
+                  ↗
+                </span>
               </div>
               <div className="mt-1 flex items-baseline gap-1.5">
                 <span className="text-[20px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
@@ -447,12 +551,23 @@ export function ResearchHomePage() {
                 </span>
                 <span className="font-mono text-[10px] text-ink-3">CHUNKS</span>
               </div>
-            </div>
+            </button>
 
-            <div className="rounded-[12px] border border-line bg-card px-3.5 py-2.5 shadow-card">
+            <button
+              type="button"
+              onClick={() => openStudioOn('immune')}
+              className="group rounded-[12px] border border-line bg-card px-3.5 py-2.5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
+            >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-ink-3">因果免疫规则</span>
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-gold" />
+                <span className="flex items-center gap-1.5 text-[11px] font-medium text-ink-3">
+                  <svg className="h-3.5 w-3.5 text-gold" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  </svg>
+                  <span>因果免疫规则</span>
+                </span>
+                <span className="text-[11px] text-ink-3 opacity-60 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-gold-ink group-hover:opacity-100">
+                  ↗
+                </span>
               </div>
               <div className="mt-1 flex items-baseline gap-1.5">
                 <span className="text-[20px] font-semibold tracking-[-0.02em] text-gold-ink tabular-nums">
@@ -460,16 +575,24 @@ export function ResearchHomePage() {
                 </span>
                 <span className="font-mono text-[10px] text-ink-3">RULES</span>
               </div>
-            </div>
+            </button>
 
             <button
               type="button"
-              onClick={() => setAuditDrawerOpen(true)}
-              className="rounded-[12px] border border-line bg-card px-3.5 py-2.5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
+              onClick={() => openStudioOn('audit')}
+              className="group rounded-[12px] border border-line bg-card px-3.5 py-2.5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-ink-3">Prompt 审计记录</span>
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-info" />
+                <span className="flex items-center gap-1.5 text-[11px] font-medium text-ink-3">
+                  <svg className="h-3.5 w-3.5 text-info" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                    <polyline points="4 17 10 11 4 5" />
+                    <line x1="12" y1="19" x2="20" y2="19" />
+                  </svg>
+                  <span>Prompt 审计记录</span>
+                </span>
+                <span className="text-[11px] text-ink-3 opacity-60 transition-all duration-150 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-ink group-hover:opacity-100">
+                  ↗
+                </span>
               </div>
               <div className="mt-1 flex items-baseline gap-1.5">
                 <span className="text-[20px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
@@ -480,12 +603,13 @@ export function ResearchHomePage() {
             </button>
           </div>
 
-          {/* Linear × Raycast × Claude 三格非对称 Bento 卡片 */}
+          {/* Linear × Raycast × Claude × Resend 三格非对称 Bento 卡片 */}
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-12">
             <button
               type="button"
+              onMouseMove={handleSpotlightMove}
               onClick={() => void sendGoal(BENTO_TASKS.research)}
-              className="sw-subtle-grid group relative flex min-h-[268px] flex-col justify-between overflow-hidden rounded-[16px] border border-line bg-card p-5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985] md:col-span-6"
+              className="sw-subtle-grid sw-spotlight-card group relative flex min-h-[268px] flex-col justify-between overflow-hidden rounded-[16px] border border-line bg-card p-5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985] md:col-span-6"
             >
               <div>
                 <div className="flex items-center justify-between">
@@ -522,8 +646,9 @@ export function ResearchHomePage() {
             <div className="flex flex-col gap-3.5 md:col-span-6">
               <button
                 type="button"
+                onMouseMove={handleSpotlightMove}
                 onClick={() => void sendGoal(BENTO_TASKS.guides)}
-                className="group relative flex min-h-[127px] items-center justify-between overflow-hidden rounded-[16px] border border-line bg-card p-5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
+                className="sw-spotlight-card group relative flex min-h-[127px] items-center justify-between overflow-hidden rounded-[16px] border border-line bg-card p-5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
               >
                 <div className="max-w-[260px]">
                   <div className="flex items-baseline gap-2.5">
@@ -550,8 +675,9 @@ export function ResearchHomePage() {
 
               <button
                 type="button"
+                onMouseMove={handleSpotlightMove}
                 onClick={() => void sendGoal(BENTO_TASKS.handoff)}
-                className="group relative flex min-h-[127px] items-center justify-between overflow-hidden rounded-[16px] border border-line bg-card p-5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
+                className="sw-spotlight-card group relative flex min-h-[127px] items-center justify-between overflow-hidden rounded-[16px] border border-line bg-card p-5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
               >
                 <div className="max-w-[260px]">
                   <div className="flex items-baseline gap-2.5">
@@ -587,7 +713,7 @@ export function ResearchHomePage() {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => setAuditDrawerOpen(true)}
+                onClick={() => openStudioOn('audit')}
                 className="rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 transition-colors hover:border-line-strong hover:bg-bg-soft hover:text-ink"
               >
                 Prompt 审计台
@@ -650,25 +776,36 @@ export function ResearchHomePage() {
                     </button>
 
                     {isOpen && (
-                      <div className="mt-2.5 flex flex-col gap-1.5 border-t border-line pt-2.5 text-xs text-ink-2">
-                        {visibleSteps.map((step) => (
-                          <div key={step.index} className="leading-relaxed">
-                            <strong className="text-ink">
-                              {step.index}. [{step.phase}] {step.title}：
-                            </strong>
-                            <span>{step.detail}</span>
-                          </div>
-                        ))}
+                      <div className="mt-3 border-t border-line pt-3 text-xs text-ink-2">
+                        <ol className="relative m-0 flex list-none flex-col gap-2.5 pl-4">
+                          <span
+                            aria-hidden="true"
+                            className="absolute bottom-2 left-[5px] top-2 w-px bg-line"
+                          />
+                          {visibleSteps.map((step) => (
+                            <li key={step.index} className="relative flex items-start gap-2 leading-relaxed">
+                              <span
+                                aria-hidden="true"
+                                className={`absolute -left-4 top-[5px] h-2.5 w-2.5 rounded-full ring-2 ring-card ${getTimelineDotClass(
+                                  step.phase,
+                                  step.passed,
+                                )}`}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <span className="mr-1.5 inline-flex items-center rounded border border-line bg-bg-soft px-1.5 py-0.2 font-mono text-[10px] text-ink-3">
+                                  {step.phase}
+                                </span>
+                                <strong className="font-semibold text-ink">{step.title}：</strong>
+                                <span>{step.detail}</span>
+                              </div>
+                            </li>
+                          ))}
+                        </ol>
                       </div>
                     )}
                   </div>
 
-                  <div className="m-0 whitespace-pre-wrap font-sans text-sm leading-relaxed text-ink">
-                    {renderAnswerWithCitations(turn.renderedAnswer)}
-                    {turn.streaming && (
-                      <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-teal" />
-                    )}
-                  </div>
+                  {renderStructuredAnswer(turn.renderedAnswer, turn.streaming)}
 
                   {!turn.streaming && (
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -799,7 +936,7 @@ export function ResearchHomePage() {
 
       <WorkspaceStudioDrawer
         open={auditDrawerOpen}
-        initialTab="audit"
+        initialTab={auditDrawerTab}
         onClose={() => setAuditDrawerOpen(false)}
       />
     </div>

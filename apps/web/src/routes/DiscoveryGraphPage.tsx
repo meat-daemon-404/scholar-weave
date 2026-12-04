@@ -25,6 +25,7 @@ export function DiscoveryGraphPage() {
   const [selectedNodeId, setSelectedNodeId] = useState('transformer-2017');
   const [pathTargetId, setPathTargetId] = useState<string>('');
   const [communityFilter, setCommunityFilter] = useState<number | 'all'>('all');
+  const [nodeSearch, setNodeSearch] = useState('');
   const [zoom, setZoom] = useState(1);
   const [showSurvey, setShowSurvey] = useState(false);
   const [surveyCopied, setSurveyCopied] = useState(false);
@@ -93,6 +94,19 @@ export function DiscoveryGraphPage() {
     [graph.nodes, communityFilter],
   );
   const visibleIdSet = useMemo(() => new Set(visibleNodes.map((n) => n.id)), [visibleNodes]);
+
+  const normalizedNodeSearch = nodeSearch.trim().toLowerCase();
+  const matchedNodeIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!normalizedNodeSearch) return set;
+    for (const n of visibleNodes) {
+      const hay = `${n.title} ${n.arxivId ?? ''} ${n.year} ${n.communityLabel}`.toLowerCase();
+      if (hay.includes(normalizedNodeSearch)) {
+        set.add(n.id);
+      }
+    }
+    return set;
+  }, [visibleNodes, normalizedNodeSearch]);
 
   const nodePositions = useMemo(() => {
     const coords = new Map<string, { x: number; y: number }>();
@@ -268,6 +282,34 @@ export function DiscoveryGraphPage() {
             ))}
           </div>
 
+          {/* 图谱节点快速定位搜索框 */}
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <input
+                type="search"
+                aria-label="定位图谱节点"
+                value={nodeSearch}
+                onChange={(e) => setNodeSearch(e.target.value)}
+                placeholder="定位图谱节点（标题 / 年份 / arXiv ID / 社区）…"
+                className="w-full rounded-lg border border-line-field bg-bg-soft px-3 py-1.5 text-xs text-ink outline-none placeholder:text-ink-3 focus:border-line-strong"
+              />
+            </div>
+            {normalizedNodeSearch && (
+              <div className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums">
+                <span className="rounded-full bg-teal-wash px-2 py-0.5 font-mono text-teal">
+                  命中 {matchedNodeIds.size}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setNodeSearch('')}
+                  className="rounded-md border border-line bg-bg-soft px-2 py-0.5 text-ink-2 hover:text-ink"
+                >
+                  清除
+                </button>
+              </div>
+            )}
+          </div>
+
           <div
             className="sw-subtle-grid overflow-auto rounded-xl border border-line"
             style={{ backgroundColor: 'var(--graph-bg)' }}
@@ -316,6 +358,8 @@ export function DiscoveryGraphPage() {
                 if (!pos) return null;
                 const isSelected = n.id === selectedNode?.id;
                 const isOnPath = shortestPath?.includes(n.id) ?? false;
+                const isMatch = matchedNodeIds.has(n.id);
+                const dimmed = Boolean(normalizedNodeSearch) && !isMatch && !isSelected;
                 const r = 10 + Math.min(12, n.pageRank * 110);
                 const fill = isSelected
                   ? '#d4b475'
@@ -323,7 +367,23 @@ export function DiscoveryGraphPage() {
                     ? '#f59e0b'
                     : (COMMUNITY_COLORS[n.community] ?? '#0f766e');
                 return (
-                  <g key={n.id} onClick={() => setSelectedNodeId(n.id)} className="cursor-pointer">
+                  <g
+                    key={n.id}
+                    onClick={() => setSelectedNodeId(n.id)}
+                    className="cursor-pointer transition-opacity duration-150"
+                    opacity={dimmed ? 0.28 : 1}
+                  >
+                    {isMatch && (
+                      <circle
+                        cx={pos.x}
+                        cy={pos.y}
+                        r={r + 5}
+                        fill="none"
+                        stroke="var(--teal)"
+                        strokeWidth="2"
+                        strokeOpacity="0.9"
+                      />
+                    )}
                     <circle
                       cx={pos.x}
                       cy={pos.y}
@@ -355,6 +415,13 @@ export function DiscoveryGraphPage() {
                 );
               })}
             </svg>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-1 px-3 py-1.5 text-[11px] text-ink-3">
+            <span>节点大小 = PageRank 权威度 · 颜色 = 主题社区 · 金线 = 最短引用路径</span>
+            <span className="font-mono text-[10px] tabular-nums">
+              {visibleNodes.length} NODES
+            </span>
           </div>
 
           {selectedNode && (

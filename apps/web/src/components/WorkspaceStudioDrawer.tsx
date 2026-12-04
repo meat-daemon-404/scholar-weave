@@ -47,16 +47,27 @@ export function WorkspaceStudioDrawer({
     papers,
   } = useWorkspace();
 
-  const [tab, setTab] = useState<'llm' | 'immune' | 'audit'>(initialTab);
+  const [tabSelection, setTabSelection] = useState<{
+    forInitial: 'llm' | 'immune' | 'audit';
+    tab: 'llm' | 'immune' | 'audit';
+  } | null>(null);
   const [newTrigger, setNewTrigger] = useState('');
   const [newAvoid, setNewAvoid] = useState('');
   const [newPrescription, setNewPrescription] = useState('');
   const [selectedAuditId, setSelectedAuditId] = useState<string | null>(null);
 
+  const tab =
+    tabSelection && tabSelection.forInitial === initialTab ? tabSelection.tab : initialTab;
+
   if (!open) return null;
 
-  function handleQuickJump(to: (typeof QUICK_JUMP_ROUTES)[number]['to']) {
+  function handleClose() {
+    setTabSelection(null);
     onClose();
+  }
+
+  function handleQuickJump(to: (typeof QUICK_JUMP_ROUTES)[number]['to']) {
+    handleClose();
     void navigate({ to });
   }
 
@@ -135,7 +146,7 @@ export function WorkspaceStudioDrawer({
       aria-modal="true"
       aria-label="模型配置与 Prompt 审计台"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-md"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div
         className="sw-enter flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[18px] border border-line-field bg-surface-1 text-ink shadow-strong"
@@ -166,7 +177,7 @@ export function WorkspaceStudioDrawer({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               className="flex items-center gap-1.5 rounded-lg border border-transparent px-2 py-1 text-xs text-ink-3 transition-colors hover:border-line hover:bg-bg-soft hover:text-ink"
             >
               <kbd className="sw-kbd">ESC</kbd>
@@ -228,7 +239,12 @@ export function WorkspaceStudioDrawer({
                 key={item.id}
                 type="button"
                 data-active={tab === item.id}
-                onClick={() => setTab(item.id as typeof tab)}
+                onClick={() =>
+                  setTabSelection({
+                    forInitial: initialTab,
+                    tab: item.id as 'llm' | 'immune' | 'audit',
+                  })
+                }
                 className="sw-segmented-btn tabular-nums"
               >
                 {item.label}

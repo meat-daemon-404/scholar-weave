@@ -71,6 +71,24 @@
     color: inherit;
   }
 
+  select,
+  .sw-select {
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238a8f98' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.65rem center;
+    background-size: 12px 12px;
+    padding-right: 2rem;
+    cursor: pointer;
+    transition: border-color 150ms cubic-bezier(0.2, 0, 0, 1), background-color 150ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  select:hover,
+  .sw-select:hover {
+    border-color: var(--line-strong);
+  }
+
   select option {
     background-color: var(--option-bg);
     color: var(--option-ink);
@@ -125,6 +143,37 @@
 .sw-ambient-canvas {
   background-image: var(--ambient-glow);
   background-repeat: no-repeat;
+}
+
+/* Resend-Inspired Pointer-Tracking Specular Bento Sheen */
+.sw-spotlight-card {
+  position: relative;
+  isolation: isolate;
+}
+
+.sw-spotlight-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    300px circle at var(--mx, 50%) var(--my, 0%),
+    var(--spotlight-tint),
+    transparent 68%
+  );
+  transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1);
+  z-index: 0;
+}
+
+.sw-spotlight-card:hover::before {
+  opacity: 1;
+}
+
+.sw-spotlight-card > * {
+  position: relative;
+  z-index: 1;
 }
 
 /* Smooth Micro-Entrance Animation */

@@ -48,6 +48,7 @@
     rgba(89, 212, 153, 0.075),
     transparent 72%
   );
+  --spotlight-tint: rgba(89, 212, 153, 0.11);
   --dot-grid: rgba(255, 255, 255, 0.055);
   --kbd-bg: linear-gradient(180deg, #1d1f23 0%, #141517 100%);
   --scrollbar-thumb: rgba(255, 255, 255, 0.14);
@@ -122,6 +123,7 @@
     rgba(180, 120, 36, 0.085),
     transparent 72%
   );
+  --spotlight-tint: rgba(15, 118, 110, 0.08);
   --dot-grid: rgba(20, 20, 19, 0.065);
   --kbd-bg: linear-gradient(180deg, #ffffff 0%, #f2ede4 100%);
   --scrollbar-thumb: rgba(20, 20, 19, 0.16);
