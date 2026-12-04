@@ -1,4 +1,4 @@
-# 智阅织程 ScholarWeave —— 全流程 AI4S 科研智能体
+﻿# 智阅织程 ScholarWeave —— 全流程 AI4S 科研智能体
 
 - 在线演示：**https://scholar-weave.pages.dev**（免填 Key 默认内置 `Deepseek-v4-flash` 云端流式推理与思考链）
 - 开源仓库：**https://github.com/meat-daemon-404/scholar-weave**
@@ -47,7 +47,7 @@ git clone <your-repo-url>
 cd scholar-weave
 cp .env.example .env
 pnpm install
-pnpm check       # 全仓 TypeScript + ESLint + Vitest（67 项测试）
+pnpm check       # 全仓 TypeScript + ESLint + Vitest（76 项测试）
 pnpm dev:web     # 启动前端工作台（默认 http://127.0.0.1:5173）
 ```
 
