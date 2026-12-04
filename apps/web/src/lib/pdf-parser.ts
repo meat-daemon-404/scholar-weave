@@ -1,0 +1,156 @@
+import {
+  detectMath,
+  orderLines,
+  planOcrPages,
+  type PdfPage,
+  type PdfTextLine,
+} from '@scholarweave/research-engine';
+
+export interface ParsedPdfDocument {
+  numPages: number;
+  pages: PdfPage[];
+  fullText: string;
+  mathLines: number;
+  ocrPagesRun: number;
+  storageBuf: ArrayBuffer;
+}
+
+export interface ParsePdfOptions {
+  label?: string;
+  maxPages?: number;
+  enableOcr?: boolean;
+  onProgress?: (msg: string) => void;
+}
+
+/**
+ * 统一 PDF.js 多模态解析管线（最高 600 页 + 双栏坐标重排 + 公式特征识别 + 稀疏扫描页 Tesseract OCR）。
+ */
+export async function parsePdfBuffer(
+  rawBuf: ArrayBuffer,
+  opts: ParsePdfOptions = {},
+): Promise<ParsedPdfDocument> {
+  const storageBuf = rawBuf.slice(0);
+  const label = opts.label ?? 'PDF';
+  const maxPagesCap = opts.maxPages ?? 600;
+  const enableOcr = opts.enableOcr ?? true;
+
+  const pdfjs = await import('pdfjs-dist');
+  const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+  pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
+
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(rawBuf) }).promise;
+  try {
+    const maxPages = Math.min(doc.numPages, maxPagesCap);
+    const parsedPages: PdfPage[] = [];
+    let mathLines = 0;
+
+    for (let p = 1; p <= maxPages; p++) {
+      if (p === 1 || p % 15 === 0 || p === maxPages) {
+        opts.onProgress?.(`正在解析 ${label} · 第 ${p} / ${doc.numPages} 页…`);
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      const page = await doc.getPage(p);
+      const content = await page.getTextContent();
+      const lines: PdfTextLine[] = content.items
+        .filter(
+          (
+            item,
+          ): item is {
+            str: string;
+            transform: number[];
+            width: number;
+            height: number;
+            dir: string;
+            fontName: string;
+            hasEOL: boolean;
+          } =>
+            'str' in item &&
+            'transform' in item &&
+            typeof item.str === 'string' &&
+            item.str.trim().length > 0,
+        )
+        .map((item) => ({
+          str: item.str,
+          x: item.transform[4] ?? 0,
+          y: item.transform[5] ?? 0,
+          w: item.width ?? 0,
+          h: item.height ?? 0,
+        }));
+      const ordered = orderLines(lines);
+      for (const l of ordered) {
+        if (detectMath(l.str)) mathLines += 1;
+      }
+      parsedPages.push({
+        num: p,
+        text: ordered.map((l) => l.str).join('\n'),
+        lines: ordered,
+      });
+    }
+
+    let ocrPagesRun = 0;
+    if (enableOcr && typeof document !== 'undefined') {
+      const ocrTargets = planOcrPages(parsedPages, { maxPages: 3 }).filter((t) => {
+        const pg = parsedPages.find((r) => r.num === t.page);
+        return pg && pg.text.trim().length < 20;
+      });
+
+      if (ocrTargets.length > 0) {
+        opts.onProgress?.(`检测到 ${ocrTargets.length} 个扫描页，启动本地 Tesseract OCR…`);
+        const { createWorker } = await import('tesseract.js');
+        const worker = await createWorker('eng');
+        try {
+          for (const target of ocrTargets) {
+            const page = await doc.getPage(target.page);
+            const viewport = page.getViewport({ scale: 1.5 });
+            const canvas = document.createElement('canvas');
+            canvas.width = viewport.width;
+            canvas.height = viewport.height;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+              const ocrRes = await worker.recognize(canvas);
+              const idx = parsedPages.findIndex((r) => r.num === target.page);
+              const recognized = ocrRes.data.text.trim();
+              if (idx !== -1 && recognized) {
+                parsedPages[idx] = {
+                  num: target.page,
+                  text: recognized,
+                  lines: recognized
+                    .split(/\r?\n/)
+                    .map((s) => s.trim())
+                    .filter(Boolean)
+                    .map((str, i) => ({
+                      str,
+                      x: 40,
+                      y: Math.max(20, 760 - i * 18),
+                      w: 480,
+                      h: 14,
+                    })),
+                };
+                ocrPagesRun += 1;
+              }
+            }
+          }
+        } finally {
+          await worker.terminate();
+        }
+      }
+    }
+
+    return {
+      numPages: doc.numPages,
+      pages: parsedPages,
+      fullText: parsedPages.map((p) => p.text).join('\f'),
+      mathLines,
+      ocrPagesRun,
+      storageBuf,
+    };
+  } finally {
+    const disposable = doc as unknown as { destroy?: () => Promise<void>; cleanup?: () => Promise<void> };
+    if (typeof disposable.destroy === 'function') {
+      await disposable.destroy();
+    } else if (typeof disposable.cleanup === 'function') {
+      await disposable.cleanup();
+    }
+  }
+}

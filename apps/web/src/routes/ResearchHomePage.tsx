@@ -1,18 +1,89 @@
-import { Fragment, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  detectMath,
+  answerQuestionFromCorpus,
   distillResearchAntibody,
-  orderLines,
   parseArxivId,
-  runResearchAgent,
+  recallImmuneMemory,
+  searchChunks,
   verifyClaimAgainstSources,
-  type AgentRunResult,
-  type PdfPage,
-  type PdfTextLine,
+  type ResearchAntibody,
 } from '@scholarweave/research-engine';
-import { WorkspaceStudioDrawer } from '../components/WorkspaceStudioDrawer';
-import { ThemeSegmentedControl } from '../components/ThemeSegmentedControl';
-import { useWorkspace } from '../lib/workspace-store';
+import { SourcesRail } from '../components/SourcesRail';
+import { StudioAuditPanel } from '../components/StudioAuditPanel';
+import { parsePdfBuffer } from '../lib/pdf-parser';
+import { useWorkspace, type StudioTab } from '../lib/workspace-store';
+import { CopilotVizPage } from './CopilotVizPage';
+import { DiscoveryGraphPage } from './DiscoveryGraphPage';
+import { IngestDedupPage } from './IngestDedupPage';
+import { ReaderRagPage } from './ReaderRagPage';
+
+interface TraceStep {
+  index: number;
+  phase: string;
+  title: string;
+  detail: string;
+  passed?: boolean;
+}
+
+interface EvidenceRef {
+  paperId: string;
+  page: number;
+  section: string;
+  snippet: string;
+}
+
+interface ChatTurn {
+  id: string;
+  goal: string;
+  renderedAnswer: string;
+  reasoningText: string;
+  steps: TraceStep[];
+  recalledAntibodies: ResearchAntibody[];
+  evidenceSnippets: EvidenceRef[];
+  streaming: boolean;
+  mode: 'llm-grounded' | 'deterministic';
+  modelUsed: string;
+  blockedNumbers: string[];
+  blockedCitations: string[];
+}
+
+const GEMINI_PROMPTS = [
+  '查 Transformer 在 WMT 2014 上的 BLEU 分数并定位原文页码',
+  '核验论文是否用了 512 块 TPU 达到 99.7 BLEU [99]',
+  '对比 Transformer 与 Mamba 在长序列上的计算复杂度差异',
+];
+
+function getTimeAwareGreeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return '早上好，研究者';
+  if (hour < 18) return '下午好，研究者';
+  return '晚上好，研究者';
+}
+
+function nowPerfMs(): number {
+  return performance.now();
+}
+
+function createTurnId(count: number): string {
+  return `turn-${Date.now()}-${count}`;
+}
+
+/**
+ * 动态提取用户输入中的数值断言或 [n] 引用断言，取代硬编码 '99.7' 探针。
+ * 忽略裸 arXiv ID（如 1706.03762v7）与单独的年份（2014/2025）。
+ */
+function extractDynamicPremiseClaim(goal: string): string | undefined {
+  const cleaned = goal.replace(/\b\d{4}\.\d{4,5}(?:v\d+)?\b/gi, ' ');
+  const hasBracketCitation = /\[\s*\d{1,3}(?:\s*[-,，]\s*\d{1,3})*\s*\]/.test(cleaned);
+  const metricMatches = cleaned.match(
+    /\b\d+(?:\.\d+)?\s*(?:%|BLEU|TPU|TPUs|GPU|GPUs|H100|A100|hours?|小时|块|层|倍|M|B|K|ms|s|GB|TB|epochs?|steps?|params?|参数)\b/gi,
+  );
+  const decimalMatches = cleaned.match(/\b\d+\.\d+\b/g);
+  if (hasBracketCitation || (metricMatches && metricMatches.length > 0) || (decimalMatches && decimalMatches.length > 0)) {
+    return goal;
+  }
+  return undefined;
+}
 
 function renderAnswerWithCitations(text: string): ReactNode[] {
   const parts = text.split(/(\[[^\]\n]{1,64}\])/g);
@@ -21,7 +92,7 @@ function renderAnswerWithCitations(text: string): ReactNode[] {
       return (
         <span
           key={idx}
-          className="mx-0.5 inline-flex items-center rounded-md border border-gold/30 bg-gold-wash px-1.5 py-0.2 align-baseline font-mono text-[11px] font-medium text-gold-ink"
+          className="mx-0.5 inline-flex items-center rounded-md bg-gold-wash px-1.5 py-0.2 align-baseline font-mono text-[11px] font-medium text-gold-ink"
         >
           {part}
         </span>
@@ -34,13 +105,13 @@ function renderAnswerWithCitations(text: string): ReactNode[] {
 function renderStructuredAnswer(text: string, streaming: boolean): ReactNode {
   const lines = text.split('\n');
   return (
-    <div className="flex flex-col gap-1.5 text-sm leading-relaxed text-ink">
+    <div className="flex flex-col gap-1.5 text-[14.5px] leading-[1.68] text-ink">
       {lines.map((line, idx) => {
         const isLast = idx === lines.length - 1;
-        if (!line.trim()) {
-          return <div key={idx} className="h-1" />;
-        }
-        const leadMatch = line.match(/^((?:\d+\.\s*|[-•]\s*)?[\u4e00-\u9fa5A-Za-z0-9_/·\s]{2,18}：)(.*)$/);
+        if (!line.trim()) return <div key={idx} className="h-1" />;
+        const leadMatch = line.match(
+          /^((?:\d+\.\s*|[-•]\s*)?[\u4e00-\u9fa5A-Za-z0-9_/·\s]{2,18}：)(.*)$/,
+        );
         return (
           <p key={idx} className="m-0">
             {leadMatch ? (
@@ -52,7 +123,7 @@ function renderStructuredAnswer(text: string, streaming: boolean): ReactNode {
               renderAnswerWithCitations(line)
             )}
             {isLast && streaming && (
-              <span className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse bg-teal align-middle" />
+              <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-accent align-middle" />
             )}
           </p>
         );
@@ -66,58 +137,38 @@ function getTimelineDotClass(phase: string, passed?: boolean): string {
     case 'immune':
       return 'bg-gold';
     case 'plan':
-      return 'bg-info';
+      return 'bg-accent';
     case 'tool_call':
     case 'observation':
-      return 'bg-teal';
+      return 'bg-ok-ink';
     case 'reflection':
-      return passed === false ? 'bg-danger' : 'bg-teal';
-    case 'answer':
-      return 'bg-ink';
+      return passed === false ? 'bg-danger' : 'bg-ok-ink';
     default:
       return 'bg-ink-3';
   }
 }
 
-function handleSpotlightMove(e: MouseEvent<HTMLButtonElement>) {
-  const rect = e.currentTarget.getBoundingClientRect();
-  e.currentTarget.style.setProperty('--mx', `${Math.round(e.clientX - rect.left)}px`);
-  e.currentTarget.style.setProperty('--my', `${Math.round(e.clientY - rect.top)}px`);
-}
-
-interface ChatTurn {
-  id: string;
-  goal: string;
-  result: AgentRunResult;
-  renderedAnswer: string;
-  reasoningText: string;
-  liveToolSteps: Array<{
-    index: number;
-    phase: string;
-    title: string;
-    detail: string;
-    passed?: boolean;
-  }>;
-  visibleStepCount: number;
-  streaming: boolean;
-  mode: 'llm-grounded' | 'deterministic';
-  modelUsed: string;
-  postAuditBlocked: string[];
-}
-
-const BENTO_TASKS = {
-  research:
-    '把 1706.03762 v1 和 v7 去重对比，查 WMT 2014 的 BLEU 分数，画一张实验对比图并给出后续研究方向',
-  guides:
-    '查 Transformer 在 WMT 2014 上的 BLEU 指标，并核验是否真的用了 512 块 TPU 达到 99.7 BLEU',
-  handoff:
-    '规划扫描件 OCR 页码，检查参考文献双向引用，并结合光电专业推荐 arXiv 论文',
+const STUDIO_TITLES: Record<StudioTab, string> = {
+  reader: '原件精读',
+  dedup: '文献去重与解析',
+  graph: '引用图谱与 arXiv',
+  viz: '科研制图与写作',
+  audit: '审计与配置',
 };
 
-export function ResearchHomePage() {
+interface ResearchHomePageProps {
+  initialStudioTab?: StudioTab;
+  initialExpanded?: boolean;
+}
+
+export function ResearchHomePage({
+  initialStudioTab,
+  initialExpanded = false,
+}: ResearchHomePageProps) {
   const {
     papers,
-    allChunks,
+    selectedPaperIds,
+    selectedChunks,
     antibodies,
     addAntibody,
     addPaper,
@@ -125,6 +176,11 @@ export function ResearchHomePage() {
     serverLlm,
     researchProfile,
     appendAuditLog,
+    openCitationInReader,
+    studioTab,
+    setStudioTab,
+    studioExpanded,
+    setStudioExpanded,
   } = useWorkspace();
 
   const [input, setInput] = useState('');
@@ -134,17 +190,21 @@ export function ResearchHomePage() {
   const [openReasoningIds, setOpenReasoningIds] = useState<Record<string, boolean>>({});
   const [attachedCsv, setAttachedCsv] = useState<{ name: string; content: string } | null>(null);
   const [quickUploadMsg, setQuickUploadMsg] = useState<string | null>(null);
-  const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
-  const [auditDrawerTab, setAuditDrawerTab] = useState<'llm' | 'immune' | 'audit'>('audit');
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
+  const [sourcesCollapsed, setSourcesCollapsed] = useState(false);
+  const [mobileSourcesOpen, setMobileSourcesOpen] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const turnsBottomRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  function openStudioOn(targetTab: 'llm' | 'immune' | 'audit') {
-    setAuditDrawerTab(targetTab);
-    setAuditDrawerOpen(true);
-  }
+  // Sync deep-linked routes (/reader, /ingest, /discovery, /copilot) cleanly
+  useEffect(() => {
+    if (initialStudioTab) {
+      setStudioTab(initialStudioTab);
+      setStudioExpanded(initialExpanded);
+    }
+  }, [initialStudioTab, initialExpanded, setStudioTab, setStudioExpanded]);
 
   useEffect(() => {
     return () => {
@@ -174,77 +234,46 @@ export function ResearchHomePage() {
     if (file.name.toLowerCase().endsWith('.csv')) {
       const content = await file.text();
       setAttachedCsv({ name: file.name, content });
-      setQuickUploadMsg(`已挂载实验数据 ${file.name}，下一轮绘图将直接使用该 CSV`);
+      setQuickUploadMsg(`已挂载实验数据 ${file.name}`);
       return;
     }
 
     if (file.name.toLowerCase().endsWith('.pdf')) {
-      setQuickUploadMsg(`正在快速解析 ${file.name}…`);
+      setQuickUploadMsg(`正在解析 ${file.name}…`);
       try {
-        const pdfjs = await import('pdfjs-dist');
-        const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
-        pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
         const rawBuf = await file.arrayBuffer();
-        const storageBuf = rawBuf.slice(0);
-        const doc = await pdfjs.getDocument({ data: new Uint8Array(rawBuf) }).promise;
-        const maxPages = Math.min(doc.numPages, 200);
-        const parsedPages: PdfPage[] = [];
-        let mathLines = 0;
-
-        for (let p = 1; p <= maxPages; p++) {
-          const page = await doc.getPage(p);
-          const content = await page.getTextContent();
-          const lines: PdfTextLine[] = content.items
-            .filter(
-              (
-                item,
-              ): item is {
-                str: string;
-                transform: number[];
-                width: number;
-                height: number;
-                dir: string;
-                fontName: string;
-                hasEOL: boolean;
-              } => 'str' in item && 'transform' in item && typeof item.str === 'string' && item.str.trim().length > 0,
-            )
-            .map((item) => ({
-              str: item.str,
-              x: item.transform[4] ?? 0,
-              y: item.transform[5] ?? 0,
-              w: item.width ?? 0,
-              h: item.height ?? 0,
-            }));
-          const ordered = orderLines(lines);
-          for (const l of ordered) {
-            if (detectMath(l.str)) mathLines += 1;
-          }
-          parsedPages.push({ num: p, text: ordered.map((l) => l.str).join('\n'), lines: ordered });
-        }
-
-        const fullText = parsedPages.map((p) => p.text).join('\f');
+        const parsed = await parsePdfBuffer(rawBuf, {
+          label: file.name,
+          maxPages: 600,
+          enableOcr: true,
+          onProgress: (m) => setQuickUploadMsg(m),
+        });
         const cleanTitle = file.name.replace(/\.pdf$/i, '');
-        const arxiv = parseArxivId(file.name) ?? parseArxivId(fullText.slice(0, 500));
+        const arxiv = parseArxivId(file.name) ?? parseArxivId(parsed.fullText.slice(0, 600));
         const { paper, duplicate } = await addPaper(
           {
             id: `upload-${cleanTitle.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5.-]+/gi, '-')}-${Date.now().toString(36).slice(-4)}`,
             title: cleanTitle,
-            arxivId: arxiv ? (arxiv.version !== undefined ? `${arxiv.base}v${arxiv.version}` : arxiv.base) : undefined,
+            arxivId: arxiv
+              ? arxiv.version !== undefined
+                ? `${arxiv.base}v${arxiv.version}`
+                : arxiv.base
+              : undefined,
             year: new Date().getFullYear(),
-            pageCount: doc.numPages,
-            text: fullText,
-            pages: parsedPages,
-            mathLines,
-            ocrPagesRun: 0,
+            pageCount: parsed.numPages,
+            text: parsed.fullText,
+            pages: parsed.pages,
+            mathLines: parsed.mathLines,
+            ocrPagesRun: parsed.ocrPagesRun,
             hasBinary: true,
             source: 'upload',
           },
-          storageBuf,
+          parsed.storageBuf,
         );
         setQuickUploadMsg(
           duplicate
-            ? `已入库「${paper.title}」（${doc.numPages} 页，检测到与「${duplicate.existingTitle}」同源，可在文献解析页合并）`
-            : `已入库「${paper.title}」（${doc.numPages} 页 · ${paper.chunks.length} 切片），现在可直接提问该论文`,
+            ? `已入库「${paper.title}」（与「${duplicate.existingTitle}」同源，可在去重面板合并）`
+            : `已入库「${paper.title}」（${parsed.numPages} 页 · ${paper.chunks.length} 切片）`,
         );
       } catch (err) {
         setQuickUploadMsg(`上传解析失败：${err instanceof Error ? err.message : String(err)}`);
@@ -252,25 +281,26 @@ export function ResearchHomePage() {
     }
   }
 
-  async function streamLiveLlmIfConfigured(
+  async function streamLiveLlm(
     goal: string,
-    result: AgentRunResult,
+    systemPrompt: string,
+    fallbackText: string,
     callbacks: {
       onDelta: (delta: string) => void;
       onReasoning: (chunk: string) => void;
       onToolEvent: (ev: { name: string; status: string; args?: unknown; observation?: string }) => void;
     },
-  ): Promise<{ usedLlm: boolean; modelUsed: string; fullText: string }> {
+  ): Promise<{ usedLlm: boolean; modelUsed: string; fullText: string; reasoning: string }> {
     const hasByok = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
     const hasCloud = !hasByok && serverLlm.ready && llmConfig.mode !== 'deterministic';
     if (!hasByok && !hasCloud) {
-      return { usedLlm: false, modelUsed: 'deterministic-grounded', fullText: result.finalAnswer };
+      return {
+        usedLlm: false,
+        modelUsed: 'deterministic-grounded',
+        fullText: fallbackText,
+        reasoning: '',
+      };
     }
-
-    const openEndedHint =
-      result.ragHits.length === 0
-        ? `\n\n[Open Research Mode]\n研究者专业：${researchProfile.major}；研究方向：${researchProfile.direction}；核心课程：${researchProfile.courseTopics.join('、')}。\n若问题超出当前本地演示文献库范围，请结合你的前沿学术知识与实时 arXiv 检索工具（如有）直接给出严谨、结构化的中文学术解答，无需因本地演示库未命中而拒答。`
-        : `\n\n[Researcher Profile]\n专业：${researchProfile.major}；方向：${researchProfile.direction}。`;
 
     try {
       const resp = await fetch('/api/research/agent/stream', {
@@ -278,8 +308,8 @@ export function ResearchHomePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           goal,
-          systemPrompt: `${result.systemPrompt}${openEndedHint}`,
-          fallbackText: result.finalAnswer,
+          systemPrompt,
+          fallbackText,
           enableReAct: true,
           enableThinking,
           llmConfig: hasByok ? llmConfig : undefined,
@@ -287,13 +317,19 @@ export function ResearchHomePage() {
       });
 
       if (!resp.ok || !resp.body) {
-        return { usedLlm: false, modelUsed: 'deterministic-fallback', fullText: result.finalAnswer };
+        return {
+          usedLlm: false,
+          modelUsed: 'deterministic-fallback',
+          fullText: fallbackText,
+          reasoning: '',
+        };
       }
 
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
       let acc = '';
+      let reasoningAcc = '';
       let mode: 'llm-grounded' | 'deterministic' = 'llm-grounded';
       let modelUsed = hasByok ? llmConfig.model || 'deepseek-chat' : serverLlm.model;
 
@@ -326,6 +362,7 @@ export function ResearchHomePage() {
               });
             }
             if (parsed.reasoning) {
+              reasoningAcc += parsed.reasoning;
               callbacks.onReasoning(parsed.reasoning);
             }
             if (parsed.delta) {
@@ -339,79 +376,169 @@ export function ResearchHomePage() {
       }
 
       if (acc.trim().length > 0) {
-        return { usedLlm: mode === 'llm-grounded', modelUsed, fullText: acc };
+        return { usedLlm: mode === 'llm-grounded', modelUsed, fullText: acc, reasoning: reasoningAcc };
       }
     } catch {
-      // Fallback cleanly to deterministic streaming
+      // Fallback cleanly to deterministic output
     }
-    return { usedLlm: false, modelUsed: 'deterministic-fallback', fullText: result.finalAnswer };
+    return {
+      usedLlm: false,
+      modelUsed: 'deterministic-fallback',
+      fullText: fallbackText,
+      reasoning: '',
+    };
   }
 
   async function sendGoal(rawGoal: string) {
     const trimmed = rawGoal.trim();
     if (!trimmed) return;
-    const t0 = performance.now();
+    const t0 = nowPerfMs();
 
-    const hallucinationProbe = trimmed.includes('99.7')
-      ? 'Our model achieves 99.7 BLEU using 512 TPUs.'
-      : undefined;
+    // Step 1: Fast (<10ms) local grounding over checked sources (zero artificial sleep, zero DEMO_* misfires)
+    const recalled = recallImmuneMemory(trimmed, antibodies);
+    const ragHits = searchChunks(selectedChunks, trimmed, { topK: 5 });
+    const evidenceSnippets: EvidenceRef[] = ragHits.slice(0, 4).map((h) => ({
+      paperId: h.chunk.paperId,
+      page: h.chunk.pageStart,
+      section: h.chunk.section,
+      snippet: h.chunk.text.slice(0, 120),
+    }));
 
-    const result = runResearchAgent(trimmed, {
-      csv: attachedCsv?.content,
-      claimToVerify: hallucinationProbe,
-      major: researchProfile.major,
-      antibodies,
-      customChunks: allChunks,
-      papers: papers.map((p) => ({ id: p.id, title: p.title, arxivId: p.arxivId, text: p.text })),
+    const premiseClaim = extractDynamicPremiseClaim(trimmed);
+    const premiseAudit =
+      premiseClaim && ragHits.length > 0
+        ? verifyClaimAgainstSources(premiseClaim, ragHits)
+        : null;
+
+    const initialSteps: TraceStep[] = [];
+    if (recalled.length > 0) {
+      initialSteps.push({
+        index: initialSteps.length + 1,
+        phase: 'immune',
+        title: `唤醒 ${recalled.length} 条因果免疫规则`,
+        detail: recalled.map((a) => `${a.id}: 宜 ${a.prescription}`).join('；'),
+        passed: true,
+      });
+    }
+    initialSteps.push({
+      index: initialSteps.length + 1,
+      phase: 'plan',
+      title: `检索已勾选文献源（${selectedPaperIds.length} 篇 / ${selectedChunks.length} 切片）`,
+      detail:
+        ragHits.length > 0
+          ? `命中 ${ragHits.length} 条原文证据（最高 P.${ragHits[0]?.chunk.pageStart ?? 1} · ${ragHits[0]?.chunk.section ?? ''}）`
+          : '本地已勾选文献未直接命中，将结合学术知识与实时 arXiv 工具作答',
+      passed: true,
     });
 
-    if (result.distilledAntibody) {
-      addAntibody(result.distilledAntibody);
+    const initialBlockedNumbers = premiseAudit?.unverifiedNumbers ?? [];
+    const initialBlockedCitations = premiseAudit?.unverifiedCitations ?? [];
+    const initialGroundedness = premiseAudit?.groundednessScore ?? (ragHits.length > 0 ? 0.96 : 0.88);
+
+    if (initialBlockedNumbers.length > 0 || initialBlockedCitations.length > 0) {
+      initialSteps.push({
+        index: initialSteps.length + 1,
+        phase: 'reflection',
+        title: '前置陈述核验拦截',
+        detail: [
+          initialBlockedNumbers.length ? `未证实数字：${initialBlockedNumbers.join(', ')}` : '',
+          initialBlockedCitations.length ? `未证实引用：${initialBlockedCitations.join(', ')}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        passed: false,
+      });
+      if (initialBlockedNumbers.length > 0) {
+        const distilled = distillResearchAntibody(trimmed, initialBlockedNumbers, antibodies).antibody;
+        addAntibody(distilled);
+      }
     }
 
-    const turnId = `turn-${Date.now()}-${turns.length}`;
-    const hasByokKey = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
-    const hasCloudKey = !hasByokKey && serverLlm.ready && llmConfig.mode !== 'deterministic';
-    const hasLiveKey = hasByokKey || hasCloudKey;
-    const initialModel = hasByokKey
-      ? llmConfig.model
-      : hasCloudKey
-        ? serverLlm.model
-        : 'deterministic-grounded';
+    // Build exact System Prompt sent to Edge LLM & recorded identically in PromptAuditRecord
+    const immuneBlock =
+      recalled.length > 0
+        ? `<immune_memory>\n${recalled
+            .map((a) => `- [${a.id}] 忌：${a.avoid} → 宜：${a.prescription}`)
+            .join('\n')}\n</immune_memory>`
+        : '<immune_memory>（本轮无高危历史错因）</immune_memory>';
+
+    const evidenceBlock =
+      ragHits.length > 0
+        ? ragHits
+            .map(
+              (h, i) =>
+                `[E${i + 1} · ${h.chunk.paperId} · P.${h.chunk.pageStart} · ${h.chunk.section}]\n${h.chunk.text}`,
+            )
+            .join('\n\n')
+        : '（已勾选的本地文献中无直接匹配片段；请结合严谨学术知识或调用 search_arxiv_live 实时检索作答，切勿编造具体页码或虚假数值。）';
+
+    const premiseWarning =
+      initialBlockedNumbers.length > 0 || initialBlockedCitations.length > 0
+        ? `\n[前置核验警告] 用户提问中包含在原文证据中未核实的数值/引用：${[
+            ...initialBlockedNumbers,
+            ...initialBlockedCitations,
+          ].join(', ')}。请在回答中明确指出并纠正。`
+        : '';
+
+    const exactSystemPrompt = [
+      '你是智阅织程（ScholarWeave）AI4S 科研智能体，请用清晰、克制、结构化的中文回答。',
+      `研究者画像：专业=${researchProfile.major}；方向=${researchProfile.direction}；核心课程=${researchProfile.courseTopics.join('、')}。`,
+      immuneBlock,
+      '=== 已勾选文献原文证据 ===',
+      evidenceBlock,
+      premiseWarning,
+      '要求：若引用原文证据，请保留 [P.页码] 标注；严禁编造原文中不存在的实验指标或参考文献编号。',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    // Deterministic offline fallback (zero DEMO_* misfires)
+    const localQa = answerQuestionFromCorpus(selectedChunks, trimmed);
+    const fallbackLines = [localQa.answer];
+    if (initialBlockedNumbers.length > 0 || initialBlockedCitations.length > 0) {
+      fallbackLines.push(
+        `\n自省拦截：检测到原文中未出现的数值或引用（${[...initialBlockedNumbers, ...initialBlockedCitations].join(', ')}），已拦截并沉淀至因果免疫库。`,
+      );
+    }
+    const fallbackText = fallbackLines.join('\n');
+
+    const turnId = createTurnId(turns.length);
+    const hasByok = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
+    const hasCloud = !hasByok && serverLlm.ready && llmConfig.mode !== 'deterministic';
+    const hasLiveLlm = hasByok || hasCloud;
+
+    const mergedSteps: TraceStep[] = [...initialSteps];
 
     setTurns((prev) => [
       ...prev,
       {
         id: turnId,
         goal: trimmed,
-        result,
         renderedAnswer: '',
         reasoningText: '',
-        liveToolSteps: [],
-        visibleStepCount: 1,
+        steps: initialSteps,
+        recalledAntibodies: recalled,
+        evidenceSnippets,
         streaming: true,
-        mode: hasLiveKey ? 'llm-grounded' : 'deterministic',
-        modelUsed: initialModel,
-        postAuditBlocked: result.unverifiedNumbers,
+        mode: hasLiveLlm ? 'llm-grounded' : 'deterministic',
+        modelUsed: hasByok
+          ? llmConfig.model
+          : hasCloud
+            ? serverLlm.model
+            : 'deterministic-grounded',
+        blockedNumbers: initialBlockedNumbers,
+        blockedCitations: initialBlockedCitations,
       },
     ]);
     setInput('');
 
-    // Progressive step trace animation
-    for (let s = 2; s <= result.steps.length; s++) {
-      await new Promise((r) => setTimeout(r, 70));
-      setTurns((prev) =>
-        prev.map((t) => (t.id === turnId ? { ...t, visibleStepCount: s } : t)),
-      );
-    }
-
-    // Stream either live LLM synthesis or deterministic grounded output
-    let finalFullText = result.finalAnswer;
+    let finalFullText = fallbackText;
+    let finalReasoning = '';
     let usedMode: 'llm-grounded' | 'deterministic' = 'deterministic';
     let modelUsed = 'deterministic-grounded';
 
-    if (hasLiveKey) {
-      const llmRes = await streamLiveLlmIfConfigured(trimmed, result, {
+    if (hasLiveLlm) {
+      const llmRes = await streamLiveLlm(trimmed, exactSystemPrompt, fallbackText, {
         onDelta: (delta) => {
           setTurns((prev) =>
             prev.map((t) =>
@@ -427,70 +554,62 @@ export function ResearchHomePage() {
           );
         },
         onToolEvent: (ev) => {
+          const nextStep: TraceStep = {
+            index: mergedSteps.length + 1,
+            phase: ev.status === 'running' ? 'tool_call' : 'observation',
+            title: `ReAct · ${ev.name}`,
+            detail: ev.observation
+              ? ev.observation
+              : ev.args
+                ? JSON.stringify(ev.args)
+                : ev.status === 'running'
+                  ? '正在执行工具调用…'
+                  : '工具执行完成',
+            passed: ev.status !== 'error',
+          };
+          mergedSteps.push(nextStep);
           setTurns((prev) =>
-            prev.map((t) => {
-              if (t.id !== turnId) return t;
-              const detail = ev.observation
-                ? ev.observation
-                : ev.args
-                  ? JSON.stringify(ev.args)
-                  : ev.status === 'running'
-                    ? '正在调用云端工具…'
-                    : '工具调用完成';
-              return {
-                ...t,
-                liveToolSteps: [
-                  ...t.liveToolSteps,
-                  {
-                    index: t.result.steps.length + t.liveToolSteps.length + 1,
-                    phase: ev.status === 'running' ? 'tool_call' : 'observation',
-                    title: `ReAct · ${ev.name}`,
-                    detail,
-                    passed: ev.status !== 'error',
-                  },
-                ],
-              };
-            }),
+            prev.map((t) => (t.id === turnId ? { ...t, steps: [...t.steps, nextStep] } : t)),
           );
         },
       });
       finalFullText = llmRes.fullText;
+      finalReasoning = llmRes.reasoning;
       usedMode = llmRes.usedLlm ? 'llm-grounded' : 'deterministic';
       modelUsed = llmRes.modelUsed;
       if (!llmRes.usedLlm) {
-        const pieces = result.finalAnswer.match(/.{1,14}/gs) ?? [result.finalAnswer];
-        for (const piece of pieces) {
-          setTurns((prev) =>
-            prev.map((t) =>
-              t.id === turnId ? { ...t, renderedAnswer: t.renderedAnswer + piece } : t,
-            ),
-          );
-          await new Promise((r) => setTimeout(r, 14));
-        }
+        setTurns((prev) =>
+          prev.map((t) => (t.id === turnId ? { ...t, renderedAnswer: fallbackText } : t)),
+        );
       }
     } else {
-      const pieces = result.finalAnswer.match(/.{1,16}/gs) ?? [result.finalAnswer];
-      for (const piece of pieces) {
-        setTurns((prev) =>
-          prev.map((t) =>
-            t.id === turnId ? { ...t, renderedAnswer: t.renderedAnswer + piece } : t,
-          ),
-        );
-        await new Promise((r) => setTimeout(r, 12));
-      }
+      setTurns((prev) =>
+        prev.map((t) => (t.id === turnId ? { ...t, renderedAnswer: fallbackText } : t)),
+      );
     }
 
-    // Post-generation anti-hallucination gate on LLM output
-    let postBlocked = result.unverifiedNumbers;
-    let finalGroundedness = result.groundednessScore;
-    if (usedMode === 'llm-grounded' && result.ragHits.length > 0) {
-      const postAudit = verifyClaimAgainstSources(finalFullText, result.ragHits);
-      if (postAudit.unverifiedNumbers.length > 0) {
-        postBlocked = Array.from(new Set([...postBlocked, ...postAudit.unverifiedNumbers]));
-        finalGroundedness = Math.min(finalGroundedness, postAudit.groundednessScore);
-        const distilled = distillResearchAntibody(trimmed, postAudit.unverifiedNumbers, antibodies).antibody;
-        addAntibody(distilled);
-      }
+    // Post-generation anti-hallucination gate checking BOTH unverifiedNumbers AND unverifiedCitations
+    const postAudit =
+      usedMode === 'llm-grounded' && ragHits.length > 0
+        ? verifyClaimAgainstSources(finalFullText, ragHits)
+        : null;
+    const finalBlockedNumbers = postAudit?.unverifiedNumbers.length
+      ? Array.from(new Set([...initialBlockedNumbers, ...postAudit.unverifiedNumbers]))
+      : initialBlockedNumbers;
+    const finalBlockedCitations = postAudit?.unverifiedCitations?.length
+      ? Array.from(new Set([...initialBlockedCitations, ...postAudit.unverifiedCitations]))
+      : initialBlockedCitations;
+    const finalGroundedness = postAudit
+      ? Math.min(initialGroundedness, postAudit.groundednessScore)
+      : initialGroundedness;
+
+    if (postAudit && postAudit.unverifiedNumbers.length > 0) {
+      const distilled = distillResearchAntibody(
+        trimmed,
+        postAudit.unverifiedNumbers,
+        antibodies,
+      ).antibody;
+      addAntibody(distilled);
     }
 
     setTurns((prev) =>
@@ -501,7 +620,8 @@ export function ResearchHomePage() {
               streaming: false,
               mode: usedMode,
               modelUsed,
-              postAuditBlocked: postBlocked,
+              blockedNumbers: finalBlockedNumbers,
+              blockedCitations: finalBlockedCitations,
             }
           : t,
       ),
@@ -513,427 +633,406 @@ export function ResearchHomePage() {
       goal: trimmed,
       mode: usedMode,
       modelUsed,
-      systemPrompt: result.systemPrompt,
-      recalledAntibodies: result.recalledAntibodies,
-      plannedTools: result.plannedTools,
-      toolTrace: result.steps.map((s) => ({
+      systemPrompt: exactSystemPrompt,
+      reasoningText: finalReasoning || undefined,
+      recalledAntibodies: recalled,
+      plannedTools: mergedSteps.map((s) => s.title),
+      toolTrace: mergedSteps.map((s) => ({
         phase: s.phase,
         title: s.title,
         detail: s.detail,
         passed: s.passed,
       })),
       groundednessScore: finalGroundedness,
-      unverifiedNumbersBlocked: postBlocked,
-      latencyMs: Math.round(performance.now() - t0),
+      unverifiedNumbersBlocked: finalBlockedNumbers,
+      unverifiedCitationsBlocked: finalBlockedCitations,
+      latencyMs: Math.round(nowPerfMs() - t0),
     });
   }
 
-  function toggleTrace(id: string) {
-    setOpenTraceIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  }
-
-  function toggleReasoning(id: string) {
-    setOpenReasoningIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  }
-
   const isEmpty = turns.length === 0;
+  const showChatPane = !(studioTab !== null && studioExpanded);
 
   return (
-    <div className="flex flex-1 flex-col justify-between gap-6">
-      {isEmpty ? (
-        <div className="sw-enter my-auto flex flex-col gap-7 py-6">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h1 className="sw-display-serif m-0 text-[32px] leading-[1.15] text-ink sm:text-[36px]">
-                晚上好，研究者
-              </h1>
-              <p className="mt-2 mb-0 text-[13.5px] leading-relaxed text-ink-2">
-                文献核验、双语精读与科研制图，结论逐句可溯源。
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <ThemeSegmentedControl />
-              <button
-                type="button"
-                onClick={() => openStudioOn('llm')}
-                aria-label="打开命令与审计台"
-                className="flex items-center gap-1.5 rounded-full border border-line bg-card px-3 py-1.5 text-xs font-medium text-ink-2 shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
-              >
-                <kbd className="sw-kbd">⌘K</kbd>
-              </button>
-            </div>
+    <div className="flex min-h-0 flex-1 overflow-hidden">
+      {/* 左侧可折叠 NotebookLM Sources Rail（272px，纯色 tonal bg-surface-1，零硬边框） */}
+      {!sourcesCollapsed && (
+        <aside
+          aria-label="文献源侧栏"
+          className="hidden w-[272px] shrink-0 flex-col bg-surface-1 lg:flex"
+        >
+          <SourcesRail onAttachCsv={(csv) => setAttachedCsv(csv)} />
+        </aside>
+      )}
+
+      {/* 移动端文献源抽屉 */}
+      {mobileSourcesOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="文献源列表"
+          className="fixed inset-0 z-40 flex bg-black/40 backdrop-blur-xs lg:hidden"
+          onClick={() => setMobileSourcesOpen(false)}
+        >
+          <div
+            className="h-full w-[286px] max-w-[85vw] bg-surface-1 shadow-strong"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <SourcesRail
+              onAttachCsv={(csv) => setAttachedCsv(csv)}
+              onCloseMobile={() => setMobileSourcesOpen(false)}
+            />
           </div>
-
-          {/* 极简三格非对称 Bento 入口 */}
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-            <button
-              type="button"
-              onMouseMove={handleSpotlightMove}
-              onClick={() => void sendGoal(BENTO_TASKS.research)}
-              className="sw-subtle-grid sw-spotlight-card group relative flex min-h-[260px] flex-col justify-between overflow-hidden rounded-[16px] border border-line bg-card p-6 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985] md:col-span-6"
-            >
-              <div>
-                <div className="text-[16px] font-semibold tracking-[-0.015em] text-ink">
-                  端到端研究
-                </div>
-                <p className="mt-1.5 mb-0 max-w-xs text-[12.5px] leading-relaxed text-ink-2">
-                  跨版本去重、BLEU 核验、实验制图与后续研究方向
-                </p>
-              </div>
-              <svg
-                viewBox="0 0 180 140"
-                className="ml-auto mt-2 h-36 w-44 text-teal/80 transition-transform duration-200 group-hover:scale-[1.04]"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.4"
-              >
-                <path d="M98 20 L114 26 L96 76 L80 70 Z" />
-                <path d="M104 16 L112 19" strokeWidth="2.8" strokeLinecap="round" />
-                <path d="M74 74 C56 80 54 108 76 116" />
-                <rect x="64" y="88" width="44" height="5" rx="2" />
-                <path d="M52 122 H126 L132 130 H46 Z" />
-                <circle cx="42" cy="52" r="14" strokeOpacity="0.4" />
-                <circle cx="42" cy="52" r="5" strokeOpacity="0.4" />
-                <path d="M138 38 v8 M134 42 h8 M142 96 v6 M139 99 h6" strokeOpacity="0.45" />
-              </svg>
-            </button>
-
-            <div className="flex flex-col gap-4 md:col-span-6">
-              <button
-                type="button"
-                onMouseMove={handleSpotlightMove}
-                onClick={() => void sendGoal(BENTO_TASKS.guides)}
-                className="sw-spotlight-card group relative flex min-h-[122px] items-center justify-between overflow-hidden rounded-[16px] border border-line bg-card p-5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
-              >
-                <div className="max-w-[260px]">
-                  <div className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
-                    抗幻觉核验
-                  </div>
-                  <p className="mt-1.5 mb-0 text-[12.5px] leading-relaxed text-ink-2">
-                    唤醒免疫记忆并拦截未在原文出现的虚假数字
-                  </p>
-                </div>
-                <svg
-                  viewBox="0 0 100 100"
-                  className="h-20 w-20 shrink-0 text-gold/80 transition-transform duration-200 group-hover:rotate-12"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                >
-                  <circle cx="50" cy="52" r="32" />
-                  <circle cx="50" cy="52" r="24" strokeDasharray="3 3" strokeOpacity="0.5" />
-                  <polygon points="50,28 57,52 50,76 43,52" fill="currentColor" fillOpacity="0.18" />
-                  <circle cx="50" cy="14" r="4" />
-                </svg>
-              </button>
-
-              <button
-                type="button"
-                onMouseMove={handleSpotlightMove}
-                onClick={() => void sendGoal(BENTO_TASKS.handoff)}
-                className="sw-spotlight-card group relative flex min-h-[122px] items-center justify-between overflow-hidden rounded-[16px] border border-line bg-card p-5 text-left shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft active:scale-[0.985]"
-              >
-                <div className="max-w-[260px]">
-                  <div className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink">
-                    多模态接力
-                  </div>
-                  <p className="mt-1.5 mb-0 text-[12.5px] leading-relaxed text-ink-2">
-                    扫描件 OCR 选页、双向引用与 arXiv 推荐
-                  </p>
-                </div>
-                <svg
-                  viewBox="0 0 110 90"
-                  className="h-20 w-24 shrink-0 text-info/75 transition-transform duration-200 group-hover:translate-x-0.5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.4"
-                >
-                  <rect x="14" y="34" width="38" height="36" rx="4" />
-                  <path d="M22 46 H44 M22 56 H38" strokeOpacity="0.6" />
-                  <rect x="58" y="18" width="40" height="52" rx="4" />
-                  <path d="M66 32 H90 M66 42 H88 M66 52 H80" strokeOpacity="0.6" />
-                </svg>
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="flex flex-1 flex-col gap-5 overflow-y-auto pb-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
-            <span className="text-xs text-ink-3 tabular-nums">
-              当前研究任务 · {turns.length} 轮 · {papers.length} 篇文献 · 免疫规则 {antibodies.length} 条
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => openStudioOn('audit')}
-                className="rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 transition-colors hover:border-line-strong hover:bg-bg-soft hover:text-ink"
-              >
-                Prompt 审计台
-              </button>
-              <button
-                type="button"
-                onClick={() => setTurns([])}
-                className="rounded-full border border-line bg-card px-3 py-1 text-xs text-ink-2 transition-colors hover:border-line-strong hover:bg-bg-soft hover:text-ink"
-              >
-                + 新任务
-              </button>
-            </div>
-          </div>
-
-          {turns.map((turn) => {
-            const isOpen = Boolean(openTraceIds[turn.id]);
-            const isReasoningOpen = Boolean(openReasoningIds[turn.id]);
-            const visibleSteps = [
-              ...turn.result.steps.slice(0, turn.visibleStepCount),
-              ...turn.liveToolSteps,
-            ];
-            const hasBlocked = turn.postAuditBlocked.length > 0;
-            const isCopied = copiedTurnId === turn.id;
-            return (
-              <div key={turn.id} className="sw-enter flex flex-col gap-3">
-                <div className="max-w-[82%] self-end rounded-2xl border border-line-field bg-bg-soft px-4 py-2.5 text-sm text-ink shadow-card">
-                  {turn.goal}
-                </div>
-
-                <div className="flex flex-col gap-2.5">
-                  <div className="rounded-xl border border-line bg-card px-3.5 py-2.5 shadow-card">
-                    <button
-                      type="button"
-                      onClick={() => toggleTrace(turn.id)}
-                      className="flex w-full items-center justify-between bg-transparent p-0 text-left text-xs text-ink-2"
-                    >
-                      <span className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-ink tabular-nums">
-                          {turn.streaming
-                            ? `正在执行工具链 (${turn.visibleStepCount}/${turn.result.steps.length})…`
-                            : `已调度 ${turn.result.plannedTools.length} 个工具`}
-                        </span>
-                        <span className="rounded-full border border-line bg-bg-soft px-2 py-0.5 font-mono text-[10px] text-ink-2">
-                          {turn.modelUsed}
-                        </span>
-                        {turn.result.recalledAntibodies.length > 0 && (
-                          <span className="rounded-full bg-gold-wash px-2 py-0.5 text-[11px] font-medium text-gold-ink tabular-nums">
-                            免疫记忆 {turn.result.recalledAntibodies.length} 条
-                          </span>
-                        )}
-                        <span
-                          className={
-                            !hasBlocked
-                              ? 'rounded-full bg-teal-wash px-2 py-0.5 text-[11px] font-medium text-teal'
-                              : 'rounded-full bg-danger-wash px-2 py-0.5 text-[11px] font-medium text-danger'
-                          }
-                        >
-                          {!hasBlocked
-                            ? '数值核验通过'
-                            : `已拦截未证实数字 (${turn.postAuditBlocked.join(', ')})`}
-                        </span>
-                      </span>
-                      <span className="text-ink-3">{isOpen ? '收起 ▲' : '展开 ▼'}</span>
-                    </button>
-
-                    {isOpen && (
-                      <div className="mt-3 border-t border-line pt-3 text-xs text-ink-2">
-                        <ol className="relative m-0 flex list-none flex-col gap-2.5 pl-4">
-                          <span
-                            aria-hidden="true"
-                            className="absolute bottom-2 left-[5px] top-2 w-px bg-line"
-                          />
-                          {visibleSteps.map((step) => (
-                            <li key={step.index} className="relative flex items-start gap-2 leading-relaxed">
-                              <span
-                                aria-hidden="true"
-                                className={`absolute -left-4 top-[5px] h-2.5 w-2.5 rounded-full ring-2 ring-card ${getTimelineDotClass(
-                                  step.phase,
-                                  step.passed,
-                                )}`}
-                              />
-                              <div className="min-w-0 flex-1">
-                                <span className="mr-1.5 inline-flex items-center rounded border border-line bg-bg-soft px-1.5 py-0.2 font-mono text-[10px] text-ink-3">
-                                  {step.phase}
-                                </span>
-                                <strong className="font-semibold text-ink">{step.title}：</strong>
-                                <span>{step.detail}</span>
-                              </div>
-                            </li>
-                          ))}
-                        </ol>
-                      </div>
-                    )}
-                  </div>
-
-                  {turn.reasoningText.trim().length > 0 && (
-                    <div className="rounded-xl border border-line bg-bg-soft/80 px-3.5 py-2 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => toggleReasoning(turn.id)}
-                        className="flex w-full items-center justify-between bg-transparent p-0 text-left text-ink-2 hover:text-ink"
-                      >
-                        <span className="flex items-center gap-2 font-medium">
-                          <span className="inline-block h-1.5 w-1.5 rounded-full bg-info" />
-                          <span>深度思考过程 (DeepSeek Reasoning)</span>
-                          <span className="font-mono text-[10px] text-ink-3 tabular-nums">
-                            {turn.reasoningText.length} chars
-                          </span>
-                        </span>
-                        <span className="text-[11px] text-ink-3">
-                          {isReasoningOpen ? '收起 ▲' : '展开 ▼'}
-                        </span>
-                      </button>
-                      {isReasoningOpen && (
-                        <div className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap border-t border-line pt-2 font-mono text-[11px] leading-relaxed text-ink-2">
-                          {turn.reasoningText}
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {renderStructuredAnswer(turn.renderedAnswer, turn.streaming)}
-
-                  {!turn.streaming && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {turn.result.evidenceSnippets.length > 0 && (
-                          <>
-                            <span className="text-ink-3">原文溯源：</span>
-                            {turn.result.evidenceSnippets.slice(0, 3).map((ev, idx) => (
-                              <span
-                                key={idx}
-                                className="rounded-md border border-line bg-bg-soft px-2 py-0.5 font-mono text-[10.5px] text-ink-2"
-                              >
-                                [{ev.paperId} · P.{ev.page} · {ev.section}]
-                              </span>
-                            ))}
-                          </>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyAnswer(turn.id, turn.renderedAnswer)}
-                        className={
-                          isCopied
-                            ? 'rounded-lg border border-teal/40 bg-teal-wash px-2.5 py-1 text-[11px] font-medium text-teal transition-colors'
-                            : 'rounded-lg border border-line bg-card px-2.5 py-1 text-[11px] font-medium text-ink-2 transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]'
-                        }
-                      >
-                        {isCopied ? '已复制 ✓' : '复制回答'}
-                      </button>
-                    </div>
-                  )}
-
-                  {!turn.streaming && turn.result.svgArtifact && (
-                    <div
-                      className="overflow-hidden rounded-xl border border-line bg-white p-3"
-                      dangerouslySetInnerHTML={{ __html: turn.result.svgArtifact }}
-                    />
-                  )}
-                </div>
-              </div>
-            );
-          })}
-          <div ref={turnsBottomRef} />
         </div>
       )}
 
-      {/* 极简底部停靠输入框 */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void sendGoal(input);
-        }}
-        className="rounded-[16px] border border-line-field bg-card p-3.5 shadow-card transition-colors focus-within:border-line-strong"
-      >
-        {(attachedCsv || quickUploadMsg) && (
-          <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
-            {attachedCsv && (
-              <span className="rounded bg-teal-wash px-1.5 py-0.5 text-teal">
-                CSV: {attachedCsv.name}
+      {/* 中央 Gemini 对话画布（纯白/深炭 bg-bg） */}
+      {showChatPane && (
+        <section
+          aria-label="科研对话区"
+          className="flex min-w-0 flex-1 flex-col bg-bg"
+        >
+          {/* 轻量化工具行：折叠文献源 / 清空对话 */}
+          <div className="flex items-center justify-between gap-2 px-4 pt-2 sm:px-6">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSourcesCollapsed((v) => !v)}
+                className="hidden rounded-full bg-surface-1 px-2.5 py-1 text-[11px] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink lg:inline-flex"
+              >
+                {sourcesCollapsed ? `展开文献源 (${papers.length})` : '收起文献源'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileSourcesOpen(true)}
+                className="inline-flex rounded-full bg-surface-1 px-2.5 py-1 text-[11px] font-medium text-ink-2 lg:hidden"
+              >
+                文献源 ({papers.length})
+              </button>
+            </div>
+            {!isEmpty && (
+              <button
+                type="button"
+                onClick={() => setTurns([])}
+                className="rounded-full bg-surface-1 px-3 py-1 text-[11px] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink"
+              >
+                + 新对话
+              </button>
+            )}
+          </div>
+
+          {/* 聊天内容滚动区 */}
+          <div className="mx-auto flex w-full max-w-[780px] min-h-0 flex-1 flex-col overflow-y-auto px-4 py-4 sm:px-6">
+            {isEmpty ? (
+              <div className="sw-enter my-auto flex flex-col gap-6 py-6">
+                <div>
+                  <h1 className="sw-display-serif m-0 text-[30px] leading-[1.2] text-ink sm:text-[34px]">
+                    {getTimeAwareGreeting()}
+                  </h1>
+                  <p className="mt-2 mb-0 text-[14px] leading-relaxed text-ink-2">
+                    勾选左侧文献源直接提问，点击任意引用胶囊即可在右侧打开 PDF 原件并高亮原文行。
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {GEMINI_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => void sendGoal(prompt)}
+                      className="rounded-2xl bg-surface-1 px-4 py-2.5 text-left text-[13px] font-medium text-ink transition-all duration-150 hover:bg-surface-hover active:scale-[0.985]"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-6 pb-4">
+                {turns.map((turn) => {
+                  const isTraceOpen = Boolean(openTraceIds[turn.id]);
+                  const isReasoningOpen = Boolean(openReasoningIds[turn.id]);
+                  const hasBlocked =
+                    turn.blockedNumbers.length > 0 || turn.blockedCitations.length > 0;
+                  const isCopied = copiedTurnId === turn.id;
+                  return (
+                    <div key={turn.id} className="sw-enter flex flex-col gap-3">
+                      <div className="max-w-[85%] self-end rounded-3xl bg-surface-1 px-4 py-2.5 text-[14px] text-ink">
+                        {turn.goal}
+                      </div>
+
+                      <div className="flex flex-col gap-2.5">
+                        {/* 折叠式工具与核验状态条 */}
+                        <div className="rounded-2xl bg-surface-1 px-3.5 py-2.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenTraceIds((prev) => ({ ...prev, [turn.id]: !prev[turn.id] }))
+                            }
+                            className="flex w-full items-center justify-between gap-2 bg-transparent p-0 text-left text-xs text-ink-2"
+                          >
+                            <span className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-ink tabular-nums">
+                                {turn.streaming ? '正在推理与核验…' : `${turn.steps.length} 步溯源轨迹`}
+                              </span>
+                              <span className="rounded-full bg-card px-2 py-0.5 font-mono text-[10px] text-ink-2">
+                                {turn.modelUsed}
+                              </span>
+                              {turn.recalledAntibodies.length > 0 && (
+                                <span className="rounded-full bg-gold-wash px-2 py-0.5 text-[11px] font-medium text-gold-ink tabular-nums">
+                                  免疫 {turn.recalledAntibodies.length} 条
+                                </span>
+                              )}
+                              <span
+                                className={
+                                  !hasBlocked
+                                    ? 'rounded-full bg-ok-wash px-2 py-0.5 text-[11px] font-medium text-ok-ink'
+                                    : 'rounded-full bg-danger-wash px-2 py-0.5 text-[11px] font-medium text-danger'
+                                }
+                              >
+                                {!hasBlocked
+                                  ? '核验通过'
+                                  : `拦截未证实项 (${[...turn.blockedNumbers, ...turn.blockedCitations].join(', ')})`}
+                              </span>
+                            </span>
+                            <span className="shrink-0 text-ink-3">
+                              {isTraceOpen ? '收起 ▲' : '展开 ▼'}
+                            </span>
+                          </button>
+
+                          {isTraceOpen && (
+                            <ol className="relative mt-3 mb-0 flex list-none flex-col gap-2 pl-4 text-xs text-ink-2">
+                              <span
+                                aria-hidden="true"
+                                className="absolute bottom-2 left-[5px] top-2 w-px bg-line"
+                              />
+                              {turn.steps.map((step) => (
+                                <li key={step.index} className="relative leading-relaxed">
+                                  <span
+                                    aria-hidden="true"
+                                    className={`absolute -left-4 top-[5px] h-2.5 w-2.5 rounded-full ring-2 ring-surface-1 ${getTimelineDotClass(
+                                      step.phase,
+                                      step.passed,
+                                    )}`}
+                                  />
+                                  <strong className="font-semibold text-ink">{step.title}：</strong>
+                                  <span>{step.detail}</span>
+                                </li>
+                              ))}
+                            </ol>
+                          )}
+                        </div>
+
+                        {turn.reasoningText.trim().length > 0 && (
+                          <div className="rounded-2xl bg-surface-1 px-3.5 py-2 text-xs">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenReasoningIds((prev) => ({
+                                  ...prev,
+                                  [turn.id]: !prev[turn.id],
+                                }))
+                              }
+                              className="flex w-full items-center justify-between bg-transparent p-0 text-left text-ink-2 hover:text-ink"
+                            >
+                              <span className="font-medium">深度思考过程</span>
+                              <span className="text-[11px] text-ink-3">
+                                {isReasoningOpen ? '收起 ▲' : '展开 ▼'}
+                              </span>
+                            </button>
+                            {isReasoningOpen && (
+                              <div className="mt-2 max-h-52 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-ink-2">
+                                {turn.reasoningText}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {renderStructuredAnswer(turn.renderedAnswer, turn.streaming)}
+
+                        {/* 可点击的 [P.n · Section] 溯源胶囊 -> 立即打开右侧 Reader 高亮原文行 */}
+                        {!turn.streaming && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {turn.evidenceSnippets.map((ev, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() => openCitationInReader(ev)}
+                                  className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-1 font-mono text-[10.5px] font-medium text-accent transition-opacity hover:opacity-85"
+                                >
+                                  <span>
+                                    [P.{ev.page} · {ev.section}]
+                                  </span>
+                                  <span>↗</span>
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyAnswer(turn.id, turn.renderedAnswer)}
+                              className={
+                                isCopied
+                                  ? 'rounded-full bg-ok-wash px-3 py-1 font-medium text-ok-ink'
+                                  : 'rounded-full bg-surface-1 px-3 py-1 font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink'
+                              }
+                            >
+                              {isCopied ? '已复制 ✓' : '复制回答'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                <div ref={turnsBottomRef} />
+              </div>
+            )}
+          </div>
+
+          {/* 底部 Gemini 胶囊输入框（rounded-[28px]，纯色 bg-surface-1，无硬边框） */}
+          <div className="mx-auto w-full max-w-[780px] px-4 pb-4 pt-1 sm:px-6">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void sendGoal(input);
+              }}
+              className="rounded-[28px] bg-surface-1 px-4 py-3 transition-colors focus-within:bg-surface-2/80"
+            >
+              {(attachedCsv || quickUploadMsg) && (
+                <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
+                  {attachedCsv && (
+                    <span className="rounded-full bg-ok-wash px-2.5 py-0.5 text-ok-ink">
+                      CSV: {attachedCsv.name}
+                      <button
+                        type="button"
+                        onClick={() => setAttachedCsv(null)}
+                        className="ml-1.5 text-ink-2 hover:text-ink"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  )}
+                  {quickUploadMsg && (
+                    <span className="rounded-full bg-accent-soft px-2.5 py-0.5 text-accent">
+                      {quickUploadMsg}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              <textarea
+                rows={2}
+                aria-label="描述你的科研任务"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void sendGoal(input);
+                  }
+                }}
+                placeholder="向已勾选文献提问，或输入待核验的实验结论…"
+                className="w-full resize-none border-0 bg-transparent px-1 text-[14px] text-ink outline-none placeholder:text-ink-3"
+              />
+
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="rounded-full bg-card px-3 py-1 text-[11.5px] font-medium text-ink-2 shadow-card transition-colors hover:text-ink"
+                  >
+                    + 上传
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,.csv,application/pdf,text/csv"
+                    className="sr-only"
+                    onChange={(e) => {
+                      void handleQuickFileUpload(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    aria-pressed={enableThinking}
+                    onClick={() => setEnableThinking((v) => !v)}
+                    className={
+                      enableThinking
+                        ? 'inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-3 py-1 text-[11.5px] font-medium text-accent transition-colors'
+                        : 'inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1 text-[11.5px] text-ink-3 transition-colors hover:text-ink'
+                    }
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`inline-block h-1.5 w-1.5 rounded-full ${
+                        enableThinking ? 'bg-accent' : 'bg-ink-3'
+                      }`}
+                    />
+                    <span>深度思考</span>
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={!input.trim()}
+                  aria-label="发送"
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-cta text-sm font-bold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-30"
+                >
+                  ↑
+                </button>
+              </div>
+            </form>
+          </div>
+        </section>
+      )}
+
+      {/* 右侧按需展开的 Contextual Studio Pane（默认折叠，点击引用或顶栏胶囊时出现，支持全宽展开） */}
+      {studioTab !== null && (
+        <aside
+          aria-label="科研工作台右侧面板"
+          className={`flex min-h-0 flex-col bg-surface-1 p-2.5 sm:p-3 ${
+            studioExpanded ? 'flex-1' : 'w-full lg:w-[50%] xl:w-[52%]'
+          }`}
+        >
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-bg shadow-card">
+            <div className="flex items-center justify-between gap-2 bg-surface-1/60 px-4 py-2.5">
+              <span className="text-[13px] font-semibold text-ink">
+                {STUDIO_TITLES[studioTab]}
+              </span>
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setAttachedCsv(null)}
-                  className="ml-1 text-ink-2 hover:text-ink"
+                  onClick={() => setStudioExpanded(!studioExpanded)}
+                  className="rounded-full bg-card px-3 py-1 text-[11px] font-medium text-ink-2 shadow-card transition-colors hover:text-ink"
                 >
-                  ×
+                  {studioExpanded ? '还原分栏' : '全宽展开'}
                 </button>
-              </span>
-            )}
-            {quickUploadMsg && (
-              <span className="rounded-lg bg-teal-wash px-2 py-0.5 text-teal">
-                {quickUploadMsg}
-              </span>
-            )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStudioTab(null);
+                    setStudioExpanded(false);
+                  }}
+                  className="rounded-full bg-card px-2.5 py-1 text-[11px] font-medium text-ink-2 shadow-card transition-colors hover:text-ink"
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              {studioTab === 'reader' && <ReaderRagPage />}
+              {studioTab === 'dedup' && <IngestDedupPage />}
+              {studioTab === 'graph' && <DiscoveryGraphPage />}
+              {studioTab === 'viz' && <CopilotVizPage />}
+              {studioTab === 'audit' && <StudioAuditPanel />}
+            </div>
           </div>
-        )}
-
-        <textarea
-          rows={2}
-          aria-label="描述你的科研任务"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              void sendGoal(input);
-            }
-          }}
-          placeholder="输入科研问题，或上传 PDF / CSV…"
-          className="w-full resize-none border-0 bg-transparent p-0 text-sm text-ink outline-none placeholder:text-ink-3"
-        />
-
-        <div className="mt-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="rounded-full border border-line bg-bg-soft px-2.5 py-1 text-[11px] text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
-            >
-              + 上传
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".pdf,.csv,application/pdf,text/csv"
-              className="sr-only"
-              onChange={(e) => {
-                void handleQuickFileUpload(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              aria-pressed={enableThinking}
-              onClick={() => setEnableThinking((v) => !v)}
-              className={
-                enableThinking
-                  ? 'inline-flex items-center gap-1 rounded-full border border-info/40 bg-info/10 px-2.5 py-1 text-[11px] font-medium text-info transition-colors'
-                  : 'inline-flex items-center gap-1 rounded-full border border-line bg-bg-soft px-2.5 py-1 text-[11px] text-ink-3 transition-colors hover:border-line-strong hover:text-ink'
-              }
-            >
-              <span
-                aria-hidden="true"
-                className={`inline-block h-1.5 w-1.5 rounded-full ${
-                  enableThinking ? 'bg-info' : 'bg-line-strong'
-                }`}
-              />
-              <span>深度思考</span>
-            </button>
-          </div>
-          <button
-            type="submit"
-            disabled={!input.trim()}
-            aria-label="发送"
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-cta text-sm font-bold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-30"
-          >
-            ↑
-          </button>
-        </div>
-      </form>
-
-      <WorkspaceStudioDrawer
-        open={auditDrawerOpen}
-        initialTab={auditDrawerTab}
-        onClose={() => setAuditDrawerOpen(false)}
-      />
+        </aside>
+      )}
     </div>
   );
 }

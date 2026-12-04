@@ -27,7 +27,7 @@ export interface HallucinationCheckResult {
   groundednessScore: number;
   verifiedNumbers: string[];
   unverifiedNumbers: string[];
-  unverifiedCitations?: string[];
+  unverifiedCitations: string[];
   supportedSentences: number;
   totalSentences: number;
   provenance: Array<{
@@ -203,8 +203,25 @@ export function locateLine(pages: PdfPage[], snippet: string): LineLocateResult 
 }
 
 function extractSignificantNumbers(text: string): string[] {
-  const matches = text.match(/\b\d+(?:\.\d+)?%?\b/g) ?? [];
+  const matches = text.match(/(?<![A-Za-z0-9.])\d+(?:\.\d+)?%?(?![0-9])(?!\.[0-9])/g) ?? [];
   return Array.from(new Set(matches)).filter((n) => n.length >= 2 || n.includes('.'));
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasNumericToken(sourceText: string, num: string): boolean {
+  const escaped = escapeRegExp(num.toLowerCase());
+  return new RegExp(`(?<![0-9.])${escaped}(?![0-9])(?!\\.[0-9])`, 'i').test(sourceText);
+}
+
+function truncateAtWordBoundary(text: string, maxLen: number): string {
+  const compact = text.replace(/\s+/g, ' ').trim();
+  if (compact.length <= maxLen) return compact;
+  const sliced = compact.slice(0, maxLen);
+  const boundary = sliced.replace(/\s+\S*$/, '');
+  return boundary.length >= Math.floor(maxLen * 0.6) ? boundary : sliced;
 }
 
 function extractCitationBracketNumbers(text: string): number[] {
@@ -265,7 +282,7 @@ export function verifyClaimAgainstSources(
   const unverifiedNumbers: string[] = [];
 
   for (const num of answerNums) {
-    if (sourceLower.includes(num.toLowerCase())) verifiedNumbers.push(num);
+    if (hasNumericToken(sourceLower, num)) verifiedNumbers.push(num);
     else unverifiedNumbers.push(num);
   }
 
@@ -331,11 +348,15 @@ export function verifyClaimAgainstSources(
   const citeRatio = answerCitationNums.length
     ? (answerCitationNums.length - unverifiedCitations.length) / answerCitationNums.length
     : 1;
+  const citePenalty =
+    unverifiedCitations.length > 0
+      ? Math.min(0.35, 0.15 + (unverifiedCitations.length - 1) * 0.1)
+      : 0;
   const rawScore =
     sentences.length === 0 && answerNums.length === 0 && answerCitationNums.length === 0
       ? 0
       : answerCitationNums.length > 0
-        ? 0.55 * sentRatio + 0.25 * numRatio + 0.2 * citeRatio
+        ? Math.max(0, 0.55 * sentRatio + 0.25 * numRatio + 0.2 * citeRatio - citePenalty)
         : 0.65 * sentRatio + 0.35 * numRatio;
   const groundednessScore = Number(rawScore.toFixed(3));
 
@@ -394,7 +415,7 @@ export function answerQuestionFromCorpus(
   }
 
   const lines = hits.map((h, idx) => {
-    const preview = h.chunk.text.replace(/\s+/g, ' ').slice(0, 220);
+    const preview = truncateAtWordBoundary(h.chunk.text, 220);
     return `[证据 ${idx + 1} · P.${h.chunk.pageStart} · ${h.chunk.section}] ${preview}`;
   });
   const answer = `基于已检索的 ${hits.length} 条原文片段（已通过行级溯源校验）：\n${lines.join('\n')}`;
@@ -406,4 +427,38 @@ export function answerQuestionFromCorpus(
     hits,
     audit,
   };
+}
+
+/**
+ * 提取用户提问本身携带的待核验数值主张或引用编号（如 "842 hours on 64 H100 GPUs"、"99.7 BLEU"、"[99]"），
+ * 对不含具体数值指标/引用的常规开放提问（以及纯 arXiv 编号、版本号 v1/v7、四位年份）返回 undefined。
+ */
+export function extractPremiseClaims(goal: string): string | undefined {
+  const trimmed = String(goal ?? '').trim();
+  if (!trimmed) return undefined;
+
+  if (extractCitationBracketNumbers(trimmed).length > 0) {
+    return trimmed;
+  }
+
+  const scrubbed = trimmed
+    .replace(/\b\d{4}\.\d{4,5}(?:v\d+)?\b/gi, ' ')
+    .replace(/https?:\/\/\S+|10\.\d{4,9}\/\S+/gi, ' ')
+    .replace(
+      /\b(?:v|ver|version|gpt|llama|deepseek|qwen|claude|gemini|resnet|bert|vit|top|fp|int|bf|ch|chapter|sec|section|fig|figure|table|page|p)[._-]?\d+(?:\.\d+)?\b/gi,
+      ' ',
+    )
+    .replace(/\b[A-Za-z]+\d+[A-Za-z0-9]*\b/g, ' ')
+    .replace(/(?<=[A-Za-z._/-])\d+(?:\.\d+)?\b/g, ' ')
+    .replace(/\b[123]d\b/gi, ' ')
+    .replace(/(?<![0-9.])(?:19\d{2}|20[0-3]\d)(?![0-9.%])/g, ' ');
+
+  const hasSignificantMetricNumber =
+    /(?<![A-Za-z0-9.])(?:\d+\.\d+%?|\d+%|\d{2,})(?![0-9])(?!\.[0-9])/.test(scrubbed);
+  const hasUnitBoundSingleDigit =
+    /(?<![A-Za-z0-9.])\d\s*(?:%|bleu|rouge|f1|acc|accuracy|perplexity|ppl|gpus?|tpus?|cpus?|days?|hours?|hrs?|mins?|seconds?|sec|ms|epochs?|layers?|heads?|params?|gb|tb|mb|db|nm|hz|倍|层|卡|小时|天|秒|毫秒|轮)/i.test(
+      scrubbed,
+    );
+
+  return hasSignificantMetricNumber || hasUnitBoundSingleDigit ? trimmed : undefined;
 }

@@ -43,7 +43,15 @@ function quickAcademicTranslate(selection: string): string {
 }
 
 export function ReaderRagPage() {
-  const { papers, activePaper, setActivePaperId, addPaper, allChunks } = useWorkspace();
+  const {
+    papers,
+    activePaper,
+    setActivePaperId,
+    addPaper,
+    allChunks,
+    activeCitationTarget,
+    setActiveCitationTarget,
+  } = useWorkspace();
 
   const [viewMode, setViewMode] = useState<'bilingual' | 'document'>(
     activePaper.hasBinary ? 'document' : 'bilingual',
@@ -70,6 +78,23 @@ export function ReaderRagPage() {
   const enPaneRef = useRef<HTMLDivElement | null>(null);
   const zhPaneRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const pdfDocRef = useRef<{
+    paperId: string;
+    doc: {
+      numPages: number;
+      getPage: (n: number) => Promise<{
+        getViewport: (o: { scale: number }) => { width: number; height: number };
+        render: (o: {
+          canvasContext: CanvasRenderingContext2D;
+          viewport: { width: number; height: number };
+          canvas: HTMLCanvasElement;
+        }) => { promise: Promise<void>; cancel: () => void };
+      }>;
+      destroy?: () => Promise<void>;
+      cleanup?: () => Promise<void>;
+    };
+  } | null>(null);
+  const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
 
   function handleSwitchPaper(paperId: string) {
     const next = papers.find((p) => p.id === paperId);
@@ -139,7 +164,19 @@ export function ReaderRagPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [viewMode, activePaper.pageCount]);
 
-  // Render real PDF.js Canvas when viewing an uploaded PDF with IndexedDB binary
+  // Clean up cached PDFDocumentProxy on unmount
+  useEffect(() => {
+    return () => {
+      renderTaskRef.current?.cancel();
+      if (pdfDocRef.current) {
+        const d = pdfDocRef.current.doc;
+        void (d.destroy ? d.destroy() : d.cleanup?.());
+        pdfDocRef.current = null;
+      }
+    };
+  }, []);
+
+  // Render real PDF.js Canvas using cached PDFDocumentProxy + renderTask.cancel()
   useEffect(() => {
     if (viewMode !== 'document' || !activePaper.hasBinary) {
       return;
@@ -148,18 +185,35 @@ export function ReaderRagPage() {
     let cancelled = false;
     async function renderCanvas() {
       try {
-        const buf = await loadPdfBinary(activePaper.id);
-        if (!buf || cancelled) {
-          if (!cancelled) setPdfStatus('本地原件缓存不存在，已切换为结构化版面文本视图。');
-          return;
+        let cached = pdfDocRef.current;
+        if (!cached || cached.paperId !== activePaper.id) {
+          if (cached) {
+            renderTaskRef.current?.cancel();
+            const oldDoc = cached.doc;
+            void (oldDoc.destroy ? oldDoc.destroy() : oldDoc.cleanup?.());
+            pdfDocRef.current = null;
+          }
+          const buf = await loadPdfBinary(activePaper.id);
+          if (!buf || cancelled) {
+            if (!cancelled) setPdfStatus('本地原件缓存不存在，已切换为结构化版面文本视图。');
+            return;
+          }
+          const pdfjs = await import('pdfjs-dist');
+          const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
+          pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
+          const doc = (await pdfjs.getDocument({ data: new Uint8Array(buf.slice(0)) })
+            .promise) as unknown as NonNullable<typeof pdfDocRef.current>['doc'];
+          if (cancelled) {
+            void (doc.destroy ? doc.destroy() : doc.cleanup?.());
+            return;
+          }
+          cached = { paperId: activePaper.id, doc };
+          pdfDocRef.current = cached;
         }
-        const pdfjs = await import('pdfjs-dist');
-        const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
-        pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
 
-        const doc = await pdfjs.getDocument({ data: new Uint8Array(buf.slice(0)) }).promise;
-        const safePage = Math.min(Math.max(currentPage, 1), doc.numPages);
-        const page = await doc.getPage(safePage);
+        const activeDoc = cached.doc;
+        const safePage = Math.min(Math.max(currentPage, 1), activeDoc.numPages);
+        const page = await activeDoc.getPage(safePage);
         if (cancelled) return;
 
         const canvas = canvasRef.current;
@@ -170,12 +224,18 @@ export function ReaderRagPage() {
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
-        await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+        renderTaskRef.current?.cancel();
+        const task = page.render({ canvasContext: ctx, viewport, canvas });
+        renderTaskRef.current = task;
+        await task.promise;
         if (!cancelled) {
-          setPdfStatus(`PDF 原件渲染就绪 · 第 ${safePage} / ${doc.numPages} 页`);
+          setPdfStatus(`PDF 原件渲染就绪 · 第 ${safePage} / ${activeDoc.numPages} 页`);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (
+          !cancelled &&
+          !(err instanceof Error && err.name === 'RenderingCancelledException')
+        ) {
           setPdfStatus(`PDF 渲染降级为文本版面：${err instanceof Error ? err.message : String(err)}`);
         }
       }
@@ -184,6 +244,7 @@ export function ReaderRagPage() {
     void renderCanvas();
     return () => {
       cancelled = true;
+      renderTaskRef.current?.cancel();
     };
   }, [viewMode, activePaper.id, activePaper.hasBinary, currentPage, pdfScale]);
 
@@ -226,9 +287,37 @@ export function ReaderRagPage() {
     [],
   );
 
-  const activePages = activePaper.pages ?? [];
+  const activePages = useMemo(() => activePaper.pages ?? [], [activePaper.pages]);
   const currentPageObj =
     activePages.find((p) => p.num === currentPage) ?? activePages[0] ?? { num: 1, text: activePaper.text, lines: [] };
+
+  // React to clickable [P.n · Section] citations from Chat
+  useEffect(() => {
+    if (!activeCitationTarget) return;
+    const timer = setTimeout(() => {
+      const located = locateLine(activePages, activeCitationTarget.snippet);
+      const targetPage = located?.page ?? activeCitationTarget.page;
+      setViewMode('document');
+      setCurrentPage(targetPage);
+      if (located) {
+        setHighlightedLine(located);
+        const key = `${located.page}-${located.lineIdx}`;
+        setTimeout(() => {
+          lineRefs.current[key]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 60);
+      } else {
+        setHighlightedLine({
+          page: targetPage,
+          lineIdx: 0,
+          lineText: activeCitationTarget.snippet.slice(0, 120),
+          matchType: 'lcs',
+          score: 0.7,
+        });
+      }
+      setActiveCitationTarget(null);
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [activeCitationTarget, activePages, setActiveCitationTarget]);
 
   function handleLocateEvidence(snippet: string, fallbackPage: number) {
     const located = locateLine(activePages, snippet);

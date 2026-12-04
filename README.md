@@ -47,7 +47,7 @@ git clone <your-repo-url>
 cd scholar-weave
 cp .env.example .env
 pnpm install
-pnpm check       # 全仓 TypeScript + ESLint + Vitest（78 项测试）
+pnpm check       # 全仓 TypeScript + ESLint + Vitest（80 项测试）
 pnpm dev:web     # 启动前端工作台（默认 http://127.0.0.1:5173）
 ```
 

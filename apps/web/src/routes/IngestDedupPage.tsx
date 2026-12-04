@@ -6,16 +6,13 @@ import {
   DEMO_SCANNED_PAGES,
   DEMO_TEXTBOOK_EXCERPT,
   comparePaperVersions,
-  detectMath,
   hierarchicalChunk,
-  orderLines,
   parseArxivId,
   planOcrPages,
   type DuplicateMatch,
-  type PdfPage,
-  type PdfTextLine,
 } from '@scholarweave/research-engine';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
+import { parsePdfBuffer } from '../lib/pdf-parser';
 import { useWorkspace } from '../lib/workspace-store';
 
 function buildBibtexEntry(paper: {
@@ -129,108 +126,17 @@ export function IngestDedupPage() {
     setLastDuplicate(null);
 
     try {
-      const pdfjs = await import('pdfjs-dist');
-      const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
-      pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
-
       for (const file of Array.from(fileList)) {
         setUploadStatus(`正在读取 ${file.name}…`);
         const rawBuf = await file.arrayBuffer();
-        // Keep an untouched copy for IndexedDB storage since pdf.js transfers/detaches typed arrays
-        const storageBuf = rawBuf.slice(0);
-        const doc = await pdfjs.getDocument({ data: new Uint8Array(rawBuf) }).promise;
-
-        const maxPages = Math.min(doc.numPages, 600);
-        let mathLines = 0;
-        const parsedPages: PdfPage[] = [];
-
-        for (let p = 1; p <= maxPages; p++) {
-          if (p % 25 === 0 || p === 1) {
-            setUploadStatus(`正在解析 ${file.name} · 第 ${p} / ${doc.numPages} 页…`);
-            await new Promise((r) => setTimeout(r, 0));
-          }
-          const page = await doc.getPage(p);
-          const content = await page.getTextContent();
-          const lines: PdfTextLine[] = content.items
-            .filter(
-              (
-                item,
-              ): item is {
-                str: string;
-                transform: number[];
-                width: number;
-                height: number;
-                dir: string;
-                fontName: string;
-                hasEOL: boolean;
-              } =>
-                'str' in item &&
-                'transform' in item &&
-                typeof item.str === 'string' &&
-                item.str.trim().length > 0,
-            )
-            .map((item) => ({
-              str: item.str,
-              x: item.transform[4] ?? 0,
-              y: item.transform[5] ?? 0,
-              w: item.width ?? 0,
-              h: item.height ?? 0,
-            }));
-          const ordered = orderLines(lines);
-          for (const l of ordered) {
-            if (detectMath(l.str)) mathLines += 1;
-          }
-          parsedPages.push({
-            num: p,
-            text: ordered.map((l) => l.str).join('\n'),
-            lines: ordered,
-          });
-        }
-
-        const ocrTargets = planOcrPages(parsedPages, { maxPages: 3 }).filter((t) => {
-          const pg = parsedPages.find((r) => r.num === t.page);
-          return pg && pg.text.trim().length < 20;
+        const parsed = await parsePdfBuffer(rawBuf, {
+          label: file.name,
+          maxPages: 600,
+          enableOcr: true,
+          onProgress: (msg) => setUploadStatus(msg),
         });
 
-        let ocrPagesRun = 0;
-        if (ocrTargets.length > 0 && typeof document !== 'undefined') {
-          setUploadStatus(`检测到 ${ocrTargets.length} 个扫描/无文字层页面，启动本地 Tesseract OCR…`);
-          const { createWorker } = await import('tesseract.js');
-          const worker = await createWorker('eng');
-          try {
-            for (const target of ocrTargets) {
-              const page = await doc.getPage(target.page);
-              const viewport = page.getViewport({ scale: 1.5 });
-              const canvas = document.createElement('canvas');
-              canvas.width = viewport.width;
-              canvas.height = viewport.height;
-              const ctx = canvas.getContext('2d');
-              if (ctx) {
-                await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-                const ocrRes = await worker.recognize(canvas);
-                const idx = parsedPages.findIndex((r) => r.num === target.page);
-                const recognized = ocrRes.data.text.trim();
-                if (idx !== -1 && recognized) {
-                  parsedPages[idx] = {
-                    num: target.page,
-                    text: recognized,
-                    lines: recognized
-                      .split(/\r?\n/)
-                      .map((s) => s.trim())
-                      .filter(Boolean)
-                      .map((str, i) => ({ str, x: 40, y: Math.max(20, 760 - i * 18), w: 480, h: 14 })),
-                  };
-                  ocrPagesRun += 1;
-                }
-              }
-            }
-          } finally {
-            await worker.terminate();
-          }
-        }
-
-        const fullJoined = parsedPages.map((p) => p.text).join('\f');
-        const arxivParsed = parseArxivId(file.name) ?? parseArxivId(fullJoined.slice(0, 600));
+        const arxivParsed = parseArxivId(file.name) ?? parseArxivId(parsed.fullText.slice(0, 600));
         const cleanTitle = file.name.replace(/\.pdf$/i, '');
         const paperId = `upload-${cleanTitle.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5.-]+/gi, '-')}-${Date.now().toString(36).slice(-4)}`;
 
@@ -244,15 +150,15 @@ export function IngestDedupPage() {
                 : arxivParsed.base
               : undefined,
             year: new Date().getFullYear(),
-            pageCount: doc.numPages,
-            text: fullJoined,
-            pages: parsedPages,
-            mathLines,
-            ocrPagesRun,
+            pageCount: parsed.numPages,
+            text: parsed.fullText,
+            pages: parsed.pages,
+            mathLines: parsed.mathLines,
+            ocrPagesRun: parsed.ocrPagesRun,
             hasBinary: true,
             source: 'upload',
           },
-          storageBuf,
+          parsed.storageBuf,
         );
 
         if (duplicate) {
@@ -268,20 +174,20 @@ export function IngestDedupPage() {
         setParsedPreview({
           paperId: paper.id,
           title: paper.title,
-          pageCount: doc.numPages,
-          mathLines,
-          ocrPagesRun,
+          pageCount: parsed.numPages,
+          mathLines: parsed.mathLines,
+          ocrPagesRun: parsed.ocrPagesRun,
           chunksCount: paper.chunks.length,
           outlineCount: paper.outline.length,
           captionsCount: paper.captions.length,
-          sampleText: parsedPages
+          sampleText: parsed.pages
             .slice(0, 3)
             .map((p) => `[第 ${p.num} 页]\n${p.text.slice(0, 480)}`)
             .join('\n\n'),
         });
 
         setUploadStatus(
-          `已入库「${paper.title}」：共 ${doc.numPages} 页 · 分层切片 ${paper.chunks.length} 块 · 目录 ${paper.outline.length} 项 · 图表题注 ${paper.captions.length} 条 · 公式行 ${mathLines}${ocrPagesRun ? ` · 本地 OCR ${ocrPagesRun} 页` : ''}`,
+          `已入库「${paper.title}」：共 ${parsed.numPages} 页 · 分层切片 ${paper.chunks.length} 块 · 目录 ${paper.outline.length} 项 · 公式行 ${parsed.mathLines}${parsed.ocrPagesRun ? ` · 本地 OCR ${parsed.ocrPagesRun} 页` : ''}`,
         );
       }
     } catch (err) {

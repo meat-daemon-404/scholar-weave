@@ -1,7 +1,7 @@
 /**
  * Cloudflare Pages Function: POST /api/research/agent/stream
- * 支持 OpenAI / DeepSeek / Qwen 兼容接口的真实 ReAct 工具调用 + Reasoning + SSE 流式转发
- * （BYOK 或服务端环境变量 LLM_API_KEY）。严禁 SSRF：仅允许公开 HTTPS 端点。
+ * 统一流式 ReAct 工具调用 + 3 格式 Reasoning 解析 + 边界精确数值核验
+ * （支持 BYOK 或服务端环境变量 LLM_API_KEY）。严禁 SSRF：仅允许公开 HTTPS 端点。
  */
 
 interface StreamBody {
@@ -13,6 +13,7 @@ interface StreamBody {
   enableThinking?: boolean;
   toolObservations?: string[];
   evidenceContext?: string;
+  maxKnownRef?: number;
   llmConfig?: {
     baseUrl?: string;
     model?: string;
@@ -37,21 +38,23 @@ interface ToolCallItem {
   };
 }
 
-interface NonStreamChatResponse {
-  choices?: Array<{
-    message?: {
-      content?: string | null;
-      reasoning_content?: string | null;
-      reasoning?: string | null;
-      tool_calls?: ToolCallItem[];
-    };
-  }>;
+interface StreamedToolCallDelta {
+  index?: number;
+  id?: string;
+  type?: string;
+  function?: {
+    name?: string;
+    arguments?: string;
+  };
 }
 
-const PLAN_TIMEOUT_MS = 20_000;
+interface PumpResult {
+  content: string;
+  toolCalls: ToolCallItem[];
+}
+
 const STREAM_TIMEOUT_MS = 35_000;
 const ARXIV_TOOL_TIMEOUT_MS = 10_000;
-const MAX_TOKENS_PLAN = 600;
 const MAX_TOKENS_STREAM = 2048;
 
 // Sliding-window rate limit for shared server LLM_API_KEY only (25 req / 10 min per IP)
@@ -101,6 +104,10 @@ const REACT_TOOLS_SCHEMA = [
           claim: {
             type: 'string',
             description: 'The scientific claim or metric statement to check against evidence',
+          },
+          max_known_ref: {
+            type: 'number',
+            description: 'Optional highest known reference number in the paper',
           },
         },
         required: ['claim'],
@@ -245,6 +252,15 @@ function decodeXmlEntities(text: string): string {
     .trim();
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasNumericToken(corpusText: string, num: string): boolean {
+  const boundaryRe = new RegExp(`(?<![0-9.])${escapeRegExp(num)}(?![0-9.])`);
+  return boundaryRe.test(corpusText);
+}
+
 async function runArxivSearchTool(query: string, maxResults: number): Promise<string> {
   const cleanQ = query.replace(/\s+/g, ' ').trim().slice(0, 160);
   if (!cleanQ) return 'No search query provided.';
@@ -278,22 +294,36 @@ async function runArxivSearchTool(query: string, maxResults: number): Promise<st
   }
 }
 
-function runCheckCitationClaimTool(claim: string, corpusText: string): string {
+function runCheckCitationClaimTool(
+  claim: string,
+  corpusText: string,
+  maxKnownRef?: number,
+): string {
   const nums = Array.from(new Set(claim.match(/\b\d+(?:\.\d+)?%?\b/g) ?? [])).filter(
     (n) => !/^(?:19|20)\d{2}$/.test(n),
   );
   const matchedNumbers: string[] = [];
   const unverifiedNumbers: string[] = [];
   for (const num of nums) {
-    if (corpusText.includes(num)) {
+    if (hasNumericToken(corpusText, num)) {
       matchedNumbers.push(num);
     } else {
       unverifiedNumbers.push(num);
     }
   }
 
-  const citeMatches = Array.from(claim.matchAll(/\[(\d{1,3})\]/g)).map((m) => `[${m[1]}]`);
-  const unverifiedCitations = citeMatches.filter((ref) => !corpusText.includes(ref));
+  const citeNums = Array.from(
+    new Set(Array.from(claim.matchAll(/\[(\d{1,3})\]/g)).map((m) => m[1] ?? '')),
+  ).filter(Boolean);
+  const unverifiedCitations = citeNums
+    .filter((numStr) => {
+      const refNum = Number(numStr);
+      if (typeof maxKnownRef === 'number' && Number.isFinite(maxKnownRef) && refNum > maxKnownRef) {
+        return true;
+      }
+      return !corpusText.includes(`[${numStr}]`);
+    })
+    .map((numStr) => `[${numStr}]`);
 
   const verified = unverifiedNumbers.length === 0 && unverifiedCitations.length === 0;
   return JSON.stringify({
@@ -311,6 +341,7 @@ async function executeReActTool(
   name: string,
   rawArgs: string,
   corpusText: string,
+  defaultMaxKnownRef?: number,
 ): Promise<{ parsedArgs: Record<string, unknown>; observation: string }> {
   let parsedArgs: Record<string, unknown> = {};
   try {
@@ -331,7 +362,11 @@ async function executeReActTool(
 
   if (name === 'check_citation_claim') {
     const claim = String(parsedArgs.claim ?? '');
-    const observation = runCheckCitationClaimTool(claim, corpusText);
+    const argMaxRef =
+      typeof parsedArgs.max_known_ref === 'number' && Number.isFinite(parsedArgs.max_known_ref)
+        ? parsedArgs.max_known_ref
+        : defaultMaxKnownRef;
+    const observation = runCheckCitationClaimTool(claim, corpusText, argMaxRef);
     return { parsedArgs, observation };
   }
 
@@ -438,27 +473,11 @@ function createThinkTagParser(
   return { push, flush };
 }
 
-function splitInlineThinkTags(raw: string): { reasoning: string; content: string } {
-  let reasoning = '';
-  let content = '';
-  const parser = createThinkTagParser(
-    (r) => {
-      reasoning += r;
-    },
-    (d) => {
-      content += d;
-    },
-  );
-  parser.push(raw);
-  parser.flush();
-  return { reasoning: reasoning.trim(), content: content.trim() };
-}
-
-async function fetchChatWithThinkingFallback(
+async function fetchStreamWithFallback(
   endpoint: string,
   apiKey: string,
-  payload: Record<string, unknown>,
-  enableThinking: boolean,
+  basePayload: Record<string, unknown>,
+  opts: { enableThinking: boolean; includeTools: boolean },
   timeoutMs: number,
 ): Promise<Response> {
   const send = (bodyObj: Record<string, unknown>) =>
@@ -472,58 +491,33 @@ async function fetchChatWithThinkingFallback(
       body: JSON.stringify(bodyObj),
     });
 
-  if (!enableThinking) {
-    return send(payload);
-  }
-
-  const first = await send({ ...payload, thinking: { type: 'enabled' } });
-  if (first.ok || (first.status !== 400 && first.status !== 422)) {
-    return first;
-  }
-  // Gracefully retry without optional `thinking` field if upstream rejects it
-  await first.text().catch(() => '');
-  return send(payload);
-}
-
-function streamPrecomputedMessage(
-  model: string,
-  reasoningText: string,
-  contentText: string,
-  reactUsed: boolean,
-  enableThinking: boolean,
-): Response {
-  const encoder = new TextEncoder();
-  const stream = new ReadableStream({
-    async start(controller) {
-      controller.enqueue(
-        encoder.encode(
-          `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed, thinkingEnabled: enableThinking } })}\n\n`,
-        ),
-      );
-      if (enableThinking && reasoningText) {
-        const rChunks = reasoningText.match(/.{1,48}/gs) ?? [reasoningText];
-        for (const piece of rChunks) {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ reasoning: piece })}\n\n`));
-        }
-      }
-      if (contentText) {
-        const cChunks = contentText.match(/.{1,24}/gs) ?? [contentText];
-        for (const piece of cChunks) {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta: piece })}\n\n`));
-        }
-      }
-      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-      controller.close();
-    },
+  const buildPayload = (withThinking: boolean, withTools: boolean): Record<string, unknown> => ({
+    ...basePayload,
+    ...(withThinking ? { thinking: { type: 'enabled' } } : {}),
+    ...(withTools ? { tools: REACT_TOOLS_SCHEMA, tool_choice: 'auto' } : {}),
   });
 
-  return new Response(stream, {
-    headers: {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      'Access-Control-Allow-Origin': '*',
-    },
-  });
+  let resp = await send(buildPayload(opts.enableThinking, opts.includeTools));
+  if (resp.ok || (resp.status !== 400 && resp.status !== 422)) {
+    return resp;
+  }
+
+  // Fallback 1: retry without `thinking` if upstream rejected it
+  if (opts.enableThinking) {
+    await resp.text().catch(() => '');
+    resp = await send(buildPayload(false, opts.includeTools));
+    if (resp.ok || (resp.status !== 400 && resp.status !== 422)) {
+      return resp;
+    }
+  }
+
+  // Fallback 2: retry without `tools` if upstream rejected OpenAI tool schema
+  if (opts.includeTools) {
+    await resp.text().catch(() => '');
+    resp = await send(buildPayload(false, false));
+  }
+
+  return resp;
 }
 
 async function pumpUpstreamSse(
@@ -531,17 +525,22 @@ async function pumpUpstreamSse(
   controller: ReadableStreamDefaultController<Uint8Array>,
   encoder: TextEncoder,
   enableThinking: boolean,
-): Promise<void> {
+): Promise<PumpResult> {
   const decoder = new TextDecoder();
   const reader = upstreamBody.getReader();
+  const toolCallMap = new Map<number, ToolCallItem>();
+  let fullContent = '';
+
   const emitReasoning = (text: string) => {
     if (!enableThinking || !text) return;
     controller.enqueue(encoder.encode(`data: ${JSON.stringify({ reasoning: text })}\n\n`));
   };
   const emitDelta = (text: string) => {
     if (!text) return;
+    fullContent += text;
     controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta: text })}\n\n`));
   };
+
   const thinkParser = createThinkTagParser(emitReasoning, emitDelta);
   let buf = '';
   try {
@@ -557,7 +556,7 @@ async function pumpUpstreamSse(
         const data = line.slice(5).trim();
         if (data === '[DONE]') {
           thinkParser.flush();
-          return;
+          break;
         }
         try {
           const parsed = JSON.parse(data) as {
@@ -566,16 +565,35 @@ async function pumpUpstreamSse(
                 content?: string;
                 reasoning_content?: string;
                 reasoning?: string;
+                tool_calls?: StreamedToolCallDelta[];
               };
             }>;
           };
           const d = parsed.choices?.[0]?.delta;
-          const explicitReasoning = d?.reasoning_content || d?.reasoning || '';
+          if (!d) continue;
+
+          const explicitReasoning = d.reasoning_content || d.reasoning || '';
           if (explicitReasoning) {
             emitReasoning(explicitReasoning);
           }
-          if (d?.content) {
+
+          if (d.content) {
             thinkParser.push(d.content);
+          }
+
+          if (Array.isArray(d.tool_calls)) {
+            for (const tc of d.tool_calls) {
+              const idx = typeof tc.index === 'number' ? tc.index : 0;
+              const existing = toolCallMap.get(idx) ?? {
+                id: `call_${idx}`,
+                type: 'function' as const,
+                function: { name: '', arguments: '' },
+              };
+              if (tc.id) existing.id = tc.id;
+              if (tc.function?.name) existing.function.name += tc.function.name;
+              if (tc.function?.arguments) existing.function.arguments += tc.function.arguments;
+              toolCallMap.set(idx, existing);
+            }
           }
         } catch {
           // Skip non-JSON SSE keepalives
@@ -586,6 +604,14 @@ async function pumpUpstreamSse(
   } finally {
     reader.releaseLock();
   }
+
+  const toolCalls = Array.from(toolCallMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, item]) => item)
+    .filter((item) => item.function.name.trim().length > 0)
+    .slice(0, 3);
+
+  return { content: fullContent, toolCalls };
 }
 
 export async function onRequestPost(context: {
@@ -674,194 +700,17 @@ export async function onRequestPost(context: {
 
   const enableReAct = body.enableReAct !== false && body.enableTools !== false;
   const enableThinking = body.enableThinking !== false;
+  const defaultMaxKnownRef =
+    typeof body.maxKnownRef === 'number' && Number.isFinite(body.maxKnownRef)
+      ? body.maxKnownRef
+      : undefined;
   const corpusForVerification = [effectiveSystemPrompt, String(body.evidenceContext ?? '')].join(
     '\n',
   );
 
   try {
-    // Step 1: Fast ReAct tool-planning pass when enabled
-    if (enableReAct) {
-      const planResp = await fetchChatWithThinkingFallback(
-        endpoint,
-        apiKey,
-        {
-          model,
-          stream: false,
-          temperature: 0.25,
-          max_tokens: MAX_TOKENS_PLAN,
-          tools: REACT_TOOLS_SCHEMA,
-          tool_choice: 'auto',
-          messages: baseMessages,
-        },
-        enableThinking,
-        PLAN_TIMEOUT_MS,
-      );
-
-      if (planResp.ok) {
-        const planJson = (await planResp.json()) as NonStreamChatResponse;
-        const msg = planJson.choices?.[0]?.message;
-        const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls.slice(0, 3) : [];
-        const rawPlanReasoning = String(msg?.reasoning_content || msg?.reasoning || '').trim();
-        const splitPlan = splitInlineThinkTags(String(msg?.content ?? ''));
-        const combinedPlanReasoning = [rawPlanReasoning, splitPlan.reasoning]
-          .filter(Boolean)
-          .join('\n');
-
-        // Case A: Model requested live tool execution -> run tools + Step 2 streaming synthesis
-        if (toolCalls.length > 0) {
-          const encoder = new TextEncoder();
-          const sse = new ReadableStream<Uint8Array>({
-            async start(controller) {
-              let closed = false;
-              const finish = () => {
-                if (closed) return;
-                closed = true;
-                controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-                controller.close();
-              };
-              try {
-                controller.enqueue(
-                  encoder.encode(
-                    `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed: true, thinkingEnabled: enableThinking } })}\n\n`,
-                  ),
-                );
-                if (enableThinking && combinedPlanReasoning) {
-                  controller.enqueue(
-                    encoder.encode(
-                      `data: ${JSON.stringify({ reasoning: combinedPlanReasoning })}\n\n`,
-                    ),
-                  );
-                }
-
-                const toolMessages: ChatMessage[] = [
-                  ...baseMessages,
-                  {
-                    role: 'assistant',
-                    content: msg?.content ?? null,
-                    tool_calls: toolCalls,
-                  },
-                ];
-
-                for (const call of toolCalls) {
-                  const toolName = call.function?.name || 'unknown';
-                  let parsedPreview: Record<string, unknown> = {};
-                  try {
-                    parsedPreview = JSON.parse(call.function?.arguments || '{}') as Record<
-                      string,
-                      unknown
-                    >;
-                  } catch {
-                    parsedPreview = {};
-                  }
-                  controller.enqueue(
-                    encoder.encode(
-                      `data: ${JSON.stringify({
-                        tool_event: { name: toolName, args: parsedPreview, status: 'running' },
-                      })}\n\n`,
-                    ),
-                  );
-
-                  const { observation } = await executeReActTool(
-                    toolName,
-                    call.function?.arguments || '{}',
-                    corpusForVerification,
-                  );
-
-                  controller.enqueue(
-                    encoder.encode(
-                      `data: ${JSON.stringify({
-                        tool_event: {
-                          name: toolName,
-                          args: parsedPreview,
-                          status: 'done',
-                          observation: observation.slice(0, 420),
-                        },
-                      })}\n\n`,
-                    ),
-                  );
-
-                  toolMessages.push({
-                    role: 'tool',
-                    tool_call_id: call.id,
-                    name: toolName,
-                    content: observation,
-                  });
-                }
-
-                const step2 = await fetchChatWithThinkingFallback(
-                  endpoint,
-                  apiKey,
-                  {
-                    model,
-                    stream: true,
-                    temperature: 0.25,
-                    max_tokens: MAX_TOKENS_STREAM,
-                    messages: toolMessages,
-                  },
-                  enableThinking,
-                  STREAM_TIMEOUT_MS,
-                );
-
-                if (!step2.ok || !step2.body) {
-                  const errTxt = await step2.text().catch(() => '');
-                  const safeErr = redactSecrets(errTxt, apiKey).slice(0, 160);
-                  controller.enqueue(
-                    encoder.encode(
-                      `data: ${JSON.stringify({
-                        delta: `\n\n[Synthesis upstream HTTP ${step2.status}: ${safeErr}]`,
-                      })}\n\n`,
-                    ),
-                  );
-                } else {
-                  await pumpUpstreamSse(step2.body, controller, encoder, enableThinking);
-                }
-              } catch (streamErr) {
-                const safeErr = redactSecrets(
-                  streamErr instanceof Error ? streamErr.message : 'ReAct synthesis error',
-                  apiKey,
-                ).slice(0, 160);
-                controller.enqueue(
-                  encoder.encode(`data: ${JSON.stringify({ delta: `\n\n[${safeErr}]` })}\n\n`),
-                );
-              } finally {
-                finish();
-              }
-            },
-          });
-
-          return new Response(sse, {
-            headers: {
-              'Content-Type': 'text/event-stream; charset=utf-8',
-              'Cache-Control': 'no-cache, no-transform',
-              'Access-Control-Allow-Origin': '*',
-            },
-          });
-        }
-
-        // Case B: Model answered directly without calling tools -> emit reasoning + content cleanly
-        if (splitPlan.content || combinedPlanReasoning) {
-          return streamPrecomputedMessage(
-            model,
-            combinedPlanReasoning,
-            splitPlan.content,
-            false,
-            enableThinking,
-          );
-        }
-      } else if (planResp.status !== 400 && planResp.status !== 422) {
-        // Real upstream auth / server error (not unsupported `tools` schema): report cleanly
-        const errTxt = await planResp.text().catch(() => '');
-        const safeDetail = redactSecrets(errTxt, apiKey).slice(0, 180);
-        return jsonResponse(
-          { ok: false, error: `LLM upstream HTTP ${planResp.status}: ${safeDetail}` },
-          502,
-        );
-      }
-      // If status is 400/422 (endpoint may not support OpenAI `tools`), fall through to plain stream
-    }
-
-    // Direct single-pass streaming (when enableReAct=false or provider doesn't support `tools`)
-    const upstream = await fetchChatWithThinkingFallback(
+    // Unified Turn-1 True Streaming (stream: true, max_tokens: 2048; zero 600-token truncation)
+    const turn1Resp = await fetchStreamWithFallback(
       endpoint,
       apiKey,
       {
@@ -871,21 +720,21 @@ export async function onRequestPost(context: {
         max_tokens: MAX_TOKENS_STREAM,
         messages: baseMessages,
       },
-      enableThinking,
+      { enableThinking, includeTools: enableReAct },
       STREAM_TIMEOUT_MS,
     );
 
-    if (!upstream.ok || !upstream.body) {
-      const errTxt = await upstream.text().catch(() => '');
+    if (!turn1Resp.ok || !turn1Resp.body) {
+      const errTxt = await turn1Resp.text().catch(() => '');
       const safeDetail = redactSecrets(errTxt, apiKey).slice(0, 180);
       return jsonResponse(
-        { ok: false, error: `LLM upstream HTTP ${upstream.status}: ${safeDetail}` },
+        { ok: false, error: `LLM upstream HTTP ${turn1Resp.status}: ${safeDetail}` },
         502,
       );
     }
 
     const encoder = new TextEncoder();
-    const upstreamBody = upstream.body;
+    const turn1Body = turn1Resp.body;
     const sse = new ReadableStream<Uint8Array>({
       async start(controller) {
         let closed = false;
@@ -895,13 +744,117 @@ export async function onRequestPost(context: {
           controller.enqueue(encoder.encode('data: [DONE]\n\n'));
           controller.close();
         };
+
         try {
           controller.enqueue(
             encoder.encode(
               `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed: false, thinkingEnabled: enableThinking } })}\n\n`,
             ),
           );
-          await pumpUpstreamSse(upstreamBody, controller, encoder, enableThinking);
+
+          const turn1 = await pumpUpstreamSse(turn1Body, controller, encoder, enableThinking);
+
+          // If Turn 1 accumulated streamed tool_calls, execute them and stream Turn 2 synthesis
+          if (turn1.toolCalls.length > 0) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed: true, thinkingEnabled: enableThinking } })}\n\n`,
+              ),
+            );
+
+            const toolMessages: ChatMessage[] = [
+              ...baseMessages,
+              {
+                role: 'assistant',
+                content: turn1.content || null,
+                tool_calls: turn1.toolCalls,
+              },
+            ];
+
+            for (const call of turn1.toolCalls) {
+              const toolName = call.function.name || 'unknown';
+              let parsedPreview: Record<string, unknown> = {};
+              try {
+                parsedPreview = JSON.parse(call.function.arguments || '{}') as Record<
+                  string,
+                  unknown
+                >;
+              } catch {
+                parsedPreview = {};
+              }
+
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    tool_event: { name: toolName, args: parsedPreview, status: 'running' },
+                  })}\n\n`,
+                ),
+              );
+
+              const { observation } = await executeReActTool(
+                toolName,
+                call.function.arguments || '{}',
+                corpusForVerification,
+                defaultMaxKnownRef,
+              );
+
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    tool_event: {
+                      name: toolName,
+                      args: parsedPreview,
+                      status: 'done',
+                      observation: observation.slice(0, 420),
+                    },
+                  })}\n\n`,
+                ),
+              );
+
+              toolMessages.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                name: toolName,
+                content: observation,
+              });
+            }
+
+            const turn2Resp = await fetchStreamWithFallback(
+              endpoint,
+              apiKey,
+              {
+                model,
+                stream: true,
+                temperature: 0.25,
+                max_tokens: MAX_TOKENS_STREAM,
+                messages: toolMessages,
+              },
+              { enableThinking, includeTools: false },
+              STREAM_TIMEOUT_MS,
+            );
+
+            if (!turn2Resp.ok || !turn2Resp.body) {
+              const errTxt = await turn2Resp.text().catch(() => '');
+              const safeErr = redactSecrets(errTxt, apiKey).slice(0, 160);
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    delta: `\n\n[Synthesis upstream HTTP ${turn2Resp.status}: ${safeErr}]`,
+                  })}\n\n`,
+                ),
+              );
+            } else {
+              await pumpUpstreamSse(turn2Resp.body, controller, encoder, enableThinking);
+            }
+          }
+        } catch (streamErr) {
+          const safeErr = redactSecrets(
+            streamErr instanceof Error ? streamErr.message : 'LLM stream error',
+            apiKey,
+          ).slice(0, 160);
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify({ delta: `\n\n[${safeErr}]` })}\n\n`),
+          );
         } finally {
           finish();
         }

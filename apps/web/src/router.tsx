@@ -1,11 +1,12 @@
-import { Outlet, createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
+import {
+  Outlet,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  redirect,
+} from '@tanstack/react-router';
 import { AuthenticatedLayout } from './components/AuthenticatedLayout';
-import { AcademicKernelPage } from './routes/AcademicKernelPage';
-import { CopilotVizPage } from './routes/CopilotVizPage';
-import { DiscoveryGraphPage } from './routes/DiscoveryGraphPage';
-import { IngestDedupPage } from './routes/IngestDedupPage';
 import { LoginPage } from './routes/LoginPage';
-import { ReaderRagPage } from './routes/ReaderRagPage';
 import { ResearchHomePage } from './routes/ResearchHomePage';
 
 const rootRoute = createRootRoute({
@@ -27,37 +28,39 @@ const protectedLayoutRoute = createRoute({
 const indexRoute = createRoute({
   getParentRoute: () => protectedLayoutRoute,
   path: '/',
-  component: ResearchHomePage,
+  component: () => <ResearchHomePage />,
 });
 
 const ingestRoute = createRoute({
   getParentRoute: () => protectedLayoutRoute,
   path: '/ingest',
-  component: IngestDedupPage,
+  component: () => <ResearchHomePage initialStudioTab="dedup" initialExpanded />,
 });
 
 const readerRoute = createRoute({
   getParentRoute: () => protectedLayoutRoute,
   path: '/reader',
-  component: ReaderRagPage,
+  component: () => <ResearchHomePage initialStudioTab="reader" initialExpanded />,
 });
 
 const discoveryRoute = createRoute({
   getParentRoute: () => protectedLayoutRoute,
   path: '/discovery',
-  component: DiscoveryGraphPage,
+  component: () => <ResearchHomePage initialStudioTab="graph" initialExpanded />,
 });
 
 const copilotRoute = createRoute({
   getParentRoute: () => protectedLayoutRoute,
   path: '/copilot',
-  component: CopilotVizPage,
+  component: () => <ResearchHomePage initialStudioTab="viz" initialExpanded />,
 });
 
 const planRoute = createRoute({
   getParentRoute: () => protectedLayoutRoute,
   path: '/plan',
-  component: AcademicKernelPage,
+  beforeLoad: () => {
+    throw redirect({ to: '/' });
+  },
 });
 
 const routeTree = rootRoute.addChildren([

@@ -19,6 +19,7 @@ import {
   extractFiguresAndTables,
   extractOutlineTree,
   extractPaperMetadata,
+  extractPremiseClaims,
   findDuplicateInLibrary,
   findShortestCitationPath,
   formatAcademicCitation,
@@ -460,5 +461,62 @@ describe('research-engine: id=10040 core modules', () => {
     expect(vizDefault.latexTable).toContain('\\textbf{Mean $\\pm$ SD}');
     const vizNoSummary = runVizCopilot(DEMO_ABLATION_CSV, { includeSummaryRow: false });
     expect(vizNoSummary.latexTable).not.toContain('Mean $\\pm$ SD');
+  });
+
+  it('enforces numeric token boundaries (no substring false-negatives) and extracts dynamic premise claims', () => {
+    const boundaryChunks = hierarchicalChunk(
+      'boundary-doc',
+      '5 Training\nOur big Transformer model achieves 28.4 BLEU with 128 attention channels in 1999 [1, 2].',
+    );
+    const hits = searchChunks(boundaryChunks, 'Transformer BLEU attention channels', { topK: 2 });
+    expect(hits.length).toBeGreaterThan(0);
+
+    // "28" must NOT match "28.4" or "128"
+    const sub28 = verifyClaimAgainstSources(
+      'Our big Transformer model achieves 28 BLEU.',
+      hits,
+    );
+    expect(sub28.unverifiedNumbers).toContain('28');
+    expect(sub28.verdict).not.toBe('grounded');
+
+    // "99" must NOT match "1999"
+    const sub99 = verifyClaimAgainstSources(
+      'Our big Transformer model achieves 99 channels.',
+      hits,
+    );
+    expect(sub99.unverifiedNumbers).toContain('99');
+    expect(sub99.verdict).not.toBe('grounded');
+
+    // Exact "28.4" and "128" and "[1]" DO match cleanly, including before sentence-final period
+    const exactMatch = verifyClaimAgainstSources(
+      'Our big Transformer model achieves 28.4 BLEU with 128 attention channels [1].',
+      hits,
+    );
+    expect(exactMatch.unverifiedNumbers).toEqual([]);
+    expect(exactMatch.unverifiedCitations).toEqual([]);
+    expect(exactMatch.verdict).toBe('grounded');
+
+    // Absent/out-of-range citation [7] lowers both groundednessScore (< 0.7) and verdict
+    const badCite = verifyClaimAgainstSources(
+      'Our big Transformer model achieves 28.4 BLEU [7].',
+      hits,
+    );
+    expect(badCite.unverifiedCitations).toEqual(['[7]']);
+    expect(badCite.groundednessScore).toBeLessThan(0.7);
+    expect(badCite.verdict).not.toBe('grounded');
+
+    // extractPremiseClaims flags numeric metrics & [n] citations dynamically without hardcoding
+    expect(extractPremiseClaims('Training took 842 hours on 64 H100 GPUs')).toBe(
+      'Training took 842 hours on 64 H100 GPUs',
+    );
+    expect(extractPremiseClaims('核验 99.7 BLEU 是否真实')).toBe('核验 99.7 BLEU 是否真实');
+    expect(extractPremiseClaims('Does Transformer cite [99]?')).toBe(
+      'Does Transformer cite [99]?',
+    );
+    expect(extractPremiseClaims('Compare Transformer vs Mamba complexity')).toBeUndefined();
+    expect(extractPremiseClaims('Compare 1706.03762v1 and 1706.03762v7')).toBeUndefined();
+    expect(extractPremiseClaims('Transformer BLEU score on WMT 2014')).toBeUndefined();
+    expect(extractPremiseClaims('检索 2025 最新光学大模型 arXiv')).toBeUndefined();
+    expect(extractPremiseClaims('   ')).toBeUndefined();
   });
 });

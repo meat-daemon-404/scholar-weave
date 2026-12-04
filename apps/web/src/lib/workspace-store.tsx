@@ -1,4 +1,12 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   DEMO_PAPER_V1,
   DEMO_PAPER_V7,
@@ -15,7 +23,13 @@ import {
   type PdfPage,
   type ResearchAntibody,
 } from '@scholarweave/research-engine';
-import { deletePdfBinary, savePdfBinary } from './pdf-idb';
+import {
+  deletePaperDocument,
+  deletePdfBinary,
+  loadAllPaperDocuments,
+  savePaperDocument,
+  savePdfBinary,
+} from './pdf-idb';
 
 export interface WorkspacePaper {
   id: string;
@@ -53,6 +67,14 @@ export interface ServerLlmStatus {
   model: string;
 }
 
+export interface CitationTarget {
+  paperId: string;
+  page: number;
+  snippet: string;
+}
+
+export type StudioTab = 'reader' | 'dedup' | 'graph' | 'viz' | 'audit';
+
 export interface PromptAuditRecord {
   id: string;
   timestamp: string;
@@ -60,16 +82,18 @@ export interface PromptAuditRecord {
   mode: 'llm-grounded' | 'deterministic';
   modelUsed: string;
   systemPrompt: string;
+  reasoningText?: string;
   recalledAntibodies: ResearchAntibody[];
   plannedTools: string[];
   toolTrace: Array<{ phase: string; title: string; detail: string; passed?: boolean }>;
   groundednessScore: number;
   unverifiedNumbersBlocked: string[];
+  unverifiedCitationsBlocked?: string[];
   latencyMs: number;
 }
 
 const STORAGE_KEYS = {
-  papers: 'sw_workspace_papers_v2',
+  manifest: 'sw_workspace_manifest_v3',
   antibodies: 'sw_immune_antibodies_v2',
   llm: 'sw_llm_config_v2',
   audits: 'sw_prompt_audits_v2',
@@ -177,12 +201,22 @@ interface WorkspaceContextValue {
   activePaperId: string;
   activePaper: WorkspacePaper;
   allChunks: HierarchicalChunk[];
+  selectedPaperIds: string[];
+  selectedChunks: HierarchicalChunk[];
+  togglePaperSelection: (id: string) => void;
   setActivePaperId: (id: string) => void;
   addPaper: (
     paper: Omit<WorkspacePaper, 'outline' | 'captions' | 'chunks' | 'addedAt'>,
     binary?: ArrayBuffer,
   ) => Promise<{ paper: WorkspacePaper; duplicate: DuplicateMatch | null }>;
   removePaper: (id: string) => Promise<void>;
+  activeCitationTarget: CitationTarget | null;
+  setActiveCitationTarget: (target: CitationTarget | null) => void;
+  openCitationInReader: (target: CitationTarget) => void;
+  studioTab: StudioTab | null;
+  setStudioTab: (tab: StudioTab | null) => void;
+  studioExpanded: boolean;
+  setStudioExpanded: (expanded: boolean) => void;
   antibodies: ResearchAntibody[];
   addAntibody: (ab: ResearchAntibody) => void;
   removeAntibody: (id: string) => void;
@@ -200,11 +234,17 @@ interface WorkspaceContextValue {
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
-  const [papers, setPapers] = useState<WorkspacePaper[]>(() => {
-    const saved = safeReadJson<WorkspacePaper[]>(STORAGE_KEYS.papers, []);
-    return saved.length > 0 ? saved : SEED_PAPERS;
-  });
-  const [activePaperId, setActivePaperId] = useState<string>(() => papers[0]?.id ?? DEMO_PAPER_V7.id);
+  const [papers, setPapers] = useState<WorkspacePaper[]>(SEED_PAPERS);
+  const [selectedPaperIds, setSelectedPaperIds] = useState<string[]>(() =>
+    SEED_PAPERS.map((p) => p.id),
+  );
+  const [activePaperId, setActivePaperId] = useState<string>(DEMO_PAPER_V7.id);
+  const [activeCitationTarget, setActiveCitationTarget] = useState<CitationTarget | null>(null);
+  const [studioTab, setStudioTab] = useState<StudioTab | null>(null);
+  const [studioExpanded, setStudioExpanded] = useState(false);
+
+  const hydratedRef = useRef(false);
+
   const [antibodies, setAntibodies] = useState<ResearchAntibody[]>(() => {
     const saved = safeReadJson<ResearchAntibody[]>(STORAGE_KEYS.antibodies, []);
     return saved.length > 0 ? saved : SEED_RESEARCH_ANTIBODIES;
@@ -234,6 +274,34 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     safeReadJson<PromptAuditRecord[]>(STORAGE_KEYS.audits, []),
   );
 
+  // Hydrate full lossless documents from IndexedDB v2 before enabling writes
+  useEffect(() => {
+    let cancelled = false;
+    async function hydrateFromIdb() {
+      try {
+        const stored = await loadAllPaperDocuments<WorkspacePaper>();
+        if (cancelled) return;
+        if (stored.length > 0) {
+          const sorted = stored
+            .slice()
+            .sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''));
+          setPapers(sorted);
+          setSelectedPaperIds(sorted.map((p) => p.id));
+          setActivePaperId(sorted[0]?.id ?? DEMO_PAPER_V7.id);
+        }
+      } finally {
+        if (!cancelled) {
+          hydratedRef.current = true;
+        }
+      }
+    }
+    void hydrateFromIdb();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Probe server-side default DeepSeek model health once on mount
   useEffect(() => {
     let cancelled = false;
     async function probeServerLlm() {
@@ -260,15 +328,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Only write lightweight manifest (<5 KB) to localStorage after hydration barrier
   useEffect(() => {
-    // Persist lightweight metadata (strip huge raw pages lines for localStorage safety)
-    const compact = papers.slice(0, 12).map((p) => ({
-      ...p,
-      text: p.text.slice(0, 60_000),
-      pages: p.pages ? p.pages.slice(0, 30) : undefined,
-      chunks: p.chunks.slice(0, 120),
+    if (!hydratedRef.current) return;
+    const manifest = papers.map((p) => ({
+      id: p.id,
+      title: p.title,
+      arxivId: p.arxivId,
+      year: p.year,
+      pageCount: p.pageCount,
+      hasBinary: p.hasBinary,
+      source: p.source,
+      addedAt: p.addedAt,
     }));
-    safeWriteJson(STORAGE_KEYS.papers, compact);
+    safeWriteJson(STORAGE_KEYS.manifest, manifest);
   }, [papers]);
 
   useEffect(() => {
@@ -294,6 +367,24 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const allChunks = useMemo(() => papers.flatMap((p) => p.chunks), [papers]);
 
+  const selectedChunks = useMemo(() => {
+    const selectedSet = new Set(selectedPaperIds);
+    const scoped = papers.filter((p) => selectedSet.has(p.id));
+    return (scoped.length > 0 ? scoped : papers).flatMap((p) => p.chunks);
+  }, [papers, selectedPaperIds]);
+
+  function togglePaperSelection(id: string) {
+    setSelectedPaperIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }
+
+  function openCitationInReader(target: CitationTarget) {
+    setActivePaperId(target.paperId);
+    setActiveCitationTarget(target);
+    setStudioTab('reader');
+  }
+
   async function addPaper(
     input: Omit<WorkspacePaper, 'outline' | 'captions' | 'chunks' | 'addedAt'>,
     binary?: ArrayBuffer,
@@ -316,18 +407,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (binary) {
       await savePdfBinary(fullPaper.id, binary);
     }
+    await savePaperDocument(fullPaper.id, fullPaper);
 
+    hydratedRef.current = true;
     setPapers((prev) => [fullPaper, ...prev.filter((p) => p.id !== fullPaper.id)]);
+    setSelectedPaperIds((prev) =>
+      prev.includes(fullPaper.id) ? prev : [fullPaper.id, ...prev],
+    );
     setActivePaperId(fullPaper.id);
     return { paper: fullPaper, duplicate };
   }
 
   async function removePaper(id: string): Promise<void> {
     await deletePdfBinary(id);
+    await deletePaperDocument(id);
     setPapers((prev) => {
       const next = prev.filter((p) => p.id !== id);
       return next.length > 0 ? next : SEED_PAPERS;
     });
+    setSelectedPaperIds((prev) => prev.filter((item) => item !== id));
   }
 
   function addAntibody(ab: ResearchAntibody) {
@@ -363,9 +461,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     activePaperId: activePaper.id,
     activePaper,
     allChunks,
+    selectedPaperIds,
+    selectedChunks,
+    togglePaperSelection,
     setActivePaperId,
     addPaper,
     removePaper,
+    activeCitationTarget,
+    setActiveCitationTarget,
+    openCitationInReader,
+    studioTab,
+    setStudioTab,
+    studioExpanded,
+    setStudioExpanded,
     antibodies,
     addAntibody,
     removeAntibody,

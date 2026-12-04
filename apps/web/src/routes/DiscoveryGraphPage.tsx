@@ -313,7 +313,7 @@ export function DiscoveryGraphPage() {
           </div>
 
           <div
-            className="sw-subtle-grid relative overflow-auto rounded-xl border border-line"
+            className="relative overflow-auto rounded-2xl"
             style={{ backgroundColor: 'var(--graph-bg)' }}
           >
             {hoveredNode && (
@@ -369,7 +369,7 @@ export function DiscoveryGraphPage() {
                     y1={from.y}
                     x2={to.x}
                     y2={to.y}
-                    stroke={onShortestPath ? '#f59e0b' : isRelated ? 'var(--teal)' : 'var(--graph-edge)'}
+                    stroke={onShortestPath ? 'var(--gold)' : isRelated ? 'var(--accent)' : 'var(--graph-edge)'}
                     strokeWidth={onShortestPath ? '2.6' : isRelated ? '1.8' : '1.1'}
                     strokeOpacity={onShortestPath ? 1 : isRelated ? 0.95 : 0.55}
                     markerEnd="url(#cite-arrow)"
@@ -385,9 +385,9 @@ export function DiscoveryGraphPage() {
                 const dimmed = Boolean(normalizedNodeSearch) && !isMatch && !isSelected;
                 const r = 10 + Math.min(12, n.pageRank * 110);
                 const fill = isSelected
-                  ? '#d4b475'
+                  ? 'var(--gold)'
                   : isOnPath
-                    ? '#f59e0b'
+                    ? 'var(--accent)'
                     : (COMMUNITY_COLORS[n.community] ?? '#0f766e');
                 return (
                   <g

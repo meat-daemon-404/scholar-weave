@@ -13,8 +13,8 @@ export default defineConfig({
         name: '智阅织程 · ScholarWeave AI4S 科研智能体',
         short_name: '智阅织程',
         description: '从多模态文献解析、因果免疫抗幻觉精读到出版级可视化的一体化科研智能体工作台',
-        theme_color: '#111111',
-        background_color: '#111111',
+        theme_color: '#ffffff',
+        background_color: '#ffffff',
         display: 'standalone',
         start_url: '/',
         icons: [

@@ -30,6 +30,7 @@ import {
 } from './pdf-dedup';
 import {
   answerQuestionFromCorpus,
+  extractPremiseClaims,
   verifyClaimAgainstSources,
   type RagSearchHit,
 } from './rag-verify';
@@ -409,11 +410,13 @@ export function runResearchAgent(
         passed: !qa.refusedDueToInsufficientEvidence,
       });
     } else if (tool === 'verify_claim') {
+      const firstHitPreview = lastRagHits[0]?.chunk.text
+        ? lastRagHits[0].chunk.text.replace(/\s+/g, ' ').slice(0, 160).replace(/\s+\S*$/, '')
+        : '';
       const candidateClaim =
         opts.claimToVerify ??
-        (lastRagHits.length > 0
-          ? `基于检索片段：${lastRagHits[0]?.chunk.text.slice(0, 160) ?? ''}`
-          : goal);
+        extractPremiseClaims(goal) ??
+        (firstHitPreview ? `基于检索片段：${firstHitPreview}` : goal);
       steps.push({
         index: idx++,
         phase: 'tool_call',
@@ -424,7 +427,7 @@ export function runResearchAgent(
       const audit = verifyClaimAgainstSources(candidateClaim, lastRagHits);
       groundednessScore = audit.groundednessScore;
       unverifiedNumbers = audit.unverifiedNumbers;
-      const unverifiedCitations = audit.unverifiedCitations ?? [];
+      const unverifiedCitations = audit.unverifiedCitations;
       const hasHallucination =
         audit.unverifiedNumbers.length > 0 || unverifiedCitations.length > 0;
       if (hasHallucination) {

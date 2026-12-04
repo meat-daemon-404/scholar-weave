@@ -1,18 +1,21 @@
 import { useEffect, useState } from 'react';
 
-export type ThemeMode = 'obsidian' | 'paper';
+export type ThemeMode = 'light' | 'dark';
 
 const THEME_STORAGE_KEY = 'sw_theme_mode';
 const THEME_EVENT = 'sw-theme-change';
 
 export function getStoredTheme(): ThemeMode {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-    return 'obsidian';
+    return 'light';
   }
   try {
-    return localStorage.getItem(THEME_STORAGE_KEY) === 'paper' ? 'paper' : 'obsidian';
+    const raw = localStorage.getItem(THEME_STORAGE_KEY);
+    if (raw === 'dark' || raw === 'obsidian') return 'dark';
+    if (raw === 'light' || raw === 'paper') return 'light';
+    return 'light';
   } catch {
-    return 'obsidian';
+    return 'light';
   }
 }
 
@@ -49,7 +52,7 @@ export function useThemeMode(): {
     if (typeof window === 'undefined') return;
     function onThemeEvent(ev: Event) {
       const detail = (ev as CustomEvent<ThemeMode>).detail;
-      if (detail === 'obsidian' || detail === 'paper') {
+      if (detail === 'light' || detail === 'dark') {
         setThemeState(detail);
       }
     }
@@ -63,7 +66,7 @@ export function useThemeMode(): {
   }
 
   function toggleTheme() {
-    setTheme(theme === 'obsidian' ? 'paper' : 'obsidian');
+    setTheme(theme === 'light' ? 'dark' : 'light');
   }
 
   return { theme, setTheme, toggleTheme };
