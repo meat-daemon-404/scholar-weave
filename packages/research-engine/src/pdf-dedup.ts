@@ -91,6 +91,8 @@ export interface DuplicateMatch {
   diff: PaperDedupResult;
 }
 
+export type AcademicCitationStyle = 'bibtex' | 'apa' | 'ieee';
+
 export interface PaperMetadata {
   title: string;
   authors: string[];
@@ -624,6 +626,174 @@ function buildBibtexKey(title: string, authors: string[], year: number, arxivId?
   return `paper${year}`;
 }
 
+function buildBibtexString(
+  title: string,
+  authors: string[],
+  year: number,
+  arxivId?: string,
+): string {
+  const bibKey = buildBibtexKey(title, authors, year, arxivId);
+  const authorField =
+    authors.length > 0 ? authors.map(escapeBibtexValue).join(' and ') : 'Unknown Author';
+
+  return arxivId
+    ? [
+        `@article{${bibKey},`,
+        `  title = {${escapeBibtexValue(title)}},`,
+        `  author = {${authorField}},`,
+        `  year = {${year}},`,
+        `  journal = {arXiv preprint arXiv:${arxivId}},`,
+        `  eprint = {${arxivId}},`,
+        `  archivePrefix = {arXiv}`,
+        `}`,
+      ].join('\n')
+    : [
+        `@misc{${bibKey},`,
+        `  title = {${escapeBibtexValue(title)}},`,
+        `  author = {${authorField}},`,
+        `  year = {${year}}`,
+        `}`,
+      ].join('\n');
+}
+
+const NOBILIARY_PARTICLES = new Set([
+  'van',
+  'von',
+  'de',
+  'del',
+  'della',
+  'di',
+  'da',
+  'dos',
+  'du',
+  'la',
+  'le',
+  'der',
+  'den',
+]);
+
+function splitAuthorForCitation(
+  rawName: string,
+): { isCjk: true; display: string } | { isCjk: false; surname: string; initials: string[] } {
+  const trimmed = String(rawName || '').replace(/\s+/g, ' ').trim();
+  if (!trimmed || /[\u4e00-\u9fa5]/.test(trimmed)) {
+    return { isCjk: true, display: trimmed || 'Unknown Author' };
+  }
+
+  let surname: string;
+  let givenTokens: string[];
+
+  if (trimmed.includes(',')) {
+    const [left, ...rest] = trimmed.split(',');
+    surname = (left ?? '').trim();
+    givenTokens = rest.join(' ').trim().split(/\s+/).filter(Boolean);
+  } else {
+    const words = trimmed.split(/\s+/).filter(Boolean);
+    if (words.length <= 1) {
+      surname = words[0] ?? 'Unknown';
+      givenTokens = [];
+    } else {
+      let surnameStart = words.length - 1;
+      while (
+        surnameStart > 1 &&
+        NOBILIARY_PARTICLES.has((words[surnameStart - 1] ?? '').toLowerCase())
+      ) {
+        surnameStart -= 1;
+      }
+      surname = words.slice(surnameStart).join(' ');
+      givenTokens = words.slice(0, surnameStart);
+    }
+  }
+
+  const initials: string[] = [];
+  for (const tok of givenTokens) {
+    const firstLetter = tok.match(/[A-Za-zÀ-ÖØ-Þ]/)?.[0];
+    if (firstLetter) {
+      initials.push(`${firstLetter.toUpperCase()}.`);
+    }
+  }
+
+  return { isCjk: false, surname, initials };
+}
+
+/** 将提取的论文元数据格式化为规范 BibTeX / APA 7th / IEEE 学术引用文本 */
+export function formatAcademicCitation(
+  meta: Pick<PaperMetadata, 'title' | 'authors' | 'year'> & {
+    arxivId?: string;
+    bibtex?: string;
+  },
+  style: AcademicCitationStyle,
+): string {
+  const cleanTitle =
+    String(meta.title || 'Untitled Paper')
+      .replace(/\s+/g, ' ')
+      .trim() || 'Untitled Paper';
+  const cleanTitleNoDot = cleanTitle.replace(/\.+$/, '');
+  const cleanAuthors = (meta.authors ?? []).map((a) => a.trim()).filter(Boolean);
+  const year =
+    Number.isFinite(meta.year) && meta.year > 0 ? Math.floor(meta.year) : new Date().getFullYear();
+  const arxivId =
+    parseArxivId(meta.arxivId)?.base ?? (meta.arxivId ? meta.arxivId.trim() : undefined);
+
+  if (style === 'bibtex') {
+    if (meta.bibtex && meta.bibtex.trim()) {
+      return meta.bibtex.trim();
+    }
+    return buildBibtexString(cleanTitle, cleanAuthors, year, arxivId);
+  }
+
+  if (style === 'apa') {
+    const apaList = cleanAuthors.map((name) => {
+      const parsed = splitAuthorForCitation(name);
+      if (parsed.isCjk) return parsed.display;
+      return parsed.initials.length > 0
+        ? `${parsed.surname}, ${parsed.initials.join(' ')}`
+        : parsed.surname;
+    });
+
+    let authorText: string;
+    if (apaList.length === 0) {
+      authorText = 'Unknown Author';
+    } else if (apaList.length === 1) {
+      authorText = apaList[0]!;
+    } else if (apaList.length <= 20) {
+      authorText = `${apaList.slice(0, -1).join(', ')}, & ${apaList[apaList.length - 1]!}`;
+    } else {
+      authorText = `${apaList.slice(0, 19).join(', ')}, ... ${apaList[apaList.length - 1]!}`;
+    }
+
+    const authorWithPeriod = authorText.endsWith('.') ? authorText : `${authorText}.`;
+    return arxivId
+      ? `${authorWithPeriod} (${year}). ${cleanTitleNoDot}. arXiv:${arxivId}. https://arxiv.org/abs/${arxivId}`
+      : `${authorWithPeriod} (${year}). ${cleanTitleNoDot}.`;
+  }
+
+  const ieeeList = cleanAuthors.map((name) => {
+    const parsed = splitAuthorForCitation(name);
+    if (parsed.isCjk) return parsed.display;
+    return parsed.initials.length > 0
+      ? `${parsed.initials.join(' ')} ${parsed.surname}`
+      : parsed.surname;
+  });
+
+  let ieeeAuthors: string;
+  if (ieeeList.length === 0) {
+    ieeeAuthors = 'Unknown Author';
+  } else if (ieeeList.length === 1) {
+    ieeeAuthors = ieeeList[0]!;
+  } else if (ieeeList.length === 2) {
+    ieeeAuthors = `${ieeeList[0]!} and ${ieeeList[1]!}`;
+  } else if (ieeeList.length <= 6) {
+    ieeeAuthors = `${ieeeList.slice(0, -1).join(', ')}, and ${ieeeList[ieeeList.length - 1]!}`;
+  } else {
+    ieeeAuthors = `${ieeeList[0]!}, et al.`;
+  }
+
+  return arxivId
+    ? `${ieeeAuthors}, "${cleanTitleNoDot}," arXiv preprint arXiv:${arxivId}, ${year}.`
+    : `${ieeeAuthors}, "${cleanTitleNoDot}," ${year}.`;
+}
+
 /** 确定性提取上传论文的标题、作者、年份、arXiv 编号与规范 BibTeX 引文 */
 export function extractPaperMetadata(
   text: string,
@@ -732,28 +902,7 @@ export function extractPaperMetadata(
           ? Number(earlyYearMatch[1])
           : new Date().getFullYear();
 
-  const bibKey = buildBibtexKey(title, authors, year, arxivId);
-  const authorField =
-    authors.length > 0 ? authors.map(escapeBibtexValue).join(' and ') : 'Unknown Author';
-
-  const bibtex = arxivId
-    ? [
-        `@article{${bibKey},`,
-        `  title = {${escapeBibtexValue(title)}},`,
-        `  author = {${authorField}},`,
-        `  year = {${year}},`,
-        `  journal = {arXiv preprint arXiv:${arxivId}},`,
-        `  eprint = {${arxivId}},`,
-        `  archivePrefix = {arXiv}`,
-        `}`,
-      ].join('\n')
-    : [
-        `@misc{${bibKey},`,
-        `  title = {${escapeBibtexValue(title)}},`,
-        `  author = {${authorField}},`,
-        `  year = {${year}}`,
-        `}`,
-      ].join('\n');
+  const bibtex = buildBibtexString(title, authors, year, arxivId);
 
   return {
     title,

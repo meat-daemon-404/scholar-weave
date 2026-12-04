@@ -21,10 +21,13 @@ import {
   extractPaperMetadata,
   findDuplicateInLibrary,
   findShortestCitationPath,
+  formatAcademicCitation,
   generateGroundedSurvey,
+  generateLatexTable,
   hierarchicalChunk,
   locateLine,
   orderLines,
+  parseCsvDataset,
   planAgentTools,
   planOcrPages,
   renderMermaidFlowchartSvg,
@@ -355,5 +358,107 @@ describe('research-engine: id=10040 core modules', () => {
     expect(reflection?.passed).toBe(false);
     expect(reflection?.detail).toContain('[99]');
     expect(agentWithFakeRef.distilledAntibody).toBeDefined();
+  });
+
+  it('formats extracted paper metadata into BibTeX, APA 7th, and IEEE academic citations', () => {
+    const headerText = [
+      'arXiv:1706.03762v7 [cs.CL] 2 Aug 2023',
+      'Attention Is All You Need',
+      'Ashish Vaswani1*, Noam Shazeer1, Niki Parmar2, and Jakob Uszkoreit1',
+      '1Google Brain, 2Google Research',
+      'Abstract',
+      'The dominant sequence transduction models are based on complex recurrent neural networks.',
+    ].join('\n');
+    const meta = extractPaperMetadata(headerText);
+
+    const bibtex = formatAcademicCitation(meta, 'bibtex');
+    expect(bibtex).toBe(meta.bibtex);
+    expect(bibtex).toContain('@article{vaswani2023attention,');
+
+    const apa = formatAcademicCitation(meta, 'apa');
+    expect(apa).toBe(
+      'Vaswani, A., Shazeer, N., Parmar, N., & Uszkoreit, J. (2023). Attention Is All You Need. arXiv:1706.03762. https://arxiv.org/abs/1706.03762',
+    );
+
+    const ieee = formatAcademicCitation(meta, 'ieee');
+    expect(ieee).toBe(
+      'A. Vaswani, N. Shazeer, N. Parmar, and J. Uszkoreit, "Attention Is All You Need," arXiv preprint arXiv:1706.03762, 2023.',
+    );
+
+    // > 6 authors triggers IEEE "et al." while APA lists up to 20 with "&"
+    const sevenAuthorsMeta = {
+      title: 'Scaling Laws for Neural Language Models.',
+      authors: [
+        'Jared Kaplan',
+        'Sam McCandlish',
+        'Tom Henighan',
+        'Tom B. Brown',
+        'Benjamin Chess',
+        'Rewon Child',
+        'Scott Gray',
+      ],
+      year: 2020,
+      arxivId: '2001.08361v1',
+    };
+    expect(formatAcademicCitation(sevenAuthorsMeta, 'ieee')).toBe(
+      'J. Kaplan, et al., "Scaling Laws for Neural Language Models," arXiv preprint arXiv:2001.08361, 2020.',
+    );
+    expect(formatAcademicCitation(sevenAuthorsMeta, 'apa')).toContain(
+      'Kaplan, J., McCandlish, S., Henighan, T., Brown, T. B., Chess, B., Child, R., & Gray, S. (2020).',
+    );
+    expect(formatAcademicCitation(sevenAuthorsMeta, 'bibtex')).toContain(
+      '@article{kaplan2020scaling,',
+    );
+
+    // CJK & empty-author edge cases
+    const cjkMeta = {
+      title: '基于稀疏自注意力的光学神经网络',
+      authors: ['陈立', '王宇'],
+      year: 2025,
+    };
+    expect(formatAcademicCitation(cjkMeta, 'apa')).toBe(
+      '陈立, & 王宇. (2025). 基于稀疏自注意力的光学神经网络.',
+    );
+    expect(formatAcademicCitation(cjkMeta, 'ieee')).toBe(
+      '陈立 and 王宇, "基于稀疏自注意力的光学神经网络," 2025.',
+    );
+    expect(formatAcademicCitation({ title: 'Untitled', authors: [], year: 2025 }, 'apa')).toBe(
+      'Unknown Author. (2025). Untitled.',
+    );
+  });
+
+  it('generates LaTeX booktabs table with optional bottom Mean ± SD summary row', () => {
+    const dataset = parseCsvDataset(DEMO_ABLATION_CSV);
+
+    // Default includeSummaryRow = true
+    const defaultTable = generateLatexTable(dataset, 'Ablation Study');
+    expect(defaultTable).toContain('\\toprule');
+    expect(defaultTable).toContain('\\bottomrule');
+    expect(defaultTable.match(/\\midrule/g)?.length).toBe(2);
+    expect(defaultTable).toContain(
+      '\\textbf{Mean $\\pm$ SD} & $26.92 \\pm 1.76$ & $102.40 \\pm 56.09$ & $74.80 \\pm 37.66$ \\\\',
+    );
+
+    // Opt-out via options object or 3rd argument
+    const withoutSummary = generateLatexTable(dataset, 'Ablation Study', {
+      includeSummaryRow: false,
+    });
+    expect(withoutSummary).toContain('\\toprule');
+    expect(withoutSummary).toContain('\\bottomrule');
+    expect(withoutSummary.match(/\\midrule/g)?.length).toBe(1);
+    expect(withoutSummary).not.toContain('Mean $\\pm$ SD');
+
+    const withoutSummaryOverload = generateLatexTable(dataset, {
+      caption: 'Compact Table',
+      includeSummaryRow: false,
+    });
+    expect(withoutSummaryOverload).toContain('\\caption{Compact Table}');
+    expect(withoutSummaryOverload).not.toContain('Mean $\\pm$ SD');
+
+    // runVizCopilot forwards includeSummaryRow (true by default)
+    const vizDefault = runVizCopilot(DEMO_ABLATION_CSV);
+    expect(vizDefault.latexTable).toContain('\\textbf{Mean $\\pm$ SD}');
+    const vizNoSummary = runVizCopilot(DEMO_ABLATION_CSV, { includeSummaryRow: false });
+    expect(vizNoSummary.latexTable).not.toContain('Mean $\\pm$ SD');
   });
 });

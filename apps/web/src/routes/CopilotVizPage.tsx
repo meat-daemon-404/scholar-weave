@@ -107,15 +107,10 @@ export function CopilotVizPage() {
 
   return (
     <div className="sw-enter flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
-        <div>
-          <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
-            PUBLICATION FIGURES &amp; WRITING COPILOT
-          </div>
-          <h1 className="mt-0.5 mb-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
-            科研绘图与学术写作 Copilot
-          </h1>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+        <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+          科研制图与写作
+        </h1>
         <div className="sw-segmented">
           <button
             type="button"
@@ -311,7 +306,7 @@ export function CopilotVizPage() {
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex gap-1.5">
               {[
                 { id: 'tikz', label: 'TikZ' },
@@ -324,25 +319,53 @@ export function CopilotVizPage() {
                   onClick={() => setCodeTab(t.id as typeof codeTab)}
                   className={
                     codeTab === t.id
-                      ? 'rounded-full bg-cta px-3 py-1 text-xs font-semibold text-cta-ink'
-                      : 'rounded-full border border-line bg-bg-soft px-3 py-1 text-xs text-ink-2'
+                      ? 'rounded-full bg-cta px-3 py-1 text-xs font-semibold text-cta-ink transition-all duration-150 active:scale-[0.985]'
+                      : 'rounded-full border border-line bg-bg-soft px-3 py-1 text-xs text-ink-2 transition-colors hover:border-line-strong hover:text-ink'
                   }
                 >
                   {t.label}
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={copyCode}
-              className="rounded-full border border-line bg-bg-soft px-3 py-1 text-xs text-ink-2 hover:text-ink"
-            >
-              {copied ? '已复制 ✓' : '复制代码'}
-            </button>
           </div>
-          <pre className="m-0 max-h-48 overflow-auto rounded-xl border border-line bg-bg-soft p-2.5 font-mono text-xs text-ink">
-            {codeTab === 'tikz' ? viz.tikz : codeTab === 'table' ? viz.latexTable : viz.mermaid}
-          </pre>
+
+          {(() => {
+            const activeCode =
+              codeTab === 'tikz' ? viz.tikz : codeTab === 'table' ? viz.latexTable : viz.mermaid;
+            const langLabel =
+              codeTab === 'tikz'
+                ? 'LaTeX · TikZ'
+                : codeTab === 'table'
+                  ? 'LaTeX · booktabs'
+                  : 'Mermaid';
+            const lineCount = activeCode.split('\n').length;
+            return (
+              <div className="sw-code-frame">
+                <div className="sw-code-frame-bar">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[10.5px] font-semibold text-ink">
+                      {langLabel}
+                    </span>
+                    <span className="font-mono text-[10px] text-ink-3 tabular-nums">
+                      {lineCount} lines
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={copyCode}
+                    className={
+                      copied
+                        ? 'rounded-md border border-teal/40 bg-teal-wash px-2.5 py-0.5 text-[11px] font-medium text-teal'
+                        : 'rounded-md border border-line bg-card px-2.5 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink'
+                    }
+                  >
+                    {copied ? '已复制 ✓' : '复制'}
+                  </button>
+                </div>
+                <pre className="sw-code-frame-body max-h-48">{activeCode}</pre>
+              </div>
+            );
+          })()}
         </section>
       </div>
     </div>

@@ -4,6 +4,7 @@ import type { AuthUser } from '@zhicheng/shared';
 import { useLogoutMutation } from '../lib/auth';
 import { useWorkspace } from '../lib/workspace-store';
 import { useThemeMode } from './theme';
+import { ThemeSegmentedControl } from './ThemeSegmentedControl';
 import { WorkspaceStudioDrawer } from './WorkspaceStudioDrawer';
 
 interface NavItem {
@@ -38,7 +39,6 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: '/copilot',
     label: '科研制图',
-    tag: 'SVG',
     mobileTab: true,
     icon: (
       <svg {...ICON_PROPS}>
@@ -108,15 +108,12 @@ export function AppShell({ user, children }: AppShellProps) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
   const logout = useLogoutMutation();
-  const { papers, antibodies, auditLogs, llmConfig, serverLlm } = useWorkspace();
+  const { auditLogs } = useWorkspace();
   const { theme, toggleTheme } = useThemeMode();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [studioOpen, setStudioOpen] = useState(false);
 
   const mobileTabs = NAV_ITEMS.filter((item) => item.mobileTab);
-  const hasByokLlm = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
-  const hasCloudLlm = !hasByokLlm && serverLlm.ready && llmConfig.mode !== 'deterministic';
-  const hasLiveLlm = hasByokLlm || hasCloudLlm;
 
   // Global Cmd+K / Ctrl+K shortcut for Studio & Prompt Audit Drawer
   useEffect(() => {
@@ -152,7 +149,7 @@ export function AppShell({ user, children }: AppShellProps) {
             : 'hidden w-[60px] shrink-0 flex-col items-center justify-between bg-bg py-3.5 lg:flex'
         }
       >
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-4">
           {/* 顶部品牌标识与折叠按钮 */}
           <div className="flex items-center justify-between px-1.5">
             {sidebarOpen && (
@@ -161,9 +158,6 @@ export function AppShell({ user, children }: AppShellProps) {
                   SW
                 </span>
                 <span className="brand-wordmark text-[14px] text-ink">智阅织程</span>
-                <span className="rounded border border-line bg-card px-1.5 py-0.5 font-mono text-[9.5px] tracking-wide text-ink-3">
-                  AI4S
-                </span>
               </Link>
             )}
             <button
@@ -177,104 +171,29 @@ export function AppShell({ user, children }: AppShellProps) {
           </div>
 
           {sidebarOpen ? (
-            <>
-              {/* 顶部主动作按钮（Raycast 风格） */}
-              <div className="flex flex-col gap-1">
-                {NAV_ITEMS.slice(0, 2).map((item) => {
+            <nav aria-label="主导航">
+              <ul className="m-0 flex list-none flex-col gap-1 p-0">
+                {NAV_ITEMS.map((item) => {
                   const isActive = pathname === item.to;
                   return (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      className={
-                        isActive
-                          ? 'flex min-h-9 items-center justify-between rounded-lg border border-line-strong bg-bg-soft px-3 text-[12.5px] font-semibold text-ink no-underline shadow-card'
-                          : 'flex min-h-9 items-center justify-between rounded-lg border border-transparent bg-surface-1 px-3 text-[12.5px] font-medium text-ink-2 no-underline transition-colors hover:border-line hover:bg-card hover:text-ink'
-                      }
-                    >
-                      <span className="flex items-center gap-2.5">
+                    <li key={item.to}>
+                      <Link
+                        to={item.to}
+                        aria-current={isActive ? 'page' : undefined}
+                        className={
+                          isActive
+                            ? 'flex min-h-9 items-center gap-2.5 rounded-lg border border-line bg-bg-soft px-2.5 text-[12.5px] font-semibold text-ink no-underline shadow-card'
+                            : 'flex min-h-9 items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium text-ink-2 no-underline transition-colors hover:bg-card hover:text-ink'
+                        }
+                      >
                         <span className={isActive ? 'text-teal' : 'text-ink-3'}>{item.icon}</span>
                         <span>{item.label}</span>
-                      </span>
-                      {item.tag && (
-                        <span className="rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[9.5px] text-ink-3">
-                          {item.tag}
-                        </span>
-                      )}
-                    </Link>
+                      </Link>
+                    </li>
                   );
                 })}
-              </div>
-
-              {/* 科研工作流模块列表 */}
-              <nav aria-label="主导航" className="mt-1">
-                <div className="mb-1.5 px-2.5 text-[10.5px] font-medium tracking-[0.06em] text-ink-3 uppercase">
-                  科研工作台
-                </div>
-                <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-                  {NAV_ITEMS.slice(2).map((item) => {
-                    const isActive = pathname === item.to;
-                    return (
-                      <li key={item.to}>
-                        <Link
-                          to={item.to}
-                          aria-current={isActive ? 'page' : undefined}
-                          className={
-                            isActive
-                              ? 'flex min-h-8 items-center gap-2.5 rounded-lg border border-line bg-bg-soft px-2.5 text-[12.5px] font-semibold text-ink no-underline shadow-card'
-                              : 'flex min-h-8 items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium text-ink-2 no-underline transition-colors hover:bg-card hover:text-ink'
-                          }
-                        >
-                          <span className={isActive ? 'text-teal' : 'text-ink-3'}>{item.icon}</span>
-                          <span>{item.label}</span>
-                        </Link>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </nav>
-
-              {/* 工作区状态卡片 + ⌘K 命令面板入口 */}
-              <div className="mt-2 border-t border-line pt-3">
-                <div className="mb-1.5 px-2 text-[10.5px] font-medium tracking-[0.06em] text-ink-3 uppercase">
-                  运行时状态
-                </div>
-                <div className="rounded-xl border border-line bg-surface-1 p-2.5 shadow-card">
-                  <div className="flex items-center justify-between text-xs font-medium text-ink tabular-nums">
-                    <span>{papers.length} 篇文献</span>
-                    <span className="text-gold-ink">{antibodies.length} 条免疫</span>
-                  </div>
-                  <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-ink-3">
-                    <span
-                      className={`inline-block h-1.5 w-1.5 rounded-full ${hasLiveLlm ? 'bg-teal' : 'bg-teal/80'}`}
-                    />
-                    <span className="truncate">
-                      {hasByokLlm
-                        ? `LLM · ${llmConfig.model}`
-                        : hasCloudLlm
-                          ? `${serverLlm.model} 云端就绪（免填 Key）`
-                          : '离线零幻觉内核就绪'}
-                    </span>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setStudioOpen(true)}
-                  className="mt-2 flex min-h-9 w-full items-center justify-between rounded-lg border border-line bg-card px-2.5 text-[11.5px] font-medium text-ink-2 transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
-                >
-                  <span className="flex items-center gap-2">
-                    <span>模型与审计台</span>
-                    {auditLogs.length > 0 && (
-                      <span className="rounded-full bg-teal-wash px-1.5 py-0.2 font-mono text-[10px] text-teal tabular-nums">
-                        {auditLogs.length}
-                      </span>
-                    )}
-                  </span>
-                  <kbd className="sw-kbd">⌘K</kbd>
-                </button>
-              </div>
-            </>
+              </ul>
+            </nav>
           ) : (
             <div className="flex flex-col items-center gap-1.5">
               {NAV_ITEMS.map((item) => {
@@ -302,23 +221,20 @@ export function AppShell({ user, children }: AppShellProps) {
           <div className="flex flex-col gap-2 border-t border-line pt-3">
             <button
               type="button"
-              onClick={toggleTheme}
-              aria-label={theme === 'obsidian' ? '切换为晨光宣纸主题' : '切换为暗夜黑曜石主题'}
+              onClick={() => setStudioOpen(true)}
               className="flex min-h-9 w-full items-center justify-between rounded-lg border border-line bg-card px-2.5 text-[11.5px] font-medium text-ink-2 transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
             >
               <span className="flex items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className={`inline-block h-2 w-2 rounded-full ${
-                    theme === 'obsidian' ? 'bg-teal' : 'bg-gold'
-                  }`}
-                />
-                <span>{theme === 'obsidian' ? '暗夜黑曜石' : '晨光宣纸'}</span>
+                <span>模型与审计</span>
+                {auditLogs.length > 0 && (
+                  <span className="rounded-full bg-teal-wash px-1.5 py-0.2 font-mono text-[10px] text-teal tabular-nums">
+                    {auditLogs.length}
+                  </span>
+                )}
               </span>
-              <span className="font-mono text-[10px] text-ink-3">
-                {theme === 'obsidian' ? 'DARK' : 'PAPER'}
-              </span>
+              <kbd className="sw-kbd">⌘K</kbd>
             </button>
+            <ThemeSegmentedControl fullWidth />
 
             {user.id === 'demo-scholar' ? (
               <Link

@@ -23,6 +23,7 @@ export function DiscoveryGraphPage() {
 
   const [query, setQuery] = useState('optical transformer attention');
   const [selectedNodeId, setSelectedNodeId] = useState('transformer-2017');
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [pathTargetId, setPathTargetId] = useState<string>('');
   const [communityFilter, setCommunityFilter] = useState<number | 'all'>('all');
   const [nodeSearch, setNodeSearch] = useState('');
@@ -128,6 +129,9 @@ export function DiscoveryGraphPage() {
   }, [graph.nodes]);
 
   const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId) ?? graph.nodes[0];
+  const hoveredNode = hoveredNodeId
+    ? (graph.nodes.find((n) => n.id === hoveredNodeId) ?? null)
+    : null;
 
   async function fetchLiveArxiv() {
     setArxivStatus('正在通过服务端代理实时检索 arXiv Official API…');
@@ -194,18 +198,10 @@ export function DiscoveryGraphPage() {
 
   return (
     <div className="sw-enter flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
-        <div>
-          <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
-            PAGERANK CITATION NETWORK &amp; ARXIV PROXY
-          </div>
-          <h1 className="mt-0.5 mb-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
-            引用图谱与 arXiv 发现
-          </h1>
-          <p className="mt-1 mb-0 text-xs text-ink-2 tabular-nums">
-            {graph.nodes.length} 篇文献 · {graph.edges.length} 条引用链 · {graph.communities.length} 个社区聚类 · PageRank 排序
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+        <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+          引用图谱与 arXiv 发现
+        </h1>
         <button
           type="button"
           onClick={() => setShowSurvey((v) => !v)}
@@ -317,9 +313,30 @@ export function DiscoveryGraphPage() {
           </div>
 
           <div
-            className="sw-subtle-grid overflow-auto rounded-xl border border-line"
+            className="sw-subtle-grid relative overflow-auto rounded-xl border border-line"
             style={{ backgroundColor: 'var(--graph-bg)' }}
           >
+            {hoveredNode && (
+              <div className="pointer-events-none absolute right-2.5 top-2.5 z-10 max-w-[260px] rounded-xl border border-line-field bg-card/90 p-2.5 text-[11px] shadow-strong backdrop-blur-md">
+                <div className="flex items-start justify-between gap-2">
+                  <strong className="line-clamp-2 font-semibold text-ink">{hoveredNode.title}</strong>
+                  <span className="shrink-0 font-mono text-[10px] text-ink-3 tabular-nums">
+                    {hoveredNode.year}
+                  </span>
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  <span className="rounded-full border border-line bg-bg-soft px-2 py-0.5 text-[10px] text-teal">
+                    {hoveredNode.communityLabel}
+                  </span>
+                  <span className="font-mono text-[10px] text-gold-ink tabular-nums">
+                    PR {hoveredNode.pageRank}
+                  </span>
+                  <span className="font-mono text-[10px] text-ink-3 tabular-nums">
+                    入 {hoveredNode.inDegree} / 出 {hoveredNode.outDegree}
+                  </span>
+                </div>
+              </div>
+            )}
             <svg
               viewBox="0 0 700 320"
               style={{ width: `${Math.round(zoom * 100)}%`, minWidth: '100%' }}
@@ -376,6 +393,8 @@ export function DiscoveryGraphPage() {
                   <g
                     key={n.id}
                     onClick={() => setSelectedNodeId(n.id)}
+                    onMouseEnter={() => setHoveredNodeId(n.id)}
+                    onMouseLeave={() => setHoveredNodeId((prev) => (prev === n.id ? null : prev))}
                     className="cursor-pointer transition-opacity duration-150"
                     opacity={dimmed ? 0.28 : 1}
                   >
@@ -421,13 +440,6 @@ export function DiscoveryGraphPage() {
                 );
               })}
             </svg>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-1 px-3 py-1.5 text-[11px] text-ink-3">
-            <span>节点大小 = PageRank 权威度 · 颜色 = 主题社区 · 金线 = 最短引用路径</span>
-            <span className="font-mono text-[10px] tabular-nums">
-              {visibleNodes.length} NODES
-            </span>
           </div>
 
           {selectedNode && (

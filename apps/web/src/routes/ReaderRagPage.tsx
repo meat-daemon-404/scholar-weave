@@ -274,28 +274,23 @@ export function ReaderRagPage() {
   return (
     <div className="sw-enter flex flex-col gap-4">
       {/* 顶部控制栏 */}
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
-        <div className="flex flex-col gap-1.5">
-          <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
-            BILINGUAL READER &amp; LINE-LEVEL PROVENANCE
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
-              双语精读与原文溯源
-            </h1>
-            <select
-              aria-label="切换阅读文献"
-              value={activePaper.id}
-              onChange={(e) => handleSwitchPaper(e.target.value)}
-              className="max-w-[280px] rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
-            >
-              {papers.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.title} ({p.pageCount}p)
-                </option>
-              ))}
-            </select>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+            双语精读
+          </h1>
+          <select
+            aria-label="切换阅读文献"
+            value={activePaper.id}
+            onChange={(e) => handleSwitchPaper(e.target.value)}
+            className="max-w-[280px] rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
+          >
+            {papers.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.title} ({p.pageCount}p)
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -420,26 +415,31 @@ export function ReaderRagPage() {
             {activePaper.outline.length === 0 ? (
               <p className="m-0 text-[11px] text-ink-3">未识别到编号标题，可直接在阅读区翻页。</p>
             ) : (
-              <div className="flex max-h-64 flex-col gap-1 overflow-y-auto pr-1">
-                {activePaper.outline.map((node) => (
-                  <button
-                    key={node.id}
-                    type="button"
-                    onClick={() => {
-                      setViewMode('document');
-                      setCurrentPage(node.page);
-                    }}
-                    style={{ paddingLeft: `${(node.level - 1) * 10 + 8}px` }}
-                    className={`flex items-center justify-between rounded-lg py-1.5 pr-2 text-left text-[11px] transition ${
-                      currentPage === node.page && viewMode === 'document'
-                        ? 'bg-bg-soft font-semibold text-ink'
-                        : 'text-ink-2 hover:bg-bg-soft/70 hover:text-ink'
-                    }`}
-                  >
-                    <span className="truncate">{node.title}</span>
-                    <span className="ml-1 shrink-0 font-mono text-[10px] text-ink-3 tabular-nums">P.{node.page}</span>
-                  </button>
-                ))}
+              <div className="ml-1 flex max-h-64 flex-col gap-0.5 overflow-y-auto border-l border-line pr-1">
+                {activePaper.outline.map((node) => {
+                  const isActiveHeading = currentPage === node.page && viewMode === 'document';
+                  return (
+                    <button
+                      key={node.id}
+                      type="button"
+                      onClick={() => {
+                        setViewMode('document');
+                        setCurrentPage(node.page);
+                      }}
+                      style={{ paddingLeft: `${(node.level - 1) * 10 + 10}px` }}
+                      className={`-ml-px flex items-center justify-between rounded-r-lg border-l-2 py-1.5 pr-2 text-left text-[11px] transition-colors duration-150 ${
+                        isActiveHeading
+                          ? 'border-teal bg-teal-wash/50 font-semibold text-teal'
+                          : 'border-transparent text-ink-2 hover:border-line-strong hover:bg-bg-soft/70 hover:text-ink'
+                      }`}
+                    >
+                      <span className="truncate">{node.title}</span>
+                      <span className="ml-1 shrink-0 font-mono text-[10px] text-ink-3 tabular-nums">
+                        P.{node.page}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
 
@@ -475,6 +475,30 @@ export function ReaderRagPage() {
             focusMode ? 'lg:col-span-8' : effectiveShowToc ? 'lg:col-span-5' : 'lg:col-span-7'
           }`}
         >
+          {/* 阅读进度条 */}
+          <div className="flex items-center gap-2.5">
+            <div
+              role="progressbar"
+              aria-label="阅读进度"
+              aria-valuenow={currentPage}
+              aria-valuemin={1}
+              aria-valuemax={Math.max(1, activePaper.pageCount)}
+              className="h-1 flex-1 overflow-hidden rounded-full bg-bg-soft"
+            >
+              <div
+                className="h-full rounded-full bg-teal transition-all duration-150"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round((currentPage / Math.max(1, activePaper.pageCount)) * 100),
+                  )}%`,
+                }}
+              />
+            </div>
+            <span className="shrink-0 font-mono text-[10px] text-ink-3 tabular-nums">
+              {Math.min(100, Math.round((currentPage / Math.max(1, activePaper.pageCount)) * 100))}%
+            </span>
+          </div>
           {viewMode === 'bilingual' ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -556,7 +580,7 @@ export function ReaderRagPage() {
 
               <div className="border-t border-line pt-2.5">
                 <div className="mb-2 text-xs font-bold text-ink">
-                  参考文献双向溯源（共 {refIndex.references.length} 条，点击反查正文）
+                  参考文献 ({refIndex.references.length})
                 </div>
                 {refIndex.references.length === 0 ? (
                   <p className="m-0 text-xs text-ink-3">当前文献未检测到标准 [n] 参考文献段落。</p>
@@ -642,7 +666,48 @@ export function ReaderRagPage() {
               {activePaper.hasBinary && (
                 <div className="flex flex-col gap-1.5">
                   {pdfStatus && <span className="text-[11px] text-ink-3">{pdfStatus}</span>}
-                  <div className="max-h-96 overflow-auto rounded-xl border border-line bg-bg p-2">
+                  <div className="relative max-h-[440px] overflow-auto rounded-xl border border-line bg-bg p-2">
+                    {/* Framer-Style Translucent Floating PDF Canvas Pill Toolbar */}
+                    <div className="sticky top-1.5 z-10 mx-auto mb-2 flex w-fit flex-wrap items-center gap-1.5 rounded-full border border-line-field bg-card/85 px-2.5 py-1 text-[11px] shadow-card backdrop-blur-md">
+                      <button
+                        type="button"
+                        disabled={currentPage <= 1}
+                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                        aria-label="画布上一页"
+                        className="rounded-full px-2 py-0.5 text-ink transition-colors hover:bg-bg-soft disabled:opacity-35"
+                      >
+                        ←
+                      </button>
+                      <span className="font-mono text-[10.5px] font-medium text-ink tabular-nums">
+                        P.{currentPage} / {Math.max(1, activePaper.pageCount)}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={currentPage >= Math.max(1, activePaper.pageCount)}
+                        onClick={() =>
+                          setCurrentPage((p) => Math.min(Math.max(1, activePaper.pageCount), p + 1))
+                        }
+                        aria-label="画布下一页"
+                        className="rounded-full px-2 py-0.5 text-ink transition-colors hover:bg-bg-soft disabled:opacity-35"
+                      >
+                        →
+                      </button>
+                      <span aria-hidden="true" className="mx-0.5 h-3 w-px bg-line-field" />
+                      {[1, 1.25, 1.5].map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => setPdfScale(s)}
+                          className={
+                            pdfScale === s
+                              ? 'rounded-full bg-cta px-2 py-0.5 font-mono text-[10px] font-semibold text-cta-ink tabular-nums'
+                              : 'rounded-full px-2 py-0.5 font-mono text-[10px] text-ink-2 tabular-nums transition-colors hover:bg-bg-soft hover:text-ink'
+                          }
+                        >
+                          {Math.round(s * 100)}%
+                        </button>
+                      ))}
+                    </div>
                     <canvas ref={canvasRef} className="mx-auto block max-w-full rounded" />
                   </div>
                 </div>
@@ -650,7 +715,7 @@ export function ReaderRagPage() {
 
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between text-[11px] text-ink-3">
-                  <span>第 {currentPageObj.num} 页结构化原文行（点击右侧溯源标签自动高亮定位）</span>
+                  <span>第 {currentPageObj.num} 页原文行</span>
                   {highlightedLine && highlightedLine.page === currentPageObj.num && (
                     <span className="text-gold-ink tabular-nums">
                       已命中第 {highlightedLine.lineIdx + 1} 行 ({highlightedLine.matchType})
@@ -752,9 +817,6 @@ export function ReaderRagPage() {
 
           {ragResult.hits.length > 0 && (
             <div className="flex flex-col gap-1.5">
-              <div className="text-[11px] font-semibold text-ink-3">
-                点击证据卡片，在左侧高亮定位原文行：
-              </div>
               {ragResult.hits.slice(0, 3).map((hit) => (
                 <button
                   key={hit.chunk.id}

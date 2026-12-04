@@ -1,12 +1,14 @@
 ---
-version: 2.0
-name: ScholarWeave-Resend-Claude-Linear
+version: 3.0
+name: ScholarWeave-Mintlify-Framer-Linear
 inspired_by:
   - resend (VoltAgent/awesome-design-md)
   - claude (VoltAgent/awesome-design-md)
   - linear.app (VoltAgent/awesome-design-md)
   - raycast (VoltAgent/awesome-design-md)
-description: "A dual-theme AI4S scientific workspace fusing Linear's 4-step Obsidian surface ladder, Resend's top-center atmospheric glow and metallic hairlines, Raycast's Cmd+K command palette geometry, and Claude's Warm Editorial Paper reading mode (data-theme='paper'). Editorial display serif accents (.sw-display-serif) pair with razor-sharp Inter + JetBrains Mono UI labels, monochrome inverse primary CTAs, and strict semantic chromatic accents."
+  - mintlify (VoltAgent/awesome-design-md)
+  - framer (VoltAgent/awesome-design-md)
+description: "A dual-theme AI4S scientific workspace fusing Linear's 4-step Obsidian surface ladder, Resend's atmospheric glow and pointer-tracking sheen, Raycast's Cmd+K command palette, Claude's Warm Editorial Paper reading mode, Mintlify's documentation TOC rail and code frames, and Framer's translucent floating artboard toolbars & hover tooltips."
 
 themes:
   obsidian:
@@ -73,7 +75,7 @@ motion:
   transition: "150ms cubic-bezier(0.2, 0, 0, 1)"
 ---
 
-# ScholarWeave Design System (`DESIGN.md` · v2.0 Resend × Claude × Linear)
+# ScholarWeave Design System (`DESIGN.md` · v3.0 Mintlify × Framer × Resend × Claude × Linear)
 
 1. **Dual-Theme Architecture (`sw_theme_mode` → `document.documentElement.dataset.theme`)**
    - **Obsidian Dark (Default, `obsidian`)**: Linear's 4-step dark surface ladder (`#08090a` → `#0f1011` → `#141516` → `#191a1b`) with `#23252a` metallic hairlines and subtle emerald top-center ambient glow (`.sw-ambient-canvas`).
@@ -93,5 +95,12 @@ motion:
 
 4. **Atmospheric Depth & Quiet Micro-Interactions**
    - `.sw-ambient-canvas` renders a subtle top-center radial glow on the main workspace canvas.
+   - `.sw-spotlight-card` tracks pointer `--mx`/`--my` coordinates for a subtle specular Bento sheen.
    - `.sw-enter` provides a 220ms vertical micro-entrance disabled automatically under `prefers-reduced-motion: reduce`.
    - Primary buttons and Bento cards use `active:scale-[0.985]` tactile press feedback and `2px` `--color-focus` keyboard focus rings.
+
+5. **Mintlify Documentation Craft & Framer Interactive Artboard**
+   - **Deterministic Theme Switcher (`ThemeSegmentedControl`)**: Explicit 2-button `暗夜 | 宣纸` segmented control with sun/moon micro-icons, `data-active`, and `aria-pressed` in Hero, Sidebar, and Cmd+K Drawer.
+   - **Mintlify Code & Prompt Frames (`.sw-code-frame`)**: Elevated code/prompt container with a top chrome bar displaying language badge (`LaTeX · TikZ`, `LaTeX · booktabs`, `Mermaid`, `System Prompt`), `tabular-nums` line count, and integrated `复制 / 已复制 ✓` action.
+   - **Mintlify TOC Rail & Reading Progress**: Continuous `1px` vertical left rail with a `2px` emerald active indicator bar plus top reading progress bar in `ReaderRagPage`.
+   - **Framer Floating Artboard Controls**: Translucent `backdrop-blur-md` floating PDF Canvas pill toolbar (`← / P.n / → | 100% 125% 150%`) and translucent citation graph node hover tooltip.

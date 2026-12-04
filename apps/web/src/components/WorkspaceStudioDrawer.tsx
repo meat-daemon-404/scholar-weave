@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { ResearchAntibody } from '@scholarweave/research-engine';
 import { useWorkspace } from '../lib/workspace-store';
-import { useThemeMode } from './theme';
+import { ThemeSegmentedControl } from './ThemeSegmentedControl';
 
 interface WorkspaceStudioDrawerProps {
   open: boolean;
@@ -35,7 +35,23 @@ export function WorkspaceStudioDrawer({
 }: WorkspaceStudioDrawerProps) {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const { theme, toggleTheme } = useThemeMode();
+  const [promptCopied, setPromptCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  function handleCopySystemPrompt(text: string) {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => {});
+    }
+    setPromptCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setPromptCopied(false), 1800);
+  }
   const {
     llmConfig,
     setLlmConfig,
@@ -165,20 +181,8 @@ export function WorkspaceStudioDrawer({
                   : '本地零幻觉引擎'}
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
-            >
-              <span
-                aria-hidden="true"
-                className={`inline-block h-1.5 w-1.5 rounded-full ${
-                  theme === 'obsidian' ? 'bg-teal' : 'bg-gold'
-                }`}
-              />
-              <span>{theme === 'obsidian' ? '暗夜黑曜石' : '晨光宣纸'}</span>
-            </button>
+          <div className="flex items-center gap-2">
+            <ThemeSegmentedControl />
             <button
               type="button"
               onClick={handleClose}
@@ -504,9 +508,29 @@ export function WorkspaceStudioDrawer({
                           </span>
                         )}
                       </div>
-                      <div>
-                        <div className="mb-1 text-[11px] font-semibold text-ink-2">完整 System Prompt</div>
-                        <pre className="m-0 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-card p-2.5 font-mono text-[11px] text-ink-2">
+                      <div className="sw-code-frame">
+                        <div className="sw-code-frame-bar">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[10.5px] font-semibold text-ink">
+                              System Prompt
+                            </span>
+                            <span className="font-mono text-[10px] text-ink-3 tabular-nums">
+                              {activeAudit.systemPrompt.split('\n').length} lines
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCopySystemPrompt(activeAudit.systemPrompt)}
+                            className={
+                              promptCopied
+                                ? 'rounded-md border border-teal/40 bg-teal-wash px-2 py-0.5 text-[10.5px] font-medium text-teal'
+                                : 'rounded-md border border-line bg-card px-2 py-0.5 text-[10.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink'
+                            }
+                          >
+                            {promptCopied ? '已复制 ✓' : '复制'}
+                          </button>
+                        </div>
+                        <pre className="sw-code-frame-body max-h-56 whitespace-pre-wrap text-ink-2">
                           {activeAudit.systemPrompt}
                         </pre>
                       </div>

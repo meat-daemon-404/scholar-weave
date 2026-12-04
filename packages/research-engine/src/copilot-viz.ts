@@ -379,9 +379,24 @@ export function buildPublicationChartSvg(
   ].join('\n');
 }
 
-/** 生成出版级 LaTeX booktabs 三线表 */
-export function generateLatexTable(dataset: CsvDataset, caption = 'Experimental Results'): string {
+/** 生成出版级 LaTeX booktabs 三线表（默认附带数值列底部 Mean ± SD 汇总行） */
+export function generateLatexTable(
+  dataset: CsvDataset,
+  captionOrOpts:
+    | string
+    | { caption?: string; includeSummaryRow?: boolean } = 'Experimental Results',
+  opts?: { includeSummaryRow?: boolean },
+): string {
   if (!dataset.headers.length || !dataset.rows.length) return '% Empty dataset';
+  const caption =
+    typeof captionOrOpts === 'string'
+      ? captionOrOpts
+      : (captionOrOpts.caption ?? 'Experimental Results');
+  const includeSummaryRow =
+    typeof captionOrOpts === 'object' && captionOrOpts !== null
+      ? (captionOrOpts.includeSummaryRow ?? true)
+      : (opts?.includeSummaryRow ?? true);
+
   const colSpec = dataset.headers
     .map((h) => (dataset.numericColumns.includes(h) ? 'r' : 'l'))
     .join(' ');
@@ -389,6 +404,25 @@ export function generateLatexTable(dataset: CsvDataset, caption = 'Experimental 
   const bodyRows = dataset.rows.map(
     (r) => dataset.headers.map((h) => String(r[h] ?? '')).join(' & ') + ' \\\\',
   );
+
+  const summaryLines: string[] = [];
+  if (includeSummaryRow && dataset.numericColumns.length > 0) {
+    const statsMap = new Map(computeColumnStats(dataset).map((s) => [s.column, s]));
+    let labelPlaced = false;
+    const summaryCells = dataset.headers.map((h) => {
+      const stat = statsMap.get(h);
+      if (stat) {
+        return `$${stat.mean.toFixed(2)} \\pm ${stat.std.toFixed(2)}$`;
+      }
+      if (!labelPlaced) {
+        labelPlaced = true;
+        return '\\textbf{Mean $\\pm$ SD}';
+      }
+      return '--';
+    });
+    summaryLines.push('\\midrule', `${summaryCells.join(' & ')} \\\\`);
+  }
+
   return [
     '\\begin{table}[t]',
     '\\centering',
@@ -398,6 +432,7 @@ export function generateLatexTable(dataset: CsvDataset, caption = 'Experimental 
     headerRow,
     '\\midrule',
     ...bodyRows,
+    ...summaryLines,
     '\\bottomrule',
     '\\end{tabular}',
     '\\end{table}',
@@ -529,7 +564,13 @@ export function renderMermaidFlowchartSvg(source: string, theme: FigureTheme = '
 /** 一键运行 CSV -> SVG + TikZ + LaTeX Table + Mermaid + 确定性统计图注 Copilot */
 export function runVizCopilot(
   csvText: string,
-  opts: { title?: string; theme?: FigureTheme; yCol?: string; chartKind?: ChartKind } = {},
+  opts: {
+    title?: string;
+    theme?: FigureTheme;
+    yCol?: string;
+    chartKind?: ChartKind;
+    includeSummaryRow?: boolean;
+  } = {},
 ): VizCopilotResult {
   const dataset = parseCsvDataset(csvText);
   const stats = computeColumnStats(dataset);
@@ -581,7 +622,9 @@ export function runVizCopilot(
       chartKind: opts.chartKind,
     }),
     tikz: generateTikzCode(dataset, yCol, title),
-    latexTable: generateLatexTable(dataset, title),
+    latexTable: generateLatexTable(dataset, title, {
+      includeSummaryRow: opts.includeSummaryRow,
+    }),
     mermaid: generateMermaidCode(dataset, yCol, title),
     captionZh,
     captionEn,

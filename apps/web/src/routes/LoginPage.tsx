@@ -2,7 +2,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { PASSWORD_MIN_LENGTH, USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH } from '@zhicheng/shared';
 import { XiaoZhiMascot } from '../components/XiaoZhiMascot';
-import { useThemeMode } from '../components/theme';
+import { ThemeSegmentedControl } from '../components/ThemeSegmentedControl';
 import { ApiClientError } from '../lib/api';
 import { useAuthSession, useLoginMutation, useRegisterMutation } from '../lib/auth';
 
@@ -11,7 +11,6 @@ type AuthMode = 'login' | 'register';
 export function LoginPage() {
   const navigate = useNavigate();
   const { data: user } = useAuthSession();
-  const { theme, toggleTheme } = useThemeMode();
   const login = useLoginMutation();
   const register = useRegisterMutation();
 
@@ -98,20 +97,8 @@ export function LoginPage() {
                   <XiaoZhiMascot size={38} decorative={false} label="小织" />
                 </div>
                 <div>
-                  <div className="font-mono text-[10px] font-medium tracking-[0.08em] text-ink-3 uppercase">
-                    SCHOLARWEAVE · AI4S WORKSPACE
-                  </div>
-                  <div className="mt-0.5 flex items-center gap-2">
-                    <h1 className="sw-display-serif m-0 text-[24px] text-ink">
-                      智阅织程
-                    </h1>
-                    <span className="rounded border border-line bg-surface-1 px-1.5 py-0.5 font-mono text-[9.5px] text-teal">
-                      AI4S
-                    </span>
-                  </div>
-                  <p className="m-0 mt-1 text-xs text-ink-2">
-                    因果免疫抗幻觉科研工作台 · 同步文献库与培养方案
-                  </p>
+                  <h1 className="sw-display-serif m-0 text-[24px] text-ink">智阅织程</h1>
+                  <p className="m-0 mt-1 text-xs text-ink-2">同步文献库、笔记与学术画像</p>
                 </div>
               </div>
             </div>
@@ -261,18 +248,8 @@ export function LoginPage() {
               </button>
             </form>
 
-            <div className="mt-5 flex items-center justify-between border-t border-line pt-3.5 text-[11px] text-ink-3">
-              <span className="flex items-center gap-1.5">
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
-                <span>本地零幻觉内核就绪</span>
-              </span>
-              <button
-                type="button"
-                onClick={toggleTheme}
-                className="rounded-md border border-line bg-bg-soft px-2 py-0.5 text-[10.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
-              >
-                {theme === 'obsidian' ? '暗夜黑曜石' : '晨光宣纸'}
-              </button>
+            <div className="mt-5 flex items-center justify-end border-t border-line pt-3.5">
+              <ThemeSegmentedControl />
             </div>
           </div>
         </div>

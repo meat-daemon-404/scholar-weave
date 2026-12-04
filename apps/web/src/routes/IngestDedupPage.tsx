@@ -351,18 +351,10 @@ export function IngestDedupPage() {
 
   return (
     <div className="sw-enter flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
-        <div>
-          <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
-            MULTIMODAL LIBRARY &amp; SEMANTIC DEDUP
-          </div>
-          <h1 className="mt-0.5 mb-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
-            文献库与多模态解析
-          </h1>
-          <p className="mt-1 mb-0 text-xs text-ink-2 tabular-nums">
-            工作区已持久化 {papers.length} 篇文献 · 上传的 PDF 自动同步至科研问答与精读器
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+        <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+          文献库与多模态解析
+        </h1>
         <div className="sw-segmented">
           {[
             { id: 'library', label: `文献库 (${papers.length})` },
@@ -387,36 +379,34 @@ export function IngestDedupPage() {
         <div className="flex flex-col gap-4">
           <section className="zhicheng-card flex flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-ink">上传本地 PDF 论文 / 扫描件 / 教材</span>
-              <span className="text-xs text-ink-3">支持多选 · 浏览器本地解析与 IndexedDB 原件存储</span>
+              <span className="text-sm font-semibold text-ink">上传本地 PDF</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isParsing}
+                  onClick={() =>
+                    void handleLoadRealArxivPdf('1706.03762v7', 'Attention Is All You Need (1706.03762v7 · 真实原件)')
+                  }
+                  className="rounded-lg bg-cta px-3 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-50"
+                >
+                  一键载入真实 15 页 Transformer v7 原件
+                </button>
+                <button
+                  type="button"
+                  disabled={isParsing}
+                  onClick={() =>
+                    void handleLoadRealArxivPdf('1706.03762v1', 'Attention Is All You Need (1706.03762v1 · 旧版原件)')
+                  }
+                  className="rounded-lg border border-line-field bg-bg-soft px-3 py-1.5 text-xs font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface-hover active:scale-[0.985] disabled:opacity-50"
+                >
+                  载入 v1 旧版验证真实去重
+                </button>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={isParsing}
-                onClick={() =>
-                  void handleLoadRealArxivPdf('1706.03762v7', 'Attention Is All You Need (1706.03762v7 · 真实原件)')
-                }
-                className="rounded-lg bg-cta px-3 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-50"
-              >
-                一键载入真实 15 页 Transformer v7 原件
-              </button>
-              <button
-                type="button"
-                disabled={isParsing}
-                onClick={() =>
-                  void handleLoadRealArxivPdf('1706.03762v1', 'Attention Is All You Need (1706.03762v1 · 旧版原件)')
-                }
-                className="rounded-lg border border-line-field bg-bg-soft px-3 py-1.5 text-xs font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface-hover active:scale-[0.985] disabled:opacity-50"
-              >
-                载入 v1 旧版验证真实去重
-              </button>
-            </div>
-            <label className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-line-field bg-bg-soft px-4 py-5 text-center transition hover:border-ink-3">
+            <label className="flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line-field bg-bg-soft px-4 py-5 text-center transition hover:border-ink-3">
               <span className="text-xs font-medium text-ink">
-                {isParsing ? '正在解析文档结构与公式…' : '点击选择或拖入 PDF 文件（可一次上传 v1 与 v7 验证自动语义去重）'}
+                {isParsing ? '正在解析文档…' : '点击选择或拖入 PDF 文件（支持多选）'}
               </span>
-              <span className="text-[11px] text-ink-3">双栏版式还原 · LaTeX 公式特征识别 · 扫描页 Tesseract OCR · 目录与图表提取</span>
               <input
                 type="file"
                 accept="application/pdf"
@@ -426,7 +416,7 @@ export function IngestDedupPage() {
                 className="sr-only"
               />
             </label>
-            <p className="m-0 text-xs text-ink-2">{uploadStatus}</p>
+            {uploadStatus && <p className="m-0 text-xs text-ink-2">{uploadStatus}</p>}
 
             {lastDuplicate && (
               <div className="rounded-xl border border-warn/40 bg-warn/10 p-3.5 text-xs">
@@ -493,10 +483,7 @@ export function IngestDedupPage() {
           </section>
 
           <section className="zhicheng-card flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <h2 className="m-0 text-sm font-semibold text-ink">工作区文献库</h2>
-              <span className="text-[11px] text-ink-3">所有入库文献均可被首页 Agent 检索与精读器溯源</span>
-            </div>
+            <h2 className="m-0 text-sm font-semibold text-ink">工作区文献库</h2>
             <div className="flex flex-col gap-2">
               {papers.map((p) => {
                 const isActive = p.id === activePaperId;
@@ -680,10 +667,6 @@ export function IngestDedupPage() {
 
       {activeTab === 'ocr' && (
         <section className="zhicheng-card flex flex-col gap-3">
-          <p className="m-0 text-xs text-ink-2">
-            针对无文字层的扫描版 PDF（如 <code>1706.03762v1_img.pdf</code>），系统仅对首页及字符数少于 20
-            字的页面调度本地 Tesseract OCR，避免对高清电子页做无效识别。切换到「文献库」上传真实扫描 PDF 即可自动运行。
-          </p>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             {ocrPlan.map((p) => (
               <div key={p.page} className="rounded-xl border border-line bg-bg-soft p-3 text-xs">
@@ -697,10 +680,6 @@ export function IngestDedupPage() {
 
       {activeTab === 'textbook' && (
         <section className="zhicheng-card flex flex-col gap-2.5">
-          <p className="m-0 text-xs text-ink-2">
-            针对 500+ 页超长教材（如 <code>UnderstandingDeepLearning</code>），按 <code>Chapter / Section / Page</code>{' '}
-            三层锚点自动切分并标注公式块，供跨章节精准溯源检索。
-          </p>
           {textbookChunks.map((c) => (
             <div key={c.id} className="rounded-xl border border-line bg-bg-soft p-3 text-xs">
               <div className="flex flex-wrap items-center gap-2 font-semibold text-ink">

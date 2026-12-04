@@ -97,46 +97,29 @@ export function AcademicKernelPage() {
 
   return (
     <div className="sw-enter flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
-        <div>
-          <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
-            RESEARCHER PROFILE &amp; CURRICULUM AUDIT
-          </div>
-          <h1 className="mt-0.5 mb-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
-            学术画像与培养核验
-          </h1>
-          <p className="mt-1 mb-0 text-xs text-ink-2">
-            {researchProfile.major} · 学术画像实时驱动首页 Agent 与 arXiv 个性化推荐权重
-          </p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+        <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+          学术画像与培养核验
+        </h1>
 
         <div className="inline-flex items-center gap-2 rounded-full border border-line bg-card px-3 py-1.5 text-xs shadow-card">
           <span
             className={`inline-block h-1.5 w-1.5 rounded-full ${report.passed ? 'bg-teal' : 'bg-danger'}`}
           />
           <span className="font-medium text-ink tabular-nums">
-            {report.passed ? '合规校验通过' : `${report.blocking} 项阻断冲突`}
-          </span>
-          <span className="font-mono text-[10.5px] text-ink-3 tabular-nums">
-            v{BASE_SNAPSHOT.program.version}
+            {report.passed ? '排课合规' : `${report.blocking} 项冲突`}
           </span>
         </div>
       </div>
 
-      {/* 研究者学术画像配置（实时联动首页 Agent 与 arXiv 推荐权重） */}
+      {/* 研究者学术画像配置 */}
       <section className="rounded-[14px] border border-line bg-card p-5 shadow-card">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
-              RESEARCHER PROFILE · LIVE SYNC
-            </div>
-            <h2 className="mt-0.5 mb-0 text-sm font-semibold tracking-[-0.01em] text-ink">
-              研究者学术画像配置
-            </h2>
-          </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-teal/30 bg-teal-wash px-2.5 py-0.5 text-[11px] font-medium text-teal">
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
-            <span>已实时联动：首页 Agent 上下文 &amp; 引用图谱 arXiv 个性化推荐权重</span>
+          <h2 className="m-0 text-sm font-semibold tracking-[-0.01em] text-ink">
+            研究者学术画像
+          </h2>
+          <span className="text-[11px] text-teal">
+            实时联动首页 Agent 与 arXiv 推荐权重
           </span>
         </div>
 
@@ -168,12 +151,7 @@ export function AcademicKernelPage() {
         </div>
 
         <div className="mt-3.5 flex flex-col gap-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-ink">核心课程 / 技能标签</span>
-            <span className="font-mono text-[10.5px] text-ink-3 tabular-nums">
-              {researchProfile.courseTopics.length} TAGS
-            </span>
-          </div>
+          <span className="text-xs font-medium text-ink">核心课程 / 技能标签</span>
           <div className="flex flex-wrap items-center gap-1.5">
             {researchProfile.courseTopics.map((topic) => (
               <span
@@ -220,26 +198,19 @@ export function AcademicKernelPage() {
       {/* 3-Metric Telemetry KPI Strip */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-[14px] border border-line bg-card px-4 py-3.5 shadow-card">
-          <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
-            WEIGHTED GPA
-          </div>
-          <div className="mt-1.5 flex items-baseline justify-between">
-            <span className="text-[22px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
-              {gpa.gpa !== null ? gpa.gpa.toFixed(2) : '--'}
-            </span>
-            <span className="text-[11px] text-teal tabular-nums">加权绩点</span>
+          <div className="text-[11px] font-medium text-ink-3">加权绩点</div>
+          <div className="mt-1 text-[22px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
+            {gpa.gpa !== null ? gpa.gpa.toFixed(2) : '--'}
           </div>
         </div>
 
         <div className="rounded-[14px] border border-line bg-card px-4 py-3.5 shadow-card">
-          <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
-            CREDITS PROGRESS
-          </div>
-          <div className="mt-1.5 flex items-baseline justify-between">
+          <div className="text-[11px] font-medium text-ink-3">已修学分</div>
+          <div className="mt-1 flex items-baseline justify-between">
             <span className="text-[22px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
               {audit.total.passedCredits}
               <span className="ml-1 text-xs font-normal text-ink-3">
-                / {audit.total.requiredCredits} 学分
+                / {audit.total.requiredCredits}
               </span>
             </span>
             <span className="font-mono text-[11px] text-gold-ink tabular-nums">
@@ -249,18 +220,11 @@ export function AcademicKernelPage() {
         </div>
 
         <div className="rounded-[14px] border border-line bg-card px-4 py-3.5 shadow-card">
-          <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
-            CURRENT TERM
-          </div>
-          <div className="mt-1.5 flex items-baseline justify-between">
-            <span className="text-[22px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
-              第 {BASE_SNAPSHOT.currentTerm}
-              <span className="ml-1 text-xs font-normal text-ink-3">
-                / {BASE_SNAPSHOT.program.durationTerms} 学期
-              </span>
-            </span>
-            <span className="text-[11px] text-ink-2 tabular-nums">
-              在修 {audit.total.inProgressCredits} 学分
+          <div className="text-[11px] font-medium text-ink-3">当前学期</div>
+          <div className="mt-1 text-[22px] font-semibold tracking-[-0.02em] text-ink tabular-nums">
+            第 {BASE_SNAPSHOT.currentTerm}
+            <span className="ml-1 text-xs font-normal text-ink-3">
+              / {BASE_SNAPSHOT.program.durationTerms} 学期
             </span>
           </div>
         </div>
@@ -268,19 +232,9 @@ export function AcademicKernelPage() {
 
       {/* 交互排课与规则校验面板 */}
       <section className="rounded-[14px] border border-line bg-card p-5 shadow-card">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
-              SCHEDULE SIMULATOR
-            </div>
-            <h2 className="mt-0.5 mb-0 text-sm font-semibold tracking-[-0.01em] text-ink">
-              关键课程排期沙盒与先修冲突检测
-            </h2>
-          </div>
-          <span className="rounded-full border border-line bg-surface-1 px-2.5 py-0.5 font-mono text-[10.5px] text-ink-3 tabular-nums">
-            {BASE_SNAPSHOT.program.courses.length} 门课程 · {BASE_SNAPSHOT.program.prereqs.length} 条先修约束
-          </span>
-        </div>
+        <h2 className="mt-0 mb-4 text-sm font-semibold tracking-[-0.01em] text-ink">
+          关键课程排期校验
+        </h2>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1.5 text-xs text-ink-2">
@@ -344,13 +298,10 @@ export function AcademicKernelPage() {
               />
               <span>
                 {report.passed
-                  ? '排课校验通过 ✓（先修链与开课季节全部合规）'
+                  ? '排课校验通过 ✓'
                   : `发现 ${report.blocking} 项冲突 / ${report.warning} 项提醒`}
               </span>
             </div>
-            <span className="font-mono text-[10.5px] text-ink-3 tabular-nums">
-              {report.issues.length} ISSUES
-            </span>
           </div>
           {report.issues.length > 0 && (
             <ul className="mt-2.5 mb-0 flex list-none flex-col gap-1.5 p-0 text-ink-2">
@@ -372,19 +323,9 @@ export function AcademicKernelPage() {
 
       {/* 模块学分达成明细 */}
       <section className="rounded-[14px] border border-line bg-card p-5 shadow-card">
-        <div className="mb-3 flex items-center justify-between">
-          <div>
-            <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
-              MODULE COVERAGE
-            </div>
-            <h2 className="mt-0.5 mb-0 text-sm font-semibold tracking-[-0.01em] text-ink">
-              培养模块学分审计
-            </h2>
-          </div>
-          <span className="text-[11px] text-ink-3 tabular-nums">
-            共 {audit.modules.length} 个培养模块
-          </span>
-        </div>
+        <h2 className="mt-0 mb-3 text-sm font-semibold tracking-[-0.01em] text-ink">
+          培养模块学分审计
+        </h2>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {audit.modules.map((m) => {
