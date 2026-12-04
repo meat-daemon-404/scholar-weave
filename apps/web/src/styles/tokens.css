@@ -1,4 +1,6 @@
 :root {
+  color-scheme: dark;
+
   /* Linear × Raycast Obsidian 4-Step Surface Ladder */
   --bg: #08090a;
   --surface-1: #0f1011;
@@ -17,6 +19,11 @@
   --ink-2: #a8aeb8;
   --ink-3: #6c727f;
 
+  /* Inverse Primary CTA (Monochrome Anchor) */
+  --cta-bg: #ffffff;
+  --cta-ink: #09090b;
+  --cta-hover: #e4e4e7;
+
   /* Strict Semantic Accents (No Decorative Noise) */
   --teal: #59d499;
   --teal-wash: rgba(89, 212, 153, 0.12);
@@ -25,6 +32,7 @@
   --gold-wash: rgba(212, 180, 117, 0.12);
   --gold-ink: #e9cf96;
   --gold-fill-deep: #202225;
+  --accent-info: #57c1ff;
   --color-focus: rgba(89, 212, 153, 0.72);
   --warn: #f5b942;
   --warn-wash: rgba(245, 185, 66, 0.12);
@@ -33,6 +41,26 @@
   --ok-wash: rgba(89, 212, 153, 0.12);
   --danger: #ff6161;
   --danger-wash: rgba(255, 97, 97, 0.12);
+
+  /* Atmospheric Depth & Surfaces (Resend-inspired) */
+  --ambient-glow: radial-gradient(
+    ellipse 68% 32% at 50% 0%,
+    rgba(89, 212, 153, 0.075),
+    transparent 72%
+  );
+  --dot-grid: rgba(255, 255, 255, 0.055);
+  --kbd-bg: linear-gradient(180deg, #1d1f23 0%, #141517 100%);
+  --scrollbar-thumb: rgba(255, 255, 255, 0.14);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.24);
+  --option-bg: #141516;
+  --option-ink: #f7f8f8;
+
+  /* Citation Graph Surface Tokens */
+  --graph-bg: #0b0c0e;
+  --graph-edge: #3f3f46;
+  --graph-label: #d4d4d8;
+  --graph-node-stroke: #18181b;
+  --graph-selected-stroke: #ffffff;
 
   /* Linear Geometry Scale */
   --r-lg: 14px;
@@ -44,7 +72,69 @@
   --shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-strong: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 16px 48px rgba(0, 0, 0, 0.65);
 
-  --font-serif: 'Source Han Serif SC', 'Songti SC', 'Noto Serif CJK SC', serif;
+  --font-serif: 'Source Han Serif SC', 'Songti SC', 'Noto Serif CJK SC', Georgia, serif;
   --font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+/* Claude Warm Editorial Paper Theme */
+:root[data-theme='paper'] {
+  color-scheme: light;
+
+  --bg: #f5f0e8;
+  --surface-1: #faf9f5;
+  --card: #ffffff;
+  --bg-soft: #f2ede4;
+  --surface-hover: #eae3d7;
+
+  --line: #e4ded4;
+  --line-field: #d4cdc0;
+  --line-strong: #beb6a6;
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+
+  --ink: #141413;
+  --ink-2: #4a4843;
+  --ink-3: #7d7a72;
+
+  --cta-bg: #141413;
+  --cta-ink: #faf9f5;
+  --cta-hover: #2c2b28;
+
+  --teal: #0f766e;
+  --teal-wash: rgba(15, 118, 110, 0.11);
+  --gold: #b47824;
+  --gold-soft: #d6b685;
+  --gold-wash: rgba(180, 120, 36, 0.11);
+  --gold-ink: #8a5610;
+  --gold-fill-deep: #141413;
+  --accent-info: #0284c7;
+  --color-focus: rgba(15, 118, 110, 0.65);
+  --warn: #b45309;
+  --warn-wash: rgba(180, 83, 9, 0.1);
+  --ok: #0f766e;
+  --ok-ink: #0f766e;
+  --ok-wash: rgba(15, 118, 110, 0.11);
+  --danger: #c64545;
+  --danger-wash: rgba(198, 69, 69, 0.1);
+
+  --ambient-glow: radial-gradient(
+    ellipse 68% 32% at 50% 0%,
+    rgba(180, 120, 36, 0.085),
+    transparent 72%
+  );
+  --dot-grid: rgba(20, 20, 19, 0.065);
+  --kbd-bg: linear-gradient(180deg, #ffffff 0%, #f2ede4 100%);
+  --scrollbar-thumb: rgba(20, 20, 19, 0.16);
+  --scrollbar-thumb-hover: rgba(20, 20, 19, 0.28);
+  --option-bg: #ffffff;
+  --option-ink: #141413;
+
+  --graph-bg: #f5f0e8;
+  --graph-edge: #c7bfb1;
+  --graph-label: #3f3d38;
+  --graph-node-stroke: #ffffff;
+  --graph-selected-stroke: #141413;
+
+  --shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 1px 2px rgba(20, 20, 19, 0.05);
+  --shadow-strong: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 16px 40px rgba(20, 20, 19, 0.14);
 }

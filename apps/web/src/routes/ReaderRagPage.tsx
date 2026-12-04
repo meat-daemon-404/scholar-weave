@@ -48,6 +48,7 @@ export function ReaderRagPage() {
     activePaper.hasBinary ? 'document' : 'bilingual',
   );
   const [showToc, setShowToc] = useState(true);
+  const [focusMode, setFocusMode] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pdfScale, setPdfScale] = useState(1.25);
   const [pdfStatus, setPdfStatus] = useState<string>('');
@@ -245,10 +246,12 @@ export function ReaderRagPage() {
     dst.scrollTop = ratio * (dst.scrollHeight - dst.clientHeight);
   }
 
+  const effectiveShowToc = showToc && !focusMode;
+
   return (
-    <div className="flex flex-col gap-4">
+    <div className="sw-enter flex flex-col gap-4">
       {/* 顶部控制栏 */}
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#23252a] pb-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
         <div className="flex flex-col gap-1.5">
           <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
             BILINGUAL READER &amp; LINE-LEVEL PROVENANCE
@@ -275,11 +278,25 @@ export function ReaderRagPage() {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowToc((v) => !v)}
-            className="rounded-full border border-[#23252a] bg-[#141516] px-3 py-1.5 text-xs text-ink-2 transition-colors hover:border-[#34363d] hover:text-ink"
+            aria-pressed={focusMode}
+            onClick={() => setFocusMode((v) => !v)}
+            className={
+              focusMode
+                ? 'rounded-full bg-cta px-3 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]'
+                : 'rounded-full border border-line bg-card px-3 py-1.5 text-xs font-medium text-ink-2 transition-all duration-150 hover:border-line-strong hover:text-ink active:scale-[0.985]'
+            }
           >
-            {showToc ? '隐藏目录树' : '展开目录树'}
+            {focusMode ? '退出专注精读' : '专注精读'}
           </button>
+          {!focusMode && (
+            <button
+              type="button"
+              onClick={() => setShowToc((v) => !v)}
+              className="rounded-full border border-line bg-card px-3 py-1.5 text-xs text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+            >
+              {showToc ? '隐藏目录树' : '展开目录树'}
+            </button>
+          )}
           <div className="sw-segmented">
             <button
               type="button"
@@ -303,10 +320,10 @@ export function ReaderRagPage() {
 
       {/* 划词悬浮操作条 */}
       {selectionPopover && (
-        <div className="flex flex-col gap-2 rounded-xl border border-[#7dd3a8]/40 bg-[#1f2622] px-3.5 py-2.5 text-xs">
+        <div className="flex flex-col gap-2 rounded-xl border border-teal/40 bg-teal-wash px-3.5 py-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="truncate text-ink">
-              已划词：<strong className="text-[#7dd3a8]">“{selectionPopover.text.slice(0, 64)}”</strong>
+              已划词：<strong className="text-teal">“{selectionPopover.text.slice(0, 64)}”</strong>
             </span>
             <div className="flex items-center gap-1.5">
               <button
@@ -316,7 +333,7 @@ export function ReaderRagPage() {
                     prev ? { ...prev, translation: quickAcademicTranslate(prev.text) } : null,
                   )
                 }
-                className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black"
+                className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
               >
                 划词翻译
               </button>
@@ -326,7 +343,7 @@ export function ReaderRagPage() {
                   setQuestion(selectionPopover.text);
                   setSelectionPopover(null);
                 }}
-                className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] text-white"
+                className="rounded-lg border border-line-field bg-card px-2.5 py-1 text-[11px] text-ink transition-colors hover:border-line-strong"
               >
                 追问原文依据
               </button>
@@ -340,7 +357,7 @@ export function ReaderRagPage() {
             </div>
           </div>
           {selectionPopover.translation && (
-            <div className="whitespace-pre-wrap rounded-lg bg-black/30 p-2 text-[11px] text-ink-2">
+            <div className="whitespace-pre-wrap rounded-lg border border-line bg-card p-2 text-[11px] text-ink-2">
               {selectionPopover.translation}
             </div>
           )}
@@ -349,11 +366,11 @@ export function ReaderRagPage() {
 
       {/* 主体三栏：目录树 + 阅读画布 + 抗幻觉问答溯源 */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {showToc && (
+        {effectiveShowToc && (
           <aside className="zhicheng-card flex flex-col gap-3 lg:col-span-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-ink">章节目录树</span>
-              <span className="text-[11px] text-ink-3">{activePaper.outline.length} 项</span>
+              <span className="text-[11px] text-ink-3 tabular-nums">{activePaper.outline.length} 项</span>
             </div>
             {activePaper.outline.length === 0 ? (
               <p className="m-0 text-[11px] text-ink-3">未识别到编号标题，可直接在阅读区翻页。</p>
@@ -370,12 +387,12 @@ export function ReaderRagPage() {
                     style={{ paddingLeft: `${(node.level - 1) * 10 + 8}px` }}
                     className={`flex items-center justify-between rounded-lg py-1.5 pr-2 text-left text-[11px] transition ${
                       currentPage === node.page && viewMode === 'document'
-                        ? 'bg-white/10 font-semibold text-white'
-                        : 'text-ink-2 hover:bg-white/[0.05] hover:text-ink'
+                        ? 'bg-bg-soft font-semibold text-ink'
+                        : 'text-ink-2 hover:bg-bg-soft/70 hover:text-ink'
                     }`}
                   >
                     <span className="truncate">{node.title}</span>
-                    <span className="ml-1 shrink-0 text-[10px] text-ink-3">P.{node.page}</span>
+                    <span className="ml-1 shrink-0 font-mono text-[10px] text-ink-3 tabular-nums">P.{node.page}</span>
                   </button>
                 ))}
               </div>
@@ -409,7 +426,9 @@ export function ReaderRagPage() {
         {/* 中央阅读区 */}
         <section
           onMouseUp={handleTextSelection}
-          className={`zhicheng-card flex flex-col gap-3 ${showToc ? 'lg:col-span-5' : 'lg:col-span-7'}`}
+          className={`zhicheng-card flex flex-col gap-3 ${
+            focusMode ? 'lg:col-span-8' : effectiveShowToc ? 'lg:col-span-5' : 'lg:col-span-7'
+          }`}
         >
           {viewMode === 'bilingual' ? (
             <>
@@ -442,7 +461,9 @@ export function ReaderRagPage() {
                   {bilingual.map((b) => (
                     <div
                       key={b.index}
-                      className="rounded-xl border border-line bg-bg-soft p-2.5 text-xs leading-relaxed text-ink"
+                      className={`rounded-xl border border-line bg-bg-soft p-2.5 text-ink ${
+                        focusMode ? 'text-[13.5px] leading-[1.75]' : 'text-xs leading-relaxed'
+                      }`}
                     >
                       <p className="m-0">{b.en}</p>
                       {b.refNums.length > 0 && (
@@ -454,7 +475,7 @@ export function ReaderRagPage() {
                               onClick={() => setSelectedRefNum(num)}
                               className={
                                 selectedRefNum === num
-                                  ? 'rounded-full bg-teal px-2 py-0.5 text-[10px] font-semibold text-white'
+                                  ? 'rounded-full bg-teal px-2 py-0.5 text-[10px] font-semibold text-cta-ink'
                                   : 'rounded-full border border-line bg-card px-2 py-0.5 text-[10px] text-teal'
                               }
                             >
@@ -478,7 +499,9 @@ export function ReaderRagPage() {
                   {bilingual.map((b) => (
                     <div
                       key={b.index}
-                      className="rounded-xl border border-line bg-bg-soft p-2.5 text-xs leading-relaxed text-ink-2"
+                      className={`rounded-xl border border-line bg-bg-soft p-2.5 text-ink-2 ${
+                        focusMode ? 'text-[13.5px] leading-[1.75]' : 'text-xs leading-relaxed'
+                      }`}
                     >
                       {b.zh}
                     </div>
@@ -560,7 +583,7 @@ export function ReaderRagPage() {
                         onClick={() => setPdfScale(s)}
                         className={
                           pdfScale === s
-                            ? 'rounded bg-white px-2 py-0.5 font-semibold text-black'
+                            ? 'rounded bg-cta px-2 py-0.5 font-semibold text-cta-ink'
                             : 'rounded border border-line bg-bg-soft px-2 py-0.5 text-ink-2'
                         }
                       >
@@ -574,7 +597,7 @@ export function ReaderRagPage() {
               {activePaper.hasBinary && (
                 <div className="flex flex-col gap-1.5">
                   {pdfStatus && <span className="text-[11px] text-ink-3">{pdfStatus}</span>}
-                  <div className="max-h-96 overflow-auto rounded-xl border border-line bg-black/50 p-2">
+                  <div className="max-h-96 overflow-auto rounded-xl border border-line bg-bg p-2">
                     <canvas ref={canvasRef} className="mx-auto block max-w-full rounded" />
                   </div>
                 </div>
@@ -584,12 +607,16 @@ export function ReaderRagPage() {
                 <div className="flex items-center justify-between text-[11px] text-ink-3">
                   <span>第 {currentPageObj.num} 页结构化原文行（点击右侧溯源标签自动高亮定位）</span>
                   {highlightedLine && highlightedLine.page === currentPageObj.num && (
-                    <span className="text-[#e9cf96]">
+                    <span className="text-gold-ink tabular-nums">
                       已命中第 {highlightedLine.lineIdx + 1} 行 ({highlightedLine.matchType})
                     </span>
                   )}
                 </div>
-                <div className="flex max-h-80 flex-col gap-1 overflow-y-auto rounded-xl border border-line bg-bg-soft p-3 text-xs leading-relaxed">
+                <div
+                  className={`flex max-h-80 flex-col gap-1 overflow-y-auto rounded-xl border border-line bg-bg-soft p-3 ${
+                    focusMode ? 'text-[13.5px] leading-[1.75]' : 'text-xs leading-relaxed'
+                  }`}
+                >
                   {(currentPageObj.lines && currentPageObj.lines.length > 0
                     ? currentPageObj.lines
                     : currentPageObj.text.split(/\r?\n/).map((str) => ({ str, x: 0, y: 0 }))
@@ -607,11 +634,11 @@ export function ReaderRagPage() {
                         }}
                         className={
                           isHit
-                            ? 'rounded-md bg-[#d4b475]/25 px-2 py-1 text-white ring-1 ring-[#d4b475]'
-                            : 'rounded-md px-2 py-0.5 text-ink-2 hover:bg-white/[0.04]'
+                            ? 'rounded-md bg-gold-wash px-2 py-1 text-ink ring-1 ring-gold'
+                            : 'rounded-md px-2 py-0.5 text-ink-2 hover:bg-surface-hover/60'
                         }
                       >
-                        <span className="mr-2 select-none font-mono text-[10px] text-ink-3">
+                        <span className="mr-2 select-none font-mono text-[10px] text-ink-3 tabular-nums">
                           {lineIdx + 1}
                         </span>
                         <span>{line.str}</span>
@@ -625,7 +652,11 @@ export function ReaderRagPage() {
         </section>
 
         {/* 右侧：抗幻觉 RAG 问答与行级溯源 */}
-        <section className={`zhicheng-card flex flex-col gap-3 ${showToc ? 'lg:col-span-4' : 'lg:col-span-5'}`}>
+        <section
+          className={`zhicheng-card flex flex-col gap-3 ${
+            focusMode ? 'lg:col-span-4' : effectiveShowToc ? 'lg:col-span-4' : 'lg:col-span-5'
+          }`}
+        >
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-bold text-ink">原文溯源问答</span>
             <div className="flex gap-1 text-[10px]">
@@ -634,7 +665,7 @@ export function ReaderRagPage() {
                 onClick={() => setSearchScope('current')}
                 className={
                   searchScope === 'current'
-                    ? 'rounded-full bg-white px-2.5 py-0.5 font-semibold text-black'
+                    ? 'rounded-full bg-cta px-2.5 py-0.5 font-semibold text-cta-ink'
                     : 'rounded-full border border-line bg-bg-soft px-2.5 py-0.5 text-ink-2'
                 }
               >
@@ -645,7 +676,7 @@ export function ReaderRagPage() {
                 onClick={() => setSearchScope('all')}
                 className={
                   searchScope === 'all'
-                    ? 'rounded-full bg-white px-2.5 py-0.5 font-semibold text-black'
+                    ? 'rounded-full bg-cta px-2.5 py-0.5 font-semibold text-cta-ink'
                     : 'rounded-full border border-line bg-bg-soft px-2.5 py-0.5 text-ink-2'
                 }
               >
@@ -689,13 +720,13 @@ export function ReaderRagPage() {
                     }
                     handleLocateEvidence(hit.chunk.text.slice(0, 90), hit.chunk.pageStart);
                   }}
-                  className="rounded-xl border border-line bg-bg-soft p-2.5 text-left text-[11px] transition hover:border-[#d4b475]/50 hover:bg-white/[0.04]"
+                  className="rounded-xl border border-line bg-bg-soft p-2.5 text-left text-[11px] transition hover:border-gold/50 hover:bg-surface-hover/50"
                 >
                   <div className="flex items-center justify-between font-semibold text-teal">
                     <span>
                       [P.{hit.chunk.pageStart} · {hit.chunk.section}]
                     </span>
-                    <span className="text-[10px] text-[#e9cf96]">定位原文行 →</span>
+                    <span className="text-[10px] text-gold-ink">定位原文行 →</span>
                   </div>
                   <p className="mt-1 mb-0 line-clamp-2 text-ink-2">{hit.chunk.text}</p>
                 </button>

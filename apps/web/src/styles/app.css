@@ -5,12 +5,17 @@
   --color-bg: var(--bg);
   --color-surface-1: var(--surface-1);
   --color-bg-soft: var(--bg-soft);
+  --color-surface-hover: var(--surface-hover);
   --color-card: var(--card);
+  --color-cta: var(--cta-bg);
+  --color-cta-ink: var(--cta-ink);
+  --color-cta-hover: var(--cta-hover);
   --color-gold: var(--gold);
   --color-gold-soft: var(--gold-soft);
   --color-gold-wash: var(--gold-wash);
   --color-gold-ink: var(--gold-ink);
   --color-gold-fill-deep: var(--gold-fill-deep);
+  --color-info: var(--accent-info);
   --color-focus: var(--color-focus);
   --color-ink: var(--ink);
   --color-ink-2: var(--ink-2);
@@ -47,7 +52,6 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     -webkit-text-size-adjust: 100%;
-    color-scheme: dark;
   }
 
   body {
@@ -56,6 +60,7 @@
     background-color: var(--bg);
     color: var(--ink);
     overflow-x: clip;
+    transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1), color 180ms cubic-bezier(0.2, 0, 0, 1);
   }
 
   input,
@@ -67,8 +72,8 @@
   }
 
   select option {
-    background-color: #141516;
-    color: #f7f8f8;
+    background-color: var(--option-bg);
+    color: var(--option-ink);
   }
 
   code,
@@ -82,7 +87,7 @@
     outline-offset: 2px;
   }
 
-  /* Precision Obsidian Scrollbars */
+  /* Precision Scrollbars */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
@@ -91,11 +96,11 @@
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.14);
+    background: var(--scrollbar-thumb);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.24);
+    background: var(--scrollbar-thumb-hover);
   }
 }
 
@@ -105,18 +110,53 @@
   letter-spacing: -0.02em;
 }
 
+/* Resend × Claude Editorial Display Serif */
+.sw-display-serif {
+  font-family: var(--font-serif);
+  letter-spacing: -0.025em;
+  font-weight: 500;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* Linear × Raycast Obsidian Panel */
+/* Resend-Inspired Top-Center Ambient Depth */
+.sw-ambient-canvas {
+  background-image: var(--ambient-glow);
+  background-repeat: no-repeat;
+}
+
+/* Smooth Micro-Entrance Animation */
+@keyframes sw-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sw-enter {
+  animation: sw-enter 220ms cubic-bezier(0.2, 0, 0, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sw-enter {
+    animation: none;
+  }
+}
+
+/* Linear × Raycast × Claude Panel */
 .zhicheng-card {
   background-color: var(--card);
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow);
   padding: 20px;
-  transition: border-color 150ms cubic-bezier(0.2, 0, 0, 1);
+  transition: border-color 150ms cubic-bezier(0.2, 0, 0, 1), background-color 150ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 @media (min-width: 1024px) {
@@ -153,14 +193,14 @@
 }
 
 .sw-segmented-btn[data-active='true'] {
-  background-color: #ffffff;
-  color: #09090b;
+  background-color: var(--cta-bg);
+  color: var(--cta-ink);
   font-weight: 600;
 }
 
-/* Subtle Obsidian Dot Grid for Hero / Graph Canvas */
+/* Subtle Dot Grid for Hero / Graph Canvas */
 .sw-subtle-grid {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+  background-image: radial-gradient(var(--dot-grid) 1px, transparent 1px);
   background-size: 20px 20px;
 }
 
@@ -171,7 +211,7 @@
   padding: 1px 6px;
   border-radius: 5px;
   border: 1px solid var(--line-field);
-  background: linear-gradient(180deg, #1d1f23 0%, #141517 100%);
+  background: var(--kbd-bg);
   font-family: var(--font-mono);
   font-size: 10px;
   line-height: 1.5;
@@ -187,6 +227,7 @@
   padding: 0.625rem 0.875rem;
   inline-size: 100%;
   box-sizing: border-box;
+  color: var(--ink);
   transition: border-color 150ms ease, background-color 150ms ease;
 }
 
@@ -233,8 +274,8 @@
   z-index: 60;
   padding: 0.75rem 1rem;
   border-radius: var(--r-sm);
-  background-color: #ffffff;
-  color: #09090b;
+  background-color: var(--cta-bg);
+  color: var(--cta-ink);
   font-weight: 600;
   text-decoration: none;
 }

@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import type { AuthUser } from '@zhicheng/shared';
 import { useLogoutMutation } from '../lib/auth';
 import { useWorkspace } from '../lib/workspace-store';
+import { useThemeMode } from './theme';
 import { WorkspaceStudioDrawer } from './WorkspaceStudioDrawer';
 
 interface NavItem {
@@ -108,6 +109,7 @@ export function AppShell({ user, children }: AppShellProps) {
   const navigate = useNavigate();
   const logout = useLogoutMutation();
   const { papers, antibodies, auditLogs, llmConfig } = useWorkspace();
+  const { theme, toggleTheme } = useThemeMode();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [studioOpen, setStudioOpen] = useState(false);
 
@@ -134,18 +136,18 @@ export function AppShell({ user, children }: AppShellProps) {
   }
 
   return (
-    <div className="flex min-h-[100dvh] bg-[#08090a] text-ink">
+    <div className="flex min-h-[100dvh] bg-bg text-ink">
       <a href="#main-content" className="skip-link visually-hidden">
         跳到正文内容
       </a>
 
-      {/* 左侧 Linear × Raycast 精工暗色侧栏 */}
+      {/* 左侧 Linear × Raycast × Claude 双主题侧栏 */}
       <aside
         aria-label="侧边导航"
         className={
           sidebarOpen
-            ? 'hidden w-[244px] shrink-0 flex-col justify-between bg-[#08090a] px-3 py-3.5 lg:flex'
-            : 'hidden w-[60px] shrink-0 flex-col items-center justify-between bg-[#08090a] py-3.5 lg:flex'
+            ? 'hidden w-[244px] shrink-0 flex-col justify-between bg-bg px-3 py-3.5 lg:flex'
+            : 'hidden w-[60px] shrink-0 flex-col items-center justify-between bg-bg py-3.5 lg:flex'
         }
       >
         <div className="flex flex-col gap-3">
@@ -153,11 +155,11 @@ export function AppShell({ user, children }: AppShellProps) {
           <div className="flex items-center justify-between px-1.5">
             {sidebarOpen && (
               <Link to="/" className="flex items-center gap-2.5 text-ink no-underline">
-                <span className="flex h-6 w-6 items-center justify-center rounded-md border border-[#2e3138] bg-[#141516] font-mono text-[10px] font-bold text-teal shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
+                <span className="flex h-6 w-6 items-center justify-center rounded-md border border-line-field bg-card font-mono text-[10px] font-bold text-teal shadow-card">
                   SW
                 </span>
                 <span className="brand-wordmark text-[14px] text-ink">智阅织程</span>
-                <span className="rounded border border-[#23252a] bg-[#141516] px-1.5 py-0.5 font-mono text-[9.5px] tracking-wide text-ink-3">
+                <span className="rounded border border-line bg-card px-1.5 py-0.5 font-mono text-[9.5px] tracking-wide text-ink-3">
                   AI4S
                 </span>
               </Link>
@@ -166,7 +168,7 @@ export function AppShell({ user, children }: AppShellProps) {
               type="button"
               onClick={() => setSidebarOpen((v) => !v)}
               title={sidebarOpen ? '收起侧栏' : '展开侧栏'}
-              className="rounded-md p-1.5 text-xs text-ink-3 transition-colors hover:bg-[#191a1b] hover:text-ink"
+              className="rounded-md p-1.5 text-xs text-ink-3 transition-colors hover:bg-bg-soft hover:text-ink"
             >
               {sidebarOpen ? '⟨' : '⟩'}
             </button>
@@ -184,8 +186,8 @@ export function AppShell({ user, children }: AppShellProps) {
                       to={item.to}
                       className={
                         isActive
-                          ? 'flex min-h-9 items-center justify-between rounded-lg border border-[#34363d] bg-[#191a1b] px-3 text-[12.5px] font-semibold text-white no-underline shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]'
-                          : 'flex min-h-9 items-center justify-between rounded-lg border border-transparent bg-[#0f1011] px-3 text-[12.5px] font-medium text-ink-2 no-underline transition-colors hover:border-[#23252a] hover:bg-[#141516] hover:text-ink'
+                          ? 'flex min-h-9 items-center justify-between rounded-lg border border-line-strong bg-bg-soft px-3 text-[12.5px] font-semibold text-ink no-underline shadow-card'
+                          : 'flex min-h-9 items-center justify-between rounded-lg border border-transparent bg-surface-1 px-3 text-[12.5px] font-medium text-ink-2 no-underline transition-colors hover:border-line hover:bg-card hover:text-ink'
                       }
                     >
                       <span className="flex items-center gap-2.5">
@@ -193,7 +195,7 @@ export function AppShell({ user, children }: AppShellProps) {
                         <span>{item.label}</span>
                       </span>
                       {item.tag && (
-                        <span className="rounded border border-[#23252a] bg-[#08090a] px-1.5 py-0.5 font-mono text-[9.5px] text-ink-3">
+                        <span className="rounded border border-line bg-bg px-1.5 py-0.5 font-mono text-[9.5px] text-ink-3">
                           {item.tag}
                         </span>
                       )}
@@ -217,8 +219,8 @@ export function AppShell({ user, children }: AppShellProps) {
                           aria-current={isActive ? 'page' : undefined}
                           className={
                             isActive
-                              ? 'flex min-h-8 items-center gap-2.5 rounded-lg bg-[#191a1b] px-2.5 text-[12.5px] font-semibold text-white no-underline shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]'
-                              : 'flex min-h-8 items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium text-ink-2 no-underline transition-colors hover:bg-[#141516] hover:text-ink'
+                              ? 'flex min-h-8 items-center gap-2.5 rounded-lg border border-line bg-bg-soft px-2.5 text-[12.5px] font-semibold text-ink no-underline shadow-card'
+                              : 'flex min-h-8 items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] font-medium text-ink-2 no-underline transition-colors hover:bg-card hover:text-ink'
                           }
                         >
                           <span className={isActive ? 'text-teal' : 'text-ink-3'}>{item.icon}</span>
@@ -231,11 +233,11 @@ export function AppShell({ user, children }: AppShellProps) {
               </nav>
 
               {/* 工作区状态卡片 + ⌘K 命令面板入口 */}
-              <div className="mt-2 border-t border-[#1c1e22] pt-3">
+              <div className="mt-2 border-t border-line pt-3">
                 <div className="mb-1.5 px-2 text-[10.5px] font-medium tracking-[0.06em] text-ink-3 uppercase">
                   运行时状态
                 </div>
-                <div className="rounded-xl border border-[#23252a] bg-[#0f1011] p-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
+                <div className="rounded-xl border border-line bg-surface-1 p-2.5 shadow-card">
                   <div className="flex items-center justify-between text-xs font-medium text-ink tabular-nums">
                     <span>{papers.length} 篇文献</span>
                     <span className="text-gold-ink">{antibodies.length} 条免疫</span>
@@ -253,12 +255,12 @@ export function AppShell({ user, children }: AppShellProps) {
                 <button
                   type="button"
                   onClick={() => setStudioOpen(true)}
-                  className="mt-2 flex min-h-9 w-full items-center justify-between rounded-lg border border-[#23252a] bg-[#141516] px-2.5 text-[11.5px] font-medium text-ink-2 transition-colors hover:border-[#34363d] hover:bg-[#191a1b] hover:text-ink"
+                  className="mt-2 flex min-h-9 w-full items-center justify-between rounded-lg border border-line bg-card px-2.5 text-[11.5px] font-medium text-ink-2 transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
                 >
                   <span className="flex items-center gap-2">
                     <span>模型与审计台</span>
                     {auditLogs.length > 0 && (
-                      <span className="rounded-full bg-teal/15 px-1.5 py-0.2 font-mono text-[10px] text-teal tabular-nums">
+                      <span className="rounded-full bg-teal-wash px-1.5 py-0.2 font-mono text-[10px] text-teal tabular-nums">
                         {auditLogs.length}
                       </span>
                     )}
@@ -278,8 +280,8 @@ export function AppShell({ user, children }: AppShellProps) {
                     title={item.label}
                     className={
                       isActive
-                        ? 'flex h-9 w-9 items-center justify-center rounded-lg bg-[#191a1b] text-teal'
-                        : 'flex h-9 w-9 items-center justify-center rounded-lg text-ink-3 hover:bg-[#141516] hover:text-ink'
+                        ? 'flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-bg-soft text-teal'
+                        : 'flex h-9 w-9 items-center justify-center rounded-lg text-ink-3 hover:bg-card hover:text-ink'
                     }
                   >
                     {item.icon}
@@ -290,12 +292,32 @@ export function AppShell({ user, children }: AppShellProps) {
           )}
         </div>
 
-        {sidebarOpen && (
-          <div className="border-t border-[#1c1e22] pt-3">
+        {sidebarOpen ? (
+          <div className="flex flex-col gap-2 border-t border-line pt-3">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'obsidian' ? '切换为晨光宣纸主题' : '切换为暗夜黑曜石主题'}
+              className="flex min-h-9 w-full items-center justify-between rounded-lg border border-line bg-card px-2.5 text-[11.5px] font-medium text-ink-2 transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
+            >
+              <span className="flex items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-2 w-2 rounded-full ${
+                    theme === 'obsidian' ? 'bg-teal' : 'bg-gold'
+                  }`}
+                />
+                <span>{theme === 'obsidian' ? '暗夜黑曜石' : '晨光宣纸'}</span>
+              </span>
+              <span className="font-mono text-[10px] text-ink-3">
+                {theme === 'obsidian' ? 'DARK' : 'PAPER'}
+              </span>
+            </button>
+
             {user.id === 'demo-scholar' ? (
               <Link
                 to="/login"
-                className="flex min-h-9 w-full items-center justify-between rounded-lg px-2.5 text-xs text-ink-2 no-underline transition-colors hover:bg-[#141516] hover:text-ink"
+                className="flex min-h-9 w-full items-center justify-between rounded-lg px-2.5 text-xs text-ink-2 no-underline transition-colors hover:bg-card hover:text-ink"
               >
                 <span>访客模式</span>
                 <span className="text-ink-3">登录 ›</span>
@@ -307,39 +329,59 @@ export function AppShell({ user, children }: AppShellProps) {
                   type="button"
                   onClick={handleLogout}
                   disabled={logout.isPending}
-                  className="rounded-md border border-[#23252a] bg-[#141516] px-2 py-1 text-[11px] text-ink-2 hover:border-[#34363d] hover:text-ink"
+                  className="rounded-md border border-line bg-card px-2 py-1 text-[11px] text-ink-2 hover:border-line-strong hover:text-ink"
                 >
                   退出
                 </button>
               </div>
             )}
           </div>
+        ) : (
+          <button
+            type="button"
+            onClick={toggleTheme}
+            title={theme === 'obsidian' ? '当前：暗夜黑曜石（点击切换晨光宣纸）' : '当前：晨光宣纸（点击切换暗夜黑曜石）'}
+            aria-label={theme === 'obsidian' ? '切换为晨光宣纸主题' : '切换为暗夜黑曜石主题'}
+            className="flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-card text-xs text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+          >
+            {theme === 'obsidian' ? '☾' : '☀'}
+          </button>
         )}
       </aside>
 
-      {/* 右侧内嵌 Obsidian 画布（Surface-1 + Specular Top Hairline） */}
+      {/* 右侧内嵌双主题画布（Surface-1 + Resend Top Ambient Glow + Specular Hairline） */}
       <div className="flex min-w-0 flex-1 flex-col p-0 lg:p-2">
         {/* 手机顶栏 */}
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-[#23252a] bg-[#08090a]/95 px-4 py-2.5 backdrop-blur-md lg:hidden">
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-line bg-bg/95 px-4 py-2.5 backdrop-blur-md lg:hidden">
           <Link to="/" className="flex items-center gap-2 text-ink no-underline">
-            <span className="flex h-6 w-6 items-center justify-center rounded-md border border-[#2e3138] bg-[#141516] font-mono text-[10px] font-bold text-teal">
+            <span className="flex h-6 w-6 items-center justify-center rounded-md border border-line-field bg-card font-mono text-[10px] font-bold text-teal">
               SW
             </span>
             <span className="brand-wordmark text-sm">智阅织程</span>
           </Link>
-          <button
-            type="button"
-            onClick={() => setStudioOpen(true)}
-            className="rounded-full border border-[#2e3138] bg-[#141516] px-2.5 py-1 text-[11px] text-ink-2"
-          >
-            模型 · 审计
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'obsidian' ? '切换为晨光宣纸主题' : '切换为暗夜黑曜石主题'}
+              className="rounded-full border border-line-field bg-card px-2.5 py-1 text-[11px] font-medium text-ink-2 transition-colors hover:text-ink"
+            >
+              {theme === 'obsidian' ? '暗夜黑曜石' : '晨光宣纸'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioOpen(true)}
+              className="rounded-full border border-line-field bg-card px-2.5 py-1 text-[11px] text-ink-2"
+            >
+              模型 · 审计
+            </button>
+          </div>
         </header>
 
         <main
           id="main-content"
           tabIndex={-1}
-          className="flex flex-1 flex-col rounded-none bg-[#0f1011] px-4 pb-24 pt-5 sm:px-8 lg:rounded-[18px] lg:border lg:border-[#23252a] lg:pb-6 lg:pt-6 lg:shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+          className="sw-ambient-canvas flex flex-1 flex-col rounded-none bg-surface-1 px-4 pb-24 pt-5 sm:px-8 lg:rounded-[18px] lg:border lg:border-line lg:pb-6 lg:pt-6 lg:shadow-card"
         >
           <div className="mx-auto flex w-full max-w-[1140px] flex-1 flex-col">{children}</div>
         </main>
@@ -348,7 +390,7 @@ export function AppShell({ user, children }: AppShellProps) {
       {/* 手机底部 5-Tab 导航 */}
       <nav
         aria-label="底部导航"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-[#23252a] bg-[#08090a]/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-bg/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-md lg:hidden"
       >
         <ul className="m-0 grid list-none grid-cols-5 p-0">
           {mobileTabs.map((item) => {

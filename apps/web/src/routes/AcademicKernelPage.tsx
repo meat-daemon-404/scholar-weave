@@ -74,8 +74,8 @@ export function AcademicKernelPage() {
   );
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#23252a] pb-4">
+    <div className="sw-enter flex flex-col gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
         <div>
           <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
             ACADEMIC KERNEL · CURRICULUM AUDIT
@@ -88,7 +88,7 @@ export function AcademicKernelPage() {
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-2 rounded-full border border-[#23252a] bg-[#141516] px-3 py-1.5 text-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+        <div className="inline-flex items-center gap-2 rounded-full border border-line bg-card px-3 py-1.5 text-xs shadow-card">
           <span
             className={`inline-block h-1.5 w-1.5 rounded-full ${report.passed ? 'bg-teal' : 'bg-danger'}`}
           />
@@ -101,9 +101,9 @@ export function AcademicKernelPage() {
         </div>
       </div>
 
-      {/* 3-Metric Obsidian KPI Strip */}
+      {/* 3-Metric Telemetry KPI Strip */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="rounded-[14px] border border-[#23252a] bg-[#141516] px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+        <div className="rounded-[14px] border border-line bg-card px-4 py-3.5 shadow-card">
           <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
             WEIGHTED GPA
           </div>
@@ -115,7 +115,7 @@ export function AcademicKernelPage() {
           </div>
         </div>
 
-        <div className="rounded-[14px] border border-[#23252a] bg-[#141516] px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+        <div className="rounded-[14px] border border-line bg-card px-4 py-3.5 shadow-card">
           <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
             CREDITS PROGRESS
           </div>
@@ -132,7 +132,7 @@ export function AcademicKernelPage() {
           </div>
         </div>
 
-        <div className="rounded-[14px] border border-[#23252a] bg-[#141516] px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+        <div className="rounded-[14px] border border-line bg-card px-4 py-3.5 shadow-card">
           <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
             CURRENT TERM
           </div>
@@ -151,7 +151,7 @@ export function AcademicKernelPage() {
       </div>
 
       {/* 交互排课与规则校验面板 */}
-      <section className="rounded-[14px] border border-[#23252a] bg-[#141516] p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+      <section className="rounded-[14px] border border-line bg-card p-5 shadow-card">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
@@ -161,7 +161,7 @@ export function AcademicKernelPage() {
               关键课程排期沙盒与先修冲突检测
             </h2>
           </div>
-          <span className="rounded-full border border-[#23252a] bg-[#0f1011] px-2.5 py-0.5 font-mono text-[10.5px] text-ink-3 tabular-nums">
+          <span className="rounded-full border border-line bg-surface-1 px-2.5 py-0.5 font-mono text-[10.5px] text-ink-3 tabular-nums">
             {BASE_SNAPSHOT.program.courses.length} 门课程 · {BASE_SNAPSHOT.program.prereqs.length} 条先修约束
           </span>
         </div>
@@ -170,14 +170,14 @@ export function AcademicKernelPage() {
           <label className="flex flex-col gap-1.5 text-xs text-ink-2">
             <span className="flex items-center justify-between">
               <span className="font-medium text-ink">深度学习与科学计算</span>
-              <span className="rounded border border-[#23252a] bg-[#0f1011] px-1.5 py-0.5 font-mono text-[10px] text-ink-3">
+              <span className="rounded border border-line bg-surface-1 px-1.5 py-0.5 font-mono text-[10px] text-ink-3">
                 AI301
               </span>
             </span>
             <select
               value={aiTerm}
               onChange={(e) => setAiTerm(Number(e.target.value))}
-              className="rounded-[10px] border border-[#2e3138] bg-[#191a1b] px-3 py-2 text-xs text-ink tabular-nums transition-colors duration-150 hover:border-[#3c3f47]"
+              className="rounded-[10px] border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink tabular-nums transition-colors duration-150 hover:border-line-strong"
             >
               {[2, 4, 5, 6].map((t) => (
                 <option key={t} value={t}>
@@ -190,14 +190,14 @@ export function AcademicKernelPage() {
           <label className="flex flex-col gap-1.5 text-xs text-ink-2">
             <span className="flex items-center justify-between">
               <span className="font-medium text-ink">激光原理</span>
-              <span className="rounded border border-[#23252a] bg-[#0f1011] px-1.5 py-0.5 font-mono text-[10px] text-gold-ink">
+              <span className="rounded border border-line bg-surface-1 px-1.5 py-0.5 font-mono text-[10px] text-gold-ink">
                 LASER301 · 仅秋季
               </span>
             </span>
             <select
               value={laserTerm}
               onChange={(e) => setLaserTerm(Number(e.target.value))}
-              className="rounded-[10px] border border-[#2e3138] bg-[#191a1b] px-3 py-2 text-xs text-ink tabular-nums transition-colors duration-150 hover:border-[#3c3f47]"
+              className="rounded-[10px] border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink tabular-nums transition-colors duration-150 hover:border-line-strong"
             >
               {[2, 3, 4, 5, 7].map((t) => (
                 <option key={t} value={t}>
@@ -211,8 +211,8 @@ export function AcademicKernelPage() {
         <div
           className={`mt-4 rounded-[12px] border p-3.5 text-xs ${
             report.passed
-              ? 'border-teal/30 bg-teal/10'
-              : 'border-danger/35 bg-danger/10'
+              ? 'border-teal/30 bg-teal-wash'
+              : 'border-danger/35 bg-danger-wash'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
@@ -241,9 +241,9 @@ export function AcademicKernelPage() {
               {report.issues.map((iss, idx) => (
                 <li
                   key={idx}
-                  className="flex items-start gap-2 rounded-lg border border-[#23252a] bg-[#0f1011]/85 px-2.5 py-1.5"
+                  className="flex items-start gap-2 rounded-lg border border-line bg-surface-1/90 px-2.5 py-1.5"
                 >
-                  <span className="shrink-0 rounded bg-danger/15 px-1.5 py-0.5 font-mono text-[10px] text-danger">
+                  <span className="shrink-0 rounded bg-danger-wash px-1.5 py-0.5 font-mono text-[10px] text-danger">
                     {iss.ruleId}
                   </span>
                   <span className="leading-relaxed text-ink">{iss.message}</span>
@@ -255,7 +255,7 @@ export function AcademicKernelPage() {
       </section>
 
       {/* 模块学分达成明细 */}
-      <section className="rounded-[14px] border border-[#23252a] bg-[#141516] p-5 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
+      <section className="rounded-[14px] border border-line bg-card p-5 shadow-card">
         <div className="mb-3 flex items-center justify-between">
           <div>
             <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
@@ -278,15 +278,15 @@ export function AcademicKernelPage() {
             return (
               <div
                 key={m.moduleId}
-                className="rounded-[12px] border border-[#23252a] bg-[#191a1b] p-3.5 text-xs shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
+                className="rounded-[12px] border border-line bg-bg-soft p-3.5 text-xs shadow-card"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-ink">{m.name}</span>
                   <span
                     className={`rounded-full px-2 py-0.5 font-mono text-[10px] tabular-nums ${
                       satisfied
-                        ? 'border border-teal/25 bg-teal/10 text-teal'
-                        : 'border border-gold/30 bg-gold/10 text-gold-ink'
+                        ? 'border border-teal/25 bg-teal-wash text-teal'
+                        : 'border border-gold/30 bg-gold-wash text-gold-ink'
                     }`}
                   >
                     {satisfied ? '已达标' : `缺 ${m.shortfallCredits} 学分`}
@@ -298,7 +298,7 @@ export function AcademicKernelPage() {
                   </span>
                   <span className="font-mono text-ink-3">{pct}%</span>
                 </div>
-                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#0f1011]">
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-surface-1">
                   <div
                     className={`h-full rounded-full transition-all duration-150 ${
                       satisfied ? 'bg-teal' : 'bg-gold'

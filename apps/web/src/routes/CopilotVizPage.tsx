@@ -106,8 +106,8 @@ export function CopilotVizPage() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#23252a] pb-4">
+    <div className="sw-enter flex flex-col gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
         <div>
           <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
             PUBLICATION FIGURES &amp; WRITING COPILOT
@@ -278,7 +278,7 @@ export function CopilotVizPage() {
               <button
                 type="button"
                 onClick={downloadHighResPng}
-                className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200"
+                className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
               >
                 导出 300-DPI PNG
               </button>
@@ -298,7 +298,7 @@ export function CopilotVizPage() {
             </div>
           </div>
 
-          {exportStatus && <div className="text-[11px] text-[#7dd3a8]">{exportStatus}</div>}
+          {exportStatus && <div className="text-[11px] text-teal">{exportStatus}</div>}
 
           <div
             className="overflow-hidden rounded-xl border border-line bg-white p-2"
@@ -324,7 +324,7 @@ export function CopilotVizPage() {
                   onClick={() => setCodeTab(t.id as typeof codeTab)}
                   className={
                     codeTab === t.id
-                      ? 'rounded-full bg-white px-3 py-1 text-xs font-semibold text-black'
+                      ? 'rounded-full bg-cta px-3 py-1 text-xs font-semibold text-cta-ink'
                       : 'rounded-full border border-line bg-bg-soft px-3 py-1 text-xs text-ink-2'
                   }
                 >

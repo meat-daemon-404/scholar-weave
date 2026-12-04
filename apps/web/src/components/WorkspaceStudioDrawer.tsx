@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import type { ResearchAntibody } from '@scholarweave/research-engine';
 import { useWorkspace } from '../lib/workspace-store';
+import { useThemeMode } from './theme';
 
 interface WorkspaceStudioDrawerProps {
   open: boolean;
@@ -33,6 +34,7 @@ export function WorkspaceStudioDrawer({
 }: WorkspaceStudioDrawerProps) {
   const navigate = useNavigate();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const { theme, toggleTheme } = useThemeMode();
   const {
     llmConfig,
     setLlmConfig,
@@ -136,33 +138,48 @@ export function WorkspaceStudioDrawer({
       onClick={onClose}
     >
       <div
-        className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[18px] border border-[#2e3138] bg-[#0f1011] text-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_24px_64px_rgba(0,0,0,0.75)]"
+        className="sw-enter flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-[18px] border border-line-field bg-surface-1 text-ink shadow-strong"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[#23252a] px-5 py-3.5">
+        <div className="flex items-center justify-between gap-2 border-b border-line px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <span className="text-sm font-semibold tracking-tight text-white">科研引擎控制与审计台</span>
-            <span className="rounded-full border border-[#23252a] bg-[#141516] px-2.5 py-0.5 font-mono text-[10px] text-teal">
+            <span className="text-sm font-semibold tracking-tight text-ink">科研引擎控制与审计台</span>
+            <span className="rounded-full border border-line bg-card px-2.5 py-0.5 font-mono text-[10px] text-teal">
               {llmConfig.apiKey.trim() && llmConfig.mode !== 'deterministic'
                 ? `LLM · ${llmConfig.model}`
                 : '本地零幻觉引擎'}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="flex items-center gap-1.5 rounded-lg border border-transparent px-2 py-1 text-xs text-ink-3 transition-colors hover:border-[#23252a] hover:bg-[#191a1b] hover:text-ink"
-          >
-            <kbd className="sw-kbd">ESC</kbd>
-            <span>关闭</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
+            >
+              <span
+                aria-hidden="true"
+                className={`inline-block h-1.5 w-1.5 rounded-full ${
+                  theme === 'obsidian' ? 'bg-teal' : 'bg-gold'
+                }`}
+              />
+              <span>{theme === 'obsidian' ? '暗夜黑曜石' : '晨光宣纸'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex items-center gap-1.5 rounded-lg border border-transparent px-2 py-1 text-xs text-ink-3 transition-colors hover:border-line hover:bg-bg-soft hover:text-ink"
+            >
+              <kbd className="sw-kbd">ESC</kbd>
+              <span>关闭</span>
+            </button>
+          </div>
         </div>
 
         {/* Raycast Quick-Jump Route Command Bar */}
         <div
           role="navigation"
           aria-label="快速跳转工作区页面"
-          className="border-b border-[#23252a] bg-[#0c0d0e] px-5 py-2.5"
+          className="border-b border-line bg-bg/70 px-5 py-2.5"
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="font-mono text-[10px] font-medium tracking-[0.08em] text-ink-3 uppercase">
@@ -181,14 +198,14 @@ export function WorkspaceStudioDrawer({
                   aria-current={isCurrent ? 'page' : undefined}
                   className={
                     isCurrent
-                      ? 'flex items-center justify-between gap-1.5 rounded-[10px] border border-[#34363d] bg-[#191a1b] px-2.5 py-1.5 text-left text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.07)] transition-colors duration-150'
-                      : 'flex items-center justify-between gap-1.5 rounded-[10px] border border-[#23252a] bg-[#141516] px-2.5 py-1.5 text-left text-xs font-medium text-ink-2 transition-colors duration-150 hover:border-[#34363d] hover:bg-[#191a1b] hover:text-ink'
+                      ? 'flex items-center justify-between gap-1.5 rounded-[10px] border border-line-strong bg-bg-soft px-2.5 py-1.5 text-left text-xs font-semibold text-ink shadow-card transition-all duration-150 active:scale-[0.985]'
+                      : 'flex items-center justify-between gap-1.5 rounded-[10px] border border-line bg-card px-2.5 py-1.5 text-left text-xs font-medium text-ink-2 transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]'
                   }
                 >
                   <span className="flex items-center gap-1.5 truncate">
                     <span
                       className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
-                        isCurrent ? 'bg-teal' : 'bg-[#3c3f47]'
+                        isCurrent ? 'bg-teal' : 'bg-line-strong'
                       }`}
                     />
                     <span className="truncate">{item.label}</span>
@@ -200,7 +217,7 @@ export function WorkspaceStudioDrawer({
           </div>
         </div>
 
-        <div className="border-b border-[#23252a] px-5 py-2.5">
+        <div className="border-b border-line px-5 py-2.5">
           <div className="sw-segmented">
             {[
               { id: 'llm', label: '模型配置 (BYOK)' },
@@ -242,7 +259,7 @@ export function WorkspaceStudioDrawer({
                         mode: 'auto',
                       })
                     }
-                    className="rounded-full border border-line bg-bg-soft px-3 py-1 text-[11px] text-ink-2 hover:border-white/30 hover:text-ink"
+                    className="rounded-full border border-line bg-bg-soft px-3 py-1 text-[11px] text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
                   >
                     {preset.label}
                   </button>
@@ -340,7 +357,7 @@ export function WorkspaceStudioDrawer({
                   <button
                     type="button"
                     onClick={handleAddAntibody}
-                    className="shrink-0 rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-semibold text-black"
+                    className="shrink-0 rounded-lg bg-cta px-2.5 py-1.5 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
                   >
                     添加
                   </button>
@@ -355,18 +372,18 @@ export function WorkspaceStudioDrawer({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-[11px] font-semibold text-white">{ab.id}</span>
-                        <span className="rounded bg-[#d4b475]/15 px-1.5 py-0.5 text-[10px] text-[#e9cf96]">
+                        <span className="font-mono text-[11px] font-semibold text-ink">{ab.id}</span>
+                        <span className="rounded bg-gold-wash px-1.5 py-0.5 text-[10px] text-gold-ink tabular-nums">
                           评分 {ab.rubricScore}
                         </span>
                         <span className="text-[11px] text-ink-3">触发词：{ab.triggers.join(' / ')}</span>
                       </div>
                       <div className="mt-1 text-ink-2">
-                        <strong className="text-red-400">忌：</strong>
+                        <strong className="text-danger">忌：</strong>
                         {ab.avoid}
                       </div>
                       <div className="mt-0.5 text-ink">
-                        <strong className="text-[#7dd3a8]">宜：</strong>
+                        <strong className="text-teal">宜：</strong>
                         {ab.prescription}
                       </div>
                     </div>
@@ -394,7 +411,7 @@ export function WorkspaceStudioDrawer({
                     type="button"
                     disabled={auditLogs.length === 0}
                     onClick={() => exportAuditReport('md')}
-                    className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black disabled:opacity-40"
+                    className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-40"
                   >
                     导出 Markdown 报告
                   </button>
@@ -432,12 +449,12 @@ export function WorkspaceStudioDrawer({
                         onClick={() => setSelectedAuditId(rec.id)}
                         className={`rounded-xl border p-2.5 text-left transition ${
                           activeAudit?.id === rec.id
-                            ? 'border-white/30 bg-white/10 text-white'
-                            : 'border-line bg-bg-soft text-ink-2 hover:border-line-field'
+                            ? 'border-line-strong bg-card text-ink shadow-card'
+                            : 'border-line bg-bg-soft text-ink-2 hover:border-line-field hover:text-ink'
                         }`}
                       >
                         <div className="truncate font-semibold">{rec.goal}</div>
-                        <div className="mt-1 flex items-center justify-between text-[10px] text-ink-3">
+                        <div className="mt-1 flex items-center justify-between text-[10px] text-ink-3 tabular-nums">
                           <span>{rec.modelUsed}</span>
                           <span>{(rec.groundednessScore * 100).toFixed(0)}% 可信</span>
                         </div>
@@ -448,20 +465,20 @@ export function WorkspaceStudioDrawer({
                   {activeAudit && (
                     <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-bg-soft p-3.5 md:col-span-8">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
-                        <strong className="text-white">{activeAudit.goal}</strong>
-                        <span className="text-[11px] text-ink-3">
+                        <strong className="text-ink">{activeAudit.goal}</strong>
+                        <span className="text-[11px] text-ink-3 tabular-nums">
                           {activeAudit.mode} · {activeAudit.latencyMs}ms
                         </span>
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        <span className="rounded bg-[#7dd3a8]/15 px-2 py-0.5 text-[10px] text-[#7dd3a8]">
+                      <div className="flex flex-wrap gap-1.5 tabular-nums">
+                        <span className="rounded bg-teal-wash px-2 py-0.5 text-[10px] font-medium text-teal">
                           事实落地分 {(activeAudit.groundednessScore * 100).toFixed(0)}%
                         </span>
-                        <span className="rounded bg-[#d4b475]/15 px-2 py-0.5 text-[10px] text-[#e9cf96]">
+                        <span className="rounded bg-gold-wash px-2 py-0.5 text-[10px] font-medium text-gold-ink">
                           唤醒免疫规则 {activeAudit.recalledAntibodies.length} 条
                         </span>
                         {activeAudit.unverifiedNumbersBlocked.length > 0 && (
-                          <span className="rounded bg-red-400/15 px-2 py-0.5 text-[10px] text-red-400">
+                          <span className="rounded bg-danger-wash px-2 py-0.5 text-[10px] font-medium text-danger">
                             拦截虚假数字：{activeAudit.unverifiedNumbersBlocked.join(', ')}
                           </span>
                         )}

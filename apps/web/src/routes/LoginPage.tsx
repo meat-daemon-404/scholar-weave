@@ -2,6 +2,7 @@ import { useNavigate } from '@tanstack/react-router';
 import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { PASSWORD_MIN_LENGTH, USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH } from '@zhicheng/shared';
 import { XiaoZhiMascot } from '../components/XiaoZhiMascot';
+import { useThemeMode } from '../components/theme';
 import { ApiClientError } from '../lib/api';
 import { useAuthSession, useLoginMutation, useRegisterMutation } from '../lib/auth';
 
@@ -10,6 +11,7 @@ type AuthMode = 'login' | 'register';
 export function LoginPage() {
   const navigate = useNavigate();
   const { data: user } = useAuthSession();
+  const { theme, toggleTheme } = useThemeMode();
   const login = useLoginMutation();
   const register = useRegisterMutation();
 
@@ -86,13 +88,13 @@ export function LoginPage() {
   }
 
   return (
-    <div className="sw-subtle-grid flex min-h-[100dvh] flex-col items-center justify-center bg-[#08090a] px-4 py-8 text-ink">
-      <main className="w-full max-w-[440px]">
-        <div className="rounded-[18px] border border-[#23252a] bg-[#0f1011] p-2 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]">
-          <div className="rounded-[14px] border border-[#23252a] bg-[#141516] p-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]">
-            <div className="mb-6 flex items-start justify-between gap-3 border-b border-[#23252a] pb-5">
+    <div className="sw-subtle-grid sw-ambient-canvas flex min-h-[100dvh] flex-col items-center justify-center bg-bg px-4 py-8 text-ink">
+      <main className="sw-enter w-full max-w-[440px]">
+        <div className="rounded-[18px] border border-line bg-surface-1 p-2 shadow-card">
+          <div className="rounded-[14px] border border-line bg-card p-6 shadow-card">
+            <div className="mb-6 flex items-start justify-between gap-3 border-b border-line pb-5">
               <div className="flex items-center gap-3.5">
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[12px] border border-[#2e3138] bg-[#191a1b] shadow-[inset_0_1px_0_rgba(255,255,255,0.07)]">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[12px] border border-line-field bg-bg-soft shadow-card">
                   <XiaoZhiMascot size={38} decorative={false} label="小织" />
                 </div>
                 <div>
@@ -100,10 +102,10 @@ export function LoginPage() {
                     SCHOLARWEAVE · AI4S WORKSPACE
                   </div>
                   <div className="mt-0.5 flex items-center gap-2">
-                    <h1 className="brand-wordmark m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
+                    <h1 className="sw-display-serif m-0 text-[24px] text-ink">
                       智阅织程
                     </h1>
-                    <span className="rounded border border-[#23252a] bg-[#0f1011] px-1.5 py-0.5 font-mono text-[9.5px] text-teal">
+                    <span className="rounded border border-line bg-surface-1 px-1.5 py-0.5 font-mono text-[9.5px] text-teal">
                       AI4S
                     </span>
                   </div>
@@ -117,7 +119,7 @@ export function LoginPage() {
             <div
               role="group"
               aria-label="选择登录或注册"
-              className="mb-5 grid grid-cols-2 gap-1 rounded-[12px] border border-[#23252a] bg-[#0f1011] p-1"
+              className="mb-5 grid grid-cols-2 gap-1 rounded-[12px] border border-line bg-surface-1 p-1"
             >
               <button
                 type="button"
@@ -125,8 +127,8 @@ export function LoginPage() {
                 onClick={() => switchMode('login')}
                 className={
                   mode === 'login'
-                    ? 'min-h-10 rounded-[9px] bg-[#ffffff] text-xs font-semibold text-[#09090b] transition-colors duration-150'
-                    : 'min-h-10 rounded-[9px] text-xs font-medium text-ink-2 transition-colors duration-150 hover:bg-[#191a1b] hover:text-ink'
+                    ? 'min-h-10 rounded-[9px] bg-cta text-xs font-semibold text-cta-ink transition-colors duration-150'
+                    : 'min-h-10 rounded-[9px] text-xs font-medium text-ink-2 transition-colors duration-150 hover:bg-bg-soft hover:text-ink'
                 }
               >
                 登录已有账号
@@ -137,8 +139,8 @@ export function LoginPage() {
                 onClick={() => switchMode('register')}
                 className={
                   mode === 'register'
-                    ? 'min-h-10 rounded-[9px] bg-[#ffffff] text-xs font-semibold text-[#09090b] transition-colors duration-150'
-                    : 'min-h-10 rounded-[9px] text-xs font-medium text-ink-2 transition-colors duration-150 hover:bg-[#191a1b] hover:text-ink'
+                    ? 'min-h-10 rounded-[9px] bg-cta text-xs font-semibold text-cta-ink transition-colors duration-150'
+                    : 'min-h-10 rounded-[9px] text-xs font-medium text-ink-2 transition-colors duration-150 hover:bg-bg-soft hover:text-ink'
                 }
               >
                 注册新账号
@@ -231,7 +233,7 @@ export function LoginPage() {
                     onClick={() => setShowPassword((prev) => !prev)}
                     aria-pressed={showPassword}
                     aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                    className="absolute right-1.5 min-h-8 rounded-[8px] border border-transparent px-2.5 text-xs font-medium text-ink-2 transition-colors duration-150 hover:border-[#2e3138] hover:bg-[#202225] hover:text-ink"
+                    className="absolute right-1.5 min-h-8 rounded-[8px] border border-transparent px-2.5 text-xs font-medium text-ink-2 transition-colors duration-150 hover:border-line-field hover:bg-surface-hover hover:text-ink"
                   >
                     {showPassword ? '隐藏' : '显示'}
                   </button>
@@ -247,7 +249,7 @@ export function LoginPage() {
                 type="submit"
                 disabled={isSubmitting}
                 aria-busy={isSubmitting}
-                className="min-h-11 w-full rounded-[10px] bg-[#ffffff] px-6 text-sm font-semibold text-[#09090b] transition-colors duration-150 hover:bg-[#e4e4e7] disabled:opacity-60"
+                className="min-h-11 w-full rounded-[10px] bg-cta px-6 text-sm font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-60"
               >
                 {isSubmitting
                   ? mode === 'register'
@@ -259,14 +261,18 @@ export function LoginPage() {
               </button>
             </form>
 
-            <div className="mt-5 flex items-center justify-between border-t border-[#23252a] pt-3.5 text-[11px] text-ink-3">
+            <div className="mt-5 flex items-center justify-between border-t border-line pt-3.5 text-[11px] text-ink-3">
               <span className="flex items-center gap-1.5">
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
                 <span>本地零幻觉内核就绪</span>
               </span>
-              <span className="font-mono text-[10px] tracking-[0.06em] uppercase">
-                PRECISION OBSIDIAN
-              </span>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="rounded-md border border-line bg-bg-soft px-2 py-0.5 text-[10.5px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+              >
+                {theme === 'obsidian' ? '暗夜黑曜石' : '晨光宣纸'}
+              </button>
             </div>
           </div>
         </div>

@@ -173,8 +173,8 @@ export function DiscoveryGraphPage() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#23252a] pb-4">
+    <div className="sw-enter flex flex-col gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
         <div>
           <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
             PAGERANK CITATION NETWORK &amp; ARXIV PROXY
@@ -189,7 +189,7 @@ export function DiscoveryGraphPage() {
         <button
           type="button"
           onClick={() => setShowSurvey((v) => !v)}
-          className="rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-[#09090b] transition-colors hover:bg-neutral-200"
+          className="rounded-full bg-cta px-4 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
         >
           {showSurvey ? '收起综述报告' : '一键生成综述与 Future Work'}
         </button>
@@ -225,7 +225,7 @@ export function DiscoveryGraphPage() {
                   onClick={() => setZoom(z)}
                   className={
                     zoom === z
-                      ? 'rounded bg-white px-2 py-0.5 font-semibold text-black'
+                      ? 'rounded bg-cta px-2 py-0.5 font-semibold text-cta-ink'
                       : 'rounded border border-line bg-bg-soft px-2 py-0.5 text-ink-2'
                   }
                 >
@@ -242,7 +242,7 @@ export function DiscoveryGraphPage() {
               onClick={() => setCommunityFilter('all')}
               className={
                 communityFilter === 'all'
-                  ? 'rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-black'
+                  ? 'rounded-full bg-cta px-2.5 py-0.5 text-[11px] font-semibold text-cta-ink'
                   : 'rounded-full border border-line bg-bg-soft px-2.5 py-0.5 text-[11px] text-ink-2'
               }
             >
@@ -255,7 +255,7 @@ export function DiscoveryGraphPage() {
                 onClick={() => setCommunityFilter(comm.id)}
                 className={
                   communityFilter === comm.id
-                    ? 'rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-black'
+                    ? 'rounded-full bg-cta px-2.5 py-0.5 text-[11px] font-semibold text-cta-ink'
                     : 'rounded-full border border-line bg-bg-soft px-2.5 py-0.5 text-[11px] text-ink-2'
                 }
               >
@@ -268,7 +268,10 @@ export function DiscoveryGraphPage() {
             ))}
           </div>
 
-          <div className="sw-subtle-grid overflow-auto rounded-xl border border-[#23252a] bg-[#0b0c0e]">
+          <div
+            className="sw-subtle-grid overflow-auto rounded-xl border border-line"
+            style={{ backgroundColor: 'var(--graph-bg)' }}
+          >
             <svg
               viewBox="0 0 700 320"
               style={{ width: `${Math.round(zoom * 100)}%`, minWidth: '100%' }}
@@ -301,7 +304,7 @@ export function DiscoveryGraphPage() {
                     y1={from.y}
                     x2={to.x}
                     y2={to.y}
-                    stroke={onShortestPath ? '#f59e0b' : isRelated ? '#7dd3a8' : '#3f3f46'}
+                    stroke={onShortestPath ? '#f59e0b' : isRelated ? 'var(--teal)' : 'var(--graph-edge)'}
                     strokeWidth={onShortestPath ? '2.6' : isRelated ? '1.8' : '1.1'}
                     strokeOpacity={onShortestPath ? 1 : isRelated ? 0.95 : 0.55}
                     markerEnd="url(#cite-arrow)"
@@ -326,7 +329,7 @@ export function DiscoveryGraphPage() {
                       cy={pos.y}
                       r={r}
                       fill={fill}
-                      stroke={isSelected || isOnPath ? '#ffffff' : '#18181b'}
+                      stroke={isSelected || isOnPath ? 'var(--graph-selected-stroke)' : 'var(--graph-node-stroke)'}
                       strokeWidth={isSelected || isOnPath ? '2' : '1.4'}
                     />
                     <text
@@ -339,7 +342,13 @@ export function DiscoveryGraphPage() {
                     >
                       {String(n.year).slice(2)}
                     </text>
-                    <text x={pos.x} y={pos.y + r + 11} textAnchor="middle" fontSize="8.5" fill="#d4d4d8">
+                    <text
+                      x={pos.x}
+                      y={pos.y + r + 11}
+                      textAnchor="middle"
+                      fontSize="8.5"
+                      fill="var(--graph-label)"
+                    >
                       {n.title.split(':')[0]?.slice(0, 12)}
                     </text>
                   </g>
@@ -356,9 +365,9 @@ export function DiscoveryGraphPage() {
                   {selectedNode.communityLabel}
                 </span>
               </div>
-              <div>
+              <div className="tabular-nums">
                 年份 {selectedNode.year} · 入度 {selectedNode.inDegree} · 出度 {selectedNode.outDegree} · PageRank{' '}
-                <strong className="text-[#e9cf96]">{selectedNode.pageRank}</strong>
+                <strong className="text-gold-ink">{selectedNode.pageRank}</strong>
               </div>
               <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
                 <span className="text-[11px] text-ink-3">最短引用路径追踪：从当前节点到</span>
@@ -379,7 +388,7 @@ export function DiscoveryGraphPage() {
                 </select>
               </div>
               {pathTargetId && (
-                <div className="text-[11px] text-[#e9cf96]">
+                <div className="text-[11px] text-gold-ink">
                   {shortestPath
                     ? `路径（${shortestPath.length - 1} 跳）：${shortestPath
                         .map((id) => graph.nodes.find((n) => n.id === id)?.title.slice(0, 18) ?? id)
@@ -403,7 +412,7 @@ export function DiscoveryGraphPage() {
             <button
               type="button"
               onClick={() => void fetchLiveArxiv()}
-              className="rounded-full bg-white px-3 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200"
+              className="rounded-full bg-cta px-3 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
             >
               联网检索 arXiv
             </button>
@@ -450,8 +459,8 @@ export function DiscoveryGraphPage() {
                       onClick={() => void handleImportArxivPaper(paper)}
                       className={
                         isImported
-                          ? 'rounded-lg bg-[#7dd3a8]/15 px-2.5 py-1 text-[11px] font-semibold text-[#7dd3a8]'
-                          : 'rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] text-white hover:bg-white/20'
+                          ? 'rounded-lg bg-teal-wash px-2.5 py-1 text-[11px] font-semibold text-teal'
+                          : 'rounded-lg border border-line-field bg-card px-2.5 py-1 text-[11px] text-ink transition-colors hover:border-line-strong hover:bg-surface-hover'
                       }
                     >
                       {isImported ? '已导入文献库 ✓' : '+ 导入工作区文献库'}

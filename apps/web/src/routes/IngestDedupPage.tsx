@@ -304,8 +304,8 @@ export function IngestDedupPage() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#23252a] pb-4">
+    <div className="sw-enter flex flex-col gap-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
         <div>
           <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
             MULTIMODAL LIBRARY &amp; SEMANTIC DEDUP
@@ -377,7 +377,7 @@ export function IngestDedupPage() {
                     <button
                       type="button"
                       onClick={() => void handleKeepRecommended()}
-                      className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200"
+                      className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
                     >
                       保留推荐版本并移除旧稿
                     </button>
@@ -411,7 +411,7 @@ export function IngestDedupPage() {
                         setActivePaperId(parsedPreview.paperId);
                         void navigate({ to: '/reader' });
                       }}
-                      className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black"
+                      className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
                     >
                       在精读器打开原件
                     </button>
@@ -436,7 +436,7 @@ export function IngestDedupPage() {
                   <div
                     key={p.id}
                     className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 text-xs transition ${
-                      isActive ? 'border-white/30 bg-bg-soft' : 'border-line bg-bg-soft/60 hover:border-line-field'
+                      isActive ? 'border-line-strong bg-bg-soft shadow-card' : 'border-line bg-bg-soft/60 hover:border-line-field'
                     }`}
                   >
                     <div className="min-w-0 flex-1">
@@ -480,7 +480,7 @@ export function IngestDedupPage() {
                           setActivePaperId(p.id);
                           void navigate({ to: '/reader' });
                         }}
-                        className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-neutral-200"
+                        className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
                       >
                         打开精读
                       </button>
