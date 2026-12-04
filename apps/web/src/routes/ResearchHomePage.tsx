@@ -91,6 +91,14 @@ interface ChatTurn {
   goal: string;
   result: AgentRunResult;
   renderedAnswer: string;
+  reasoningText: string;
+  liveToolSteps: Array<{
+    index: number;
+    phase: string;
+    title: string;
+    detail: string;
+    passed?: boolean;
+  }>;
   visibleStepCount: number;
   streaming: boolean;
   mode: 'llm-grounded' | 'deterministic';
@@ -118,12 +126,15 @@ export function ResearchHomePage() {
     addAntibody,
     addPaper,
     llmConfig,
+    serverLlm,
+    researchProfile,
     appendAuditLog,
   } = useWorkspace();
 
   const [input, setInput] = useState('');
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [openTraceIds, setOpenTraceIds] = useState<Record<string, boolean>>({});
+  const [openReasoningIds, setOpenReasoningIds] = useState<Record<string, boolean>>({});
   const [attachedCsv, setAttachedCsv] = useState<{ name: string; content: string } | null>(null);
   const [quickUploadMsg, setQuickUploadMsg] = useState<string | null>(null);
   const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
@@ -247,12 +258,22 @@ export function ResearchHomePage() {
   async function streamLiveLlmIfConfigured(
     goal: string,
     result: AgentRunResult,
-    onDelta: (delta: string) => void,
+    callbacks: {
+      onDelta: (delta: string) => void;
+      onReasoning: (chunk: string) => void;
+      onToolEvent: (ev: { name: string; status: string; args?: unknown; observation?: string }) => void;
+    },
   ): Promise<{ usedLlm: boolean; modelUsed: string; fullText: string }> {
-    const hasKey = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
-    if (!hasKey) {
+    const hasByok = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
+    const hasCloud = !hasByok && serverLlm.ready && llmConfig.mode !== 'deterministic';
+    if (!hasByok && !hasCloud) {
       return { usedLlm: false, modelUsed: 'deterministic-grounded', fullText: result.finalAnswer };
     }
+
+    const openEndedHint =
+      result.ragHits.length === 0
+        ? `\n\n[Open Research Mode]\n研究者专业：${researchProfile.major}；研究方向：${researchProfile.direction}；核心课程：${researchProfile.courseTopics.join('、')}。\n若问题超出当前本地演示文献库范围，请结合你的前沿学术知识与实时 arXiv 检索工具（如有）直接给出严谨、结构化的中文学术解答，无需因本地演示库未命中而拒答。`
+        : `\n\n[Researcher Profile]\n专业：${researchProfile.major}；方向：${researchProfile.direction}。`;
 
     try {
       const resp = await fetch('/api/research/agent/stream', {
@@ -260,9 +281,10 @@ export function ResearchHomePage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           goal,
-          systemPrompt: result.systemPrompt,
+          systemPrompt: `${result.systemPrompt}${openEndedHint}`,
           fallbackText: result.finalAnswer,
-          llmConfig,
+          enableReAct: true,
+          llmConfig: hasByok ? llmConfig : undefined,
         }),
       });
 
@@ -275,7 +297,7 @@ export function ResearchHomePage() {
       let buf = '';
       let acc = '';
       let mode: 'llm-grounded' | 'deterministic' = 'llm-grounded';
-      let modelUsed = llmConfig.model || 'deepseek-chat';
+      let modelUsed = hasByok ? llmConfig.model || 'deepseek-chat' : serverLlm.model;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -291,13 +313,26 @@ export function ResearchHomePage() {
           try {
             const parsed = JSON.parse(payload) as {
               delta?: string;
+              reasoning?: string;
+              tool_event?: { name?: string; status?: string; args?: unknown; observation?: string };
               meta?: { mode?: 'llm-grounded' | 'deterministic'; model?: string };
             };
             if (parsed.meta?.mode) mode = parsed.meta.mode;
             if (parsed.meta?.model) modelUsed = parsed.meta.model;
+            if (parsed.tool_event?.name) {
+              callbacks.onToolEvent({
+                name: parsed.tool_event.name,
+                status: parsed.tool_event.status ?? 'done',
+                args: parsed.tool_event.args,
+                observation: parsed.tool_event.observation,
+              });
+            }
+            if (parsed.reasoning) {
+              callbacks.onReasoning(parsed.reasoning);
+            }
             if (parsed.delta) {
               acc += parsed.delta;
-              onDelta(parsed.delta);
+              callbacks.onDelta(parsed.delta);
             }
           } catch {
             // ignore keepalive chunks
@@ -326,7 +361,7 @@ export function ResearchHomePage() {
     const result = runResearchAgent(trimmed, {
       csv: attachedCsv?.content,
       claimToVerify: hallucinationProbe,
-      major: '光电信息科学与工程',
+      major: researchProfile.major,
       antibodies,
       customChunks: allChunks,
       papers: papers.map((p) => ({ id: p.id, title: p.title, arxivId: p.arxivId, text: p.text })),
@@ -337,7 +372,14 @@ export function ResearchHomePage() {
     }
 
     const turnId = `turn-${Date.now()}-${turns.length}`;
-    const hasLiveKey = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
+    const hasByokKey = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
+    const hasCloudKey = !hasByokKey && serverLlm.ready && llmConfig.mode !== 'deterministic';
+    const hasLiveKey = hasByokKey || hasCloudKey;
+    const initialModel = hasByokKey
+      ? llmConfig.model
+      : hasCloudKey
+        ? serverLlm.model
+        : 'deterministic-grounded';
 
     setTurns((prev) => [
       ...prev,
@@ -346,10 +388,12 @@ export function ResearchHomePage() {
         goal: trimmed,
         result,
         renderedAnswer: '',
+        reasoningText: '',
+        liveToolSteps: [],
         visibleStepCount: 1,
         streaming: true,
         mode: hasLiveKey ? 'llm-grounded' : 'deterministic',
-        modelUsed: hasLiveKey ? llmConfig.model : 'deterministic-grounded',
+        modelUsed: initialModel,
         postAuditBlocked: result.unverifiedNumbers,
       },
     ]);
@@ -369,12 +413,48 @@ export function ResearchHomePage() {
     let modelUsed = 'deterministic-grounded';
 
     if (hasLiveKey) {
-      const llmRes = await streamLiveLlmIfConfigured(trimmed, result, (delta) => {
-        setTurns((prev) =>
-          prev.map((t) =>
-            t.id === turnId ? { ...t, renderedAnswer: t.renderedAnswer + delta } : t,
-          ),
-        );
+      const llmRes = await streamLiveLlmIfConfigured(trimmed, result, {
+        onDelta: (delta) => {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.id === turnId ? { ...t, renderedAnswer: t.renderedAnswer + delta } : t,
+            ),
+          );
+        },
+        onReasoning: (chunk) => {
+          setTurns((prev) =>
+            prev.map((t) =>
+              t.id === turnId ? { ...t, reasoningText: t.reasoningText + chunk } : t,
+            ),
+          );
+        },
+        onToolEvent: (ev) => {
+          setTurns((prev) =>
+            prev.map((t) => {
+              if (t.id !== turnId) return t;
+              const detail = ev.observation
+                ? ev.observation
+                : ev.args
+                  ? JSON.stringify(ev.args)
+                  : ev.status === 'running'
+                    ? '正在调用云端工具…'
+                    : '工具调用完成';
+              return {
+                ...t,
+                liveToolSteps: [
+                  ...t.liveToolSteps,
+                  {
+                    index: t.result.steps.length + t.liveToolSteps.length + 1,
+                    phase: ev.status === 'running' ? 'tool_call' : 'observation',
+                    title: `ReAct · ${ev.name}`,
+                    detail,
+                    passed: ev.status !== 'error',
+                  },
+                ],
+              };
+            }),
+          );
+        },
       });
       finalFullText = llmRes.fullText;
       usedMode = llmRes.usedLlm ? 'llm-grounded' : 'deterministic';
@@ -454,8 +534,18 @@ export function ResearchHomePage() {
     setOpenTraceIds((prev) => ({ ...prev, [id]: !prev[id] }));
   }
 
+  function toggleReasoning(id: string) {
+    setOpenReasoningIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  }
+
   const isEmpty = turns.length === 0;
-  const hasLiveLlm = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
+  const hasByokLlm = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
+  const hasCloudLlm = !hasByokLlm && serverLlm.ready && llmConfig.mode !== 'deterministic';
+  const activeEngineLabel = hasByokLlm
+    ? llmConfig.model
+    : hasCloudLlm
+      ? `${serverLlm.model} 云端就绪（免填 Key）`
+      : '配置模型 / 审计台';
 
   return (
     <div className="flex flex-1 flex-col justify-between gap-6">
@@ -465,7 +555,11 @@ export function ResearchHomePage() {
             <div>
               <div className="mb-2.5 inline-flex items-center gap-2 rounded-full border border-line bg-card px-3 py-1 text-[11px] font-medium text-ink-2 shadow-card">
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
-                <span>ScholarWeave AI4S · 因果免疫抗幻觉内核就绪</span>
+                <span>
+                  {hasCloudLlm
+                    ? `● ${serverLlm.model} 云端就绪（免填 Key）· 因果免疫抗幻觉`
+                    : 'ScholarWeave AI4S · 因果免疫抗幻觉内核就绪'}
+                </span>
               </div>
               <h1 className="sw-display-serif m-0 text-[32px] leading-[1.15] text-ink sm:text-[36px]">
                 晚上好，研究者
@@ -495,7 +589,7 @@ export function ResearchHomePage() {
                 className="flex items-center gap-2 rounded-full border border-line bg-card px-3.5 py-1.5 text-xs font-medium text-ink-2 shadow-card transition-all duration-150 hover:border-line-strong hover:bg-bg-soft hover:text-ink active:scale-[0.985]"
               >
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
-                <span>{hasLiveLlm ? llmConfig.model : '配置模型 / 审计台'}</span>
+                <span>{activeEngineLabel}</span>
                 <kbd className="sw-kbd">⌘K</kbd>
               </button>
             </div>
@@ -730,7 +824,11 @@ export function ResearchHomePage() {
 
           {turns.map((turn) => {
             const isOpen = Boolean(openTraceIds[turn.id]);
-            const visibleSteps = turn.result.steps.slice(0, turn.visibleStepCount);
+            const isReasoningOpen = Boolean(openReasoningIds[turn.id]);
+            const visibleSteps = [
+              ...turn.result.steps.slice(0, turn.visibleStepCount),
+              ...turn.liveToolSteps,
+            ];
             const hasBlocked = turn.postAuditBlocked.length > 0;
             const isCopied = copiedTurnId === turn.id;
             return (
@@ -805,6 +903,32 @@ export function ResearchHomePage() {
                     )}
                   </div>
 
+                  {turn.reasoningText.trim().length > 0 && (
+                    <div className="rounded-xl border border-line bg-bg-soft/80 px-3.5 py-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => toggleReasoning(turn.id)}
+                        className="flex w-full items-center justify-between bg-transparent p-0 text-left text-ink-2 hover:text-ink"
+                      >
+                        <span className="flex items-center gap-2 font-medium">
+                          <span className="inline-block h-1.5 w-1.5 rounded-full bg-info" />
+                          <span>深度思考过程 (DeepSeek Reasoning)</span>
+                          <span className="font-mono text-[10px] text-ink-3 tabular-nums">
+                            {turn.reasoningText.length} chars
+                          </span>
+                        </span>
+                        <span className="text-[11px] text-ink-3">
+                          {isReasoningOpen ? '收起 ▲' : '展开 ▼'}
+                        </span>
+                      </button>
+                      {isReasoningOpen && (
+                        <div className="mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap border-t border-line pt-2 font-mono text-[11px] leading-relaxed text-ink-2">
+                          {turn.reasoningText}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {renderStructuredAnswer(turn.renderedAnswer, turn.streaming)}
 
                   {!turn.streaming && (
@@ -864,7 +988,11 @@ export function ResearchHomePage() {
           <div className="flex flex-wrap items-center gap-3">
             <span className="flex items-center gap-1.5 text-ink-2">
               <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
-              {hasLiveLlm ? `${llmConfig.model} (抗幻觉门禁已开启)` : '本地零幻觉科研内核'}
+              {hasByokLlm
+                ? `${llmConfig.model} (抗幻觉门禁已开启)`
+                : hasCloudLlm
+                  ? `${serverLlm.model} 云端就绪（免填 Key · ReAct）`
+                  : '本地零幻觉科研内核'}
             </span>
             <span className="tabular-nums">文献库 {papers.length} 篇 · {allChunks.length} 切片</span>
             {attachedCsv && (

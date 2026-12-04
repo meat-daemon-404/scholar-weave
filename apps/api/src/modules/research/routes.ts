@@ -180,6 +180,14 @@ const SAMPLE_PLAN: Plan = {
 };
 
 export const researchRoutes = new Hono<{ Bindings: Env; Variables: AppVariables }>()
+  .get('/health', (c) => {
+    return c.json({
+      ok: true,
+      service: 'scholar-weave-api',
+      features: ['agent-stream', 'arxiv-proxy', 'arxiv-pdf-proxy', 'react-tool-calling'],
+      timestamp: new Date().toISOString(),
+    });
+  })
   .get('/demos', (c) => {
     const dedup = comparePaperVersions(DEMO_PAPER_V1, DEMO_PAPER_V7);
     const ocrPlan = planOcrPages(DEMO_SCANNED_PAGES);

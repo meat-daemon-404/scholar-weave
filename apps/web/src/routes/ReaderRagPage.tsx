@@ -11,6 +11,7 @@ import {
   verifyClaimAgainstSources,
   type LineLocateResult,
 } from '@scholarweave/research-engine';
+import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 import { loadPdfBinary } from '../lib/pdf-idb';
 import { useWorkspace } from '../lib/workspace-store';
 
@@ -42,7 +43,7 @@ function quickAcademicTranslate(selection: string): string {
 }
 
 export function ReaderRagPage() {
-  const { papers, activePaper, setActivePaperId, allChunks } = useWorkspace();
+  const { papers, activePaper, setActivePaperId, addPaper, allChunks } = useWorkspace();
 
   const [viewMode, setViewMode] = useState<'bilingual' | 'document'>(
     activePaper.hasBinary ? 'document' : 'bilingual',
@@ -52,6 +53,7 @@ export function ReaderRagPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [pdfScale, setPdfScale] = useState(1.25);
   const [pdfStatus, setPdfStatus] = useState<string>('');
+  const [loadingRealPdf, setLoadingRealPdf] = useState(false);
   const [searchScope, setSearchScope] = useState<'current' | 'all'>('current');
 
   const [selectedRefNum, setSelectedRefNum] = useState<number | null>(1);
@@ -77,6 +79,27 @@ export function ReaderRagPage() {
     setSelectionPopover(null);
     if (next) {
       setViewMode(next.hasBinary ? 'document' : 'bilingual');
+    }
+  }
+
+  async function handleLoadRealPdfIntoCanvas() {
+    if (!activePaper.arxivId || loadingRealPdf) return;
+    setLoadingRealPdf(true);
+    try {
+      const loaded = await fetchAndParseArxivPdf(activePaper.arxivId, {
+        id: activePaper.id,
+        title: activePaper.title,
+        year: activePaper.year,
+        onProgress: (msg) => setPdfStatus(msg),
+      });
+      await addPaper(loaded.paperInput, loaded.storageBuf);
+      setCurrentPage(1);
+      setViewMode('document');
+      setPdfStatus(`真实 PDF 原件已就绪 · 共 ${loaded.numPages} 页`);
+    } catch (err) {
+      setPdfStatus(`加载真实 PDF 失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setLoadingRealPdf(false);
     }
   }
 
@@ -317,6 +340,28 @@ export function ReaderRagPage() {
           </div>
         </div>
       </div>
+
+      {/* 真实 arXiv PDF 原件一键载入提示条 */}
+      {!activePaper.hasBinary && activePaper.arxivId && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-field bg-card px-4 py-2.5 text-xs shadow-card">
+          <div className="flex items-center gap-2 text-ink-2">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-gold" />
+            <span>
+              当前为结构化精读视图 · 检测到 arXiv 编号{' '}
+              <code className="font-mono text-ink">{activePaper.arxivId}</code>
+              {pdfStatus ? ` · ${pdfStatus}` : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={loadingRealPdf}
+            onClick={() => void handleLoadRealPdfIntoCanvas()}
+            className="rounded-lg bg-cta px-3 py-1.5 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-50"
+          >
+            {loadingRealPdf ? '正在拉取并解析 PDF 原件…' : '加载 15 页真实 PDF 原件画布 (arXiv)'}
+          </button>
+        </div>
+      )}
 
       {/* 划词悬浮操作条 */}
       {selectionPopover && (

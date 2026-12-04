@@ -15,6 +15,7 @@ import {
   type PdfPage,
   type PdfTextLine,
 } from '@scholarweave/research-engine';
+import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 import { useWorkspace } from '../lib/workspace-store';
 
 function buildBibtexEntry(paper: {
@@ -290,6 +291,51 @@ export function IngestDedupPage() {
     }
   }
 
+  async function handleLoadRealArxivPdf(arxivId: string, title: string) {
+    setIsParsing(true);
+    setLastDuplicate(null);
+    try {
+      const loaded = await fetchAndParseArxivPdf(arxivId, {
+        title,
+        onProgress: (msg) => setUploadStatus(msg),
+      });
+      const { paper, duplicate } = await addPaper(loaded.paperInput, loaded.storageBuf);
+
+      if (duplicate) {
+        setLastDuplicate({
+          newPaperId: paper.id,
+          newPaperTitle: paper.title,
+          match: duplicate,
+        });
+        setPaperAId(duplicate.existingId);
+        setPaperBId(paper.id);
+      }
+
+      setParsedPreview({
+        paperId: paper.id,
+        title: paper.title,
+        pageCount: loaded.numPages,
+        mathLines: loaded.mathLines,
+        ocrPagesRun: 0,
+        chunksCount: paper.chunks.length,
+        outlineCount: paper.outline.length,
+        captionsCount: paper.captions.length,
+        sampleText: (paper.pages ?? [])
+          .slice(0, 3)
+          .map((p) => `[第 ${p.num} 页]\n${p.text.slice(0, 480)}`)
+          .join('\n\n'),
+      });
+
+      setUploadStatus(
+        `已实时载入真实 arXiv 原件「${paper.title}」：共 ${loaded.numPages} 页 · 分层切片 ${paper.chunks.length} 块 · 目录 ${paper.outline.length} 项 · 公式行 ${loaded.mathLines}，可直接打开 PDF.js 原件画布精读！`,
+      );
+    } catch (err) {
+      setUploadStatus(`arXiv 原件载入失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIsParsing(false);
+    }
+  }
+
   async function handleKeepRecommended() {
     if (!lastDuplicate) return;
     const keepId = lastDuplicate.match.diff.recommendedKeepId;
@@ -343,6 +389,28 @@ export function IngestDedupPage() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-semibold text-ink">上传本地 PDF 论文 / 扫描件 / 教材</span>
               <span className="text-xs text-ink-3">支持多选 · 浏览器本地解析与 IndexedDB 原件存储</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isParsing}
+                onClick={() =>
+                  void handleLoadRealArxivPdf('1706.03762v7', 'Attention Is All You Need (1706.03762v7 · 真实原件)')
+                }
+                className="rounded-lg bg-cta px-3 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-50"
+              >
+                一键载入真实 15 页 Transformer v7 原件
+              </button>
+              <button
+                type="button"
+                disabled={isParsing}
+                onClick={() =>
+                  void handleLoadRealArxivPdf('1706.03762v1', 'Attention Is All You Need (1706.03762v1 · 旧版原件)')
+                }
+                className="rounded-lg border border-line-field bg-bg-soft px-3 py-1.5 text-xs font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface-hover active:scale-[0.985] disabled:opacity-50"
+              >
+                载入 v1 旧版验证真实去重
+              </button>
             </div>
             <label className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-line-field bg-bg-soft px-4 py-5 text-center transition hover:border-ink-3">
               <span className="text-xs font-medium text-ink">

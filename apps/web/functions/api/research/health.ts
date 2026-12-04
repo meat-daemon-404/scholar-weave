@@ -3,17 +3,25 @@
  * Edge health-check endpoint for ScholarWeave research services.
  */
 
-export function onRequestGet(): Response {
+export function onRequestGet(context?: { env?: Record<string, string | undefined> }): Response {
+  const defaultLlmConfigured = Boolean(context?.env?.LLM_API_KEY?.trim());
+  const defaultModel = defaultLlmConfigured
+    ? (context?.env?.LLM_MODEL || 'Deepseek-v4-flash').trim()
+    : 'deterministic-grounded';
+
   return Response.json(
     {
       ok: true,
       service: 'scholar-weave-edge',
-      features: ['agent-stream', 'arxiv-proxy'],
+      features: ['agent-stream', 'arxiv-proxy', 'arxiv-pdf-proxy', 'react-tool-calling'],
+      defaultLlmConfigured,
+      defaultModel,
       timestamp: new Date().toISOString(),
     },
     {
       headers: {
         'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
       },
     },
   );

@@ -6,6 +6,7 @@ import {
   type Plan,
   type StudentSnapshot,
 } from '@zhicheng/kernel';
+import { useWorkspace } from '../lib/workspace-store';
 
 const BASE_SNAPSHOT: StudentSnapshot = {
   currentTerm: 3,
@@ -45,8 +46,29 @@ const BASE_SNAPSHOT: StudentSnapshot = {
 };
 
 export function AcademicKernelPage() {
+  const { researchProfile, setResearchProfile } = useWorkspace();
   const [aiTerm, setAiTerm] = useState(4);
   const [laserTerm, setLaserTerm] = useState(5);
+  const [newTopic, setNewTopic] = useState('');
+
+  function handleAddTopic() {
+    const trimmed = newTopic.trim();
+    if (!trimmed) return;
+    if (!researchProfile.courseTopics.includes(trimmed)) {
+      setResearchProfile({
+        ...researchProfile,
+        courseTopics: [...researchProfile.courseTopics, trimmed],
+      });
+    }
+    setNewTopic('');
+  }
+
+  function handleRemoveTopic(topic: string) {
+    setResearchProfile({
+      ...researchProfile,
+      courseTopics: researchProfile.courseTopics.filter((t) => t !== topic),
+    });
+  }
 
   const plan: Plan = useMemo(
     () => ({
@@ -78,13 +100,13 @@ export function AcademicKernelPage() {
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
         <div>
           <div className="font-mono text-[10.5px] font-medium tracking-[0.08em] text-ink-3 uppercase">
-            ACADEMIC KERNEL · CURRICULUM AUDIT
+            RESEARCHER PROFILE &amp; CURRICULUM AUDIT
           </div>
           <h1 className="mt-0.5 mb-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
-            培养方案核对
+            学术画像与培养核验
           </h1>
           <p className="mt-1 mb-0 text-xs text-ink-2">
-            {BASE_SNAPSHOT.program.major} · {BASE_SNAPSHOT.program.grade} 级培养方案确定性排课校验
+            {researchProfile.major} · 学术画像实时驱动首页 Agent 与 arXiv 个性化推荐权重
           </p>
         </div>
 
@@ -100,6 +122,100 @@ export function AcademicKernelPage() {
           </span>
         </div>
       </div>
+
+      {/* 研究者学术画像配置（实时联动首页 Agent 与 arXiv 推荐权重） */}
+      <section className="rounded-[14px] border border-line bg-card p-5 shadow-card">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-mono text-[10px] font-medium tracking-[0.06em] text-ink-3 uppercase">
+              RESEARCHER PROFILE · LIVE SYNC
+            </div>
+            <h2 className="mt-0.5 mb-0 text-sm font-semibold tracking-[-0.01em] text-ink">
+              研究者学术画像配置
+            </h2>
+          </div>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-teal/30 bg-teal-wash px-2.5 py-0.5 text-[11px] font-medium text-teal">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
+            <span>已实时联动：首页 Agent 上下文 &amp; 引用图谱 arXiv 个性化推荐权重</span>
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1.5 text-xs text-ink-2">
+            <span className="font-medium text-ink">专业方向</span>
+            <input
+              type="text"
+              value={researchProfile.major}
+              onChange={(e) =>
+                setResearchProfile({ ...researchProfile, major: e.target.value })
+              }
+              placeholder="例如：光电信息科学与工程"
+              className="rounded-[10px] border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink outline-none transition-colors hover:border-line-strong focus:border-line-strong"
+            />
+          </label>
+          <label className="flex flex-col gap-1.5 text-xs text-ink-2">
+            <span className="font-medium text-ink">核心研究方向</span>
+            <input
+              type="text"
+              value={researchProfile.direction}
+              onChange={(e) =>
+                setResearchProfile({ ...researchProfile, direction: e.target.value })
+              }
+              placeholder="例如：AI4S 智能科研与多模态光计算"
+              className="rounded-[10px] border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink outline-none transition-colors hover:border-line-strong focus:border-line-strong"
+            />
+          </label>
+        </div>
+
+        <div className="mt-3.5 flex flex-col gap-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium text-ink">核心课程 / 技能标签</span>
+            <span className="font-mono text-[10.5px] text-ink-3 tabular-nums">
+              {researchProfile.courseTopics.length} TAGS
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {researchProfile.courseTopics.map((topic) => (
+              <span
+                key={topic}
+                className="inline-flex items-center gap-1.5 rounded-full border border-line-field bg-bg-soft px-2.5 py-1 text-xs text-ink"
+              >
+                <span>{topic}</span>
+                <button
+                  type="button"
+                  aria-label={`移除标签 ${topic}`}
+                  onClick={() => handleRemoveTopic(topic)}
+                  className="text-ink-3 transition-colors hover:text-danger"
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={newTopic}
+              onChange={(e) => setNewTopic(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddTopic();
+                }
+              }}
+              placeholder="新增课程或研究关键词（如：光神经网络、Transformer、扩散模型）"
+              className="min-w-0 flex-1 rounded-[10px] border border-line-field bg-bg-soft px-3 py-1.5 text-xs text-ink outline-none hover:border-line-strong focus:border-line-strong"
+            />
+            <button
+              type="button"
+              onClick={handleAddTopic}
+              className="shrink-0 rounded-[10px] bg-cta px-3.5 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
+            >
+              + 添加标签
+            </button>
+          </div>
+        </div>
+      </section>
 
       {/* 3-Metric Telemetry KPI Strip */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">

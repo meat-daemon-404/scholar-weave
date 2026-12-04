@@ -19,7 +19,7 @@ const COMMUNITY_COLORS: Record<number, string> = {
 };
 
 export function DiscoveryGraphPage() {
-  const { papers, addPaper } = useWorkspace();
+  const { papers, addPaper, researchProfile } = useWorkspace();
 
   const [query, setQuery] = useState('optical transformer attention');
   const [selectedNodeId, setSelectedNodeId] = useState('transformer-2017');
@@ -79,11 +79,17 @@ export function DiscoveryGraphPage() {
     () =>
       scoreArxivRecommendations(liveCandidates, {
         query,
-        major: '光电信息科学与工程',
-        courseTopics: ['物理光学', '深度学习与科学计算'],
+        major: researchProfile.major,
+        courseTopics: [
+          ...researchProfile.courseTopics,
+          ...researchProfile.direction
+            .split(/[\s,，、/]+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length >= 2),
+        ],
         libraryKeywords: papers.flatMap((p) => p.title.split(/\s+/).slice(0, 4)),
       }),
-    [liveCandidates, query, papers],
+    [liveCandidates, query, papers, researchProfile],
   );
 
   const visibleNodes = useMemo(

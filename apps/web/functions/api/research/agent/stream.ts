@@ -1,13 +1,17 @@
 /**
  * Cloudflare Pages Function: POST /api/research/agent/stream
- * 支持 OpenAI / DeepSeek / Qwen 兼容接口的真实 SSE 流式转发（BYOK 或服务端环境变量 LLM_API_KEY）。
- * 严禁 SSRF：仅允许公开 HTTPS 端点。
+ * 支持 OpenAI / DeepSeek / Qwen 兼容接口的真实 ReAct 工具调用 + Reasoning + SSE 流式转发
+ * （BYOK 或服务端环境变量 LLM_API_KEY）。严禁 SSRF：仅允许公开 HTTPS 端点。
  */
 
 interface StreamBody {
   goal?: string;
   systemPrompt?: string;
   fallbackText?: string;
+  enableReAct?: boolean;
+  enableTools?: boolean;
+  toolObservations?: string[];
+  evidenceContext?: string;
   llmConfig?: {
     baseUrl?: string;
     model?: string;
@@ -15,7 +19,43 @@ interface StreamBody {
   };
 }
 
-const UPSTREAM_TIMEOUT_MS = 25_000;
+interface ChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  tool_calls?: ToolCallItem[];
+  tool_call_id?: string;
+  name?: string;
+}
+
+interface ToolCallItem {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+interface NonStreamChatResponse {
+  choices?: Array<{
+    message?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      tool_calls?: ToolCallItem[];
+    };
+  }>;
+}
+
+const PLAN_TIMEOUT_MS = 20_000;
+const STREAM_TIMEOUT_MS = 35_000;
+const ARXIV_TOOL_TIMEOUT_MS = 10_000;
+const MAX_TOKENS_PLAN = 600;
+const MAX_TOKENS_STREAM = 2048;
+
+// Sliding-window rate limit for shared server LLM_API_KEY only (25 req / 10 min per IP)
+const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+const RATE_LIMIT_MAX_REQUESTS = 25;
+const ipRequestTimestamps = new Map<string, number[]>();
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -24,14 +64,90 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Max-Age': '86400',
 };
 
-function jsonResponse(payload: unknown, status = 200): Response {
+const REACT_TOOLS_SCHEMA = [
+  {
+    type: 'function',
+    function: {
+      name: 'search_arxiv_live',
+      description:
+        'Search live arXiv academic papers by keyword/topic and return titles, arXiv IDs, years, and concise abstracts.',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'Academic search query in English or concise technical keywords',
+          },
+          max_results: {
+            type: 'number',
+            description: 'Number of papers to return (1-6, default 4)',
+          },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'check_citation_claim',
+      description:
+        'Verify numeric values and bracketed citation references in a draft claim against the provided workspace evidence.',
+      parameters: {
+        type: 'object',
+        properties: {
+          claim: {
+            type: 'string',
+            description: 'The scientific claim or metric statement to check against evidence',
+          },
+        },
+        required: ['claim'],
+      },
+    },
+  },
+];
+
+function jsonResponse(
+  payload: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+): Response {
   return Response.json(payload, {
     status,
     headers: {
       'Access-Control-Allow-Origin': '*',
       'Cache-Control': 'no-store',
+      ...extraHeaders,
     },
   });
+}
+
+function checkServerRateLimit(ip: string): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - RATE_LIMIT_WINDOW_MS;
+
+  if (ipRequestTimestamps.size > 1000) {
+    for (const [key, list] of ipRequestTimestamps.entries()) {
+      const fresh = list.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) {
+        ipRequestTimestamps.delete(key);
+      } else {
+        ipRequestTimestamps.set(key, fresh);
+      }
+    }
+  }
+
+  const existing = (ipRequestTimestamps.get(ip) ?? []).filter((ts) => ts > cutoff);
+  if (existing.length >= RATE_LIMIT_MAX_REQUESTS) {
+    const oldest = existing[0] ?? now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
+    ipRequestTimestamps.set(ip, existing);
+    return { allowed: false, retryAfterSec };
+  }
+
+  existing.push(now);
+  ipRequestTimestamps.set(ip, existing);
+  return { allowed: true, retryAfterSec: 0 };
 }
 
 function redactSecrets(text: string, apiKey: string): string {
@@ -116,13 +232,109 @@ export function onRequestOptions(): Response {
   });
 }
 
+async function runArxivSearchTool(query: string, maxResults: number): Promise<string> {
+  const cleanQ = query.replace(/\s+/g, ' ').trim().slice(0, 160);
+  if (!cleanQ) return 'No search query provided.';
+  const limit = Number.isFinite(maxResults) ? Math.min(Math.max(Math.floor(maxResults), 1), 6) : 4;
+  const arxivUrl = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(cleanQ)}&start=0&max_results=${limit}&sortBy=relevance`;
+
+  try {
+    const resp = await fetch(arxivUrl, {
+      signal: AbortSignal.timeout(ARXIV_TOOL_TIMEOUT_MS),
+      headers: { 'User-Agent': 'ScholarWeave-Research-Agent/2.0 (Academic Research Prototype)' },
+    });
+    if (!resp.ok) return `arXiv search returned HTTP ${resp.status}.`;
+    const xml = await resp.text();
+    const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) ?? [];
+    if (entries.length === 0) return `No arXiv papers found for "${cleanQ}".`;
+
+    const lines = entries.slice(0, limit).map((entry, idx) => {
+      const id = (entry.match(/<id>([\s\S]*?)<\/id>/)?.[1] ?? '')
+        .replace(/^https?:\/\/arxiv\.org\/abs\//i, '')
+        .trim();
+      const title = (entry.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const year = entry.match(/<published>(\d{4})/)?.[1] ?? '';
+      const summary = (entry.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 180);
+      return `${idx + 1}. [arXiv:${id}] (${year}) ${title} — ${summary}`;
+    });
+    return lines.join('\n');
+  } catch (err) {
+    return `arXiv live search failed: ${err instanceof Error ? err.message : 'network error'}`;
+  }
+}
+
+function runCheckCitationClaimTool(claim: string, corpusText: string): string {
+  const nums = Array.from(new Set(claim.match(/\b\d+(?:\.\d+)?%?\b/g) ?? [])).filter(
+    (n) => !/^(?:19|20)\d{2}$/.test(n),
+  );
+  const matchedNumbers: string[] = [];
+  const unverifiedNumbers: string[] = [];
+  for (const num of nums) {
+    if (corpusText.includes(num)) {
+      matchedNumbers.push(num);
+    } else {
+      unverifiedNumbers.push(num);
+    }
+  }
+
+  const citeMatches = Array.from(claim.matchAll(/\[(\d{1,3})\]/g)).map((m) => `[${m[1]}]`);
+  const unverifiedCitations = citeMatches.filter((ref) => !corpusText.includes(ref));
+
+  const verified = unverifiedNumbers.length === 0 && unverifiedCitations.length === 0;
+  return JSON.stringify({
+    verified,
+    matchedNumbers,
+    unverifiedNumbers,
+    unverifiedCitations,
+    note: verified
+      ? 'All checked numeric claims and citations appear in the workspace evidence.'
+      : 'Some numbers or citations were not found in the local workspace evidence; state clearly if drawing from general knowledge.',
+  });
+}
+
+async function executeReActTool(
+  name: string,
+  rawArgs: string,
+  corpusText: string,
+): Promise<{ parsedArgs: Record<string, unknown>; observation: string }> {
+  let parsedArgs: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(rawArgs || '{}');
+    if (parsed && typeof parsed === 'object') {
+      parsedArgs = parsed as Record<string, unknown>;
+    }
+  } catch {
+    parsedArgs = {};
+  }
+
+  if (name === 'search_arxiv_live') {
+    const q = String(parsedArgs.query ?? '');
+    const max = Number(parsedArgs.max_results ?? 4);
+    const observation = await runArxivSearchTool(q, max);
+    return { parsedArgs, observation };
+  }
+
+  if (name === 'check_citation_claim') {
+    const claim = String(parsedArgs.claim ?? '');
+    const observation = runCheckCitationClaimTool(claim, corpusText);
+    return { parsedArgs, observation };
+  }
+
+  return { parsedArgs, observation: `Unknown tool: ${name}` };
+}
+
 function streamDeterministicText(text: string, modelLabel: string): Response {
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
       controller.enqueue(
         encoder.encode(
-          `data: ${JSON.stringify({ meta: { mode: 'deterministic', model: modelLabel } })}\n\n`,
+          `data: ${JSON.stringify({ meta: { mode: 'deterministic', model: modelLabel, reactUsed: false } })}\n\n`,
         ),
       );
       const chunks = text.match(/.{1,12}/gs) ?? [text];
@@ -144,6 +356,88 @@ function streamDeterministicText(text: string, modelLabel: string): Response {
   });
 }
 
+function streamPrecomputedMessage(
+  model: string,
+  reasoningText: string,
+  contentText: string,
+  reactUsed: boolean,
+): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      controller.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed } })}\n\n`,
+        ),
+      );
+      if (reasoningText) {
+        const rChunks = reasoningText.match(/.{1,48}/gs) ?? [reasoningText];
+        for (const piece of rChunks) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ reasoning: piece })}\n\n`));
+        }
+      }
+      if (contentText) {
+        const cChunks = contentText.match(/.{1,24}/gs) ?? [contentText];
+        for (const piece of cChunks) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta: piece })}\n\n`));
+        }
+      }
+      controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+      controller.close();
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Access-Control-Allow-Origin': '*',
+    },
+  });
+}
+
+async function pumpUpstreamSse(
+  upstreamBody: ReadableStream<Uint8Array>,
+  controller: ReadableStreamDefaultController<Uint8Array>,
+  encoder: TextEncoder,
+): Promise<void> {
+  const decoder = new TextDecoder();
+  const reader = upstreamBody.getReader();
+  let buf = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() ?? '';
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') return;
+        try {
+          const parsed = JSON.parse(data) as {
+            choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>;
+          };
+          const delta = parsed.choices?.[0]?.delta?.content ?? '';
+          const reasoning = parsed.choices?.[0]?.delta?.reasoning_content ?? '';
+          if (reasoning) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ reasoning })}\n\n`));
+          }
+          if (delta) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta })}\n\n`));
+          }
+        } catch {
+          // Skip non-JSON SSE keepalives
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function onRequestPost(context: {
   request: Request;
   env: Record<string, string | undefined>;
@@ -163,7 +457,11 @@ export async function onRequestPost(context: {
     return jsonResponse({ ok: false, error: 'Missing goal' }, 400);
   }
 
-  const apiKey = (body.llmConfig?.apiKey || context.env.LLM_API_KEY || '').trim();
+  const byokKey = (body.llmConfig?.apiKey || '').trim();
+  const serverKey = (context.env.LLM_API_KEY || '').trim();
+  const apiKey = byokKey || serverKey;
+  const usingServerKey = !byokKey && Boolean(serverKey);
+
   const baseUrl = (
     body.llmConfig?.baseUrl ||
     context.env.LLM_BASE_URL ||
@@ -180,15 +478,235 @@ export async function onRequestPost(context: {
     );
   }
 
+  if (usingServerKey) {
+    const clientIp =
+      context.request.headers.get('CF-Connecting-IP') ||
+      context.request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+      'unknown';
+    const rate = checkServerRateLimit(clientIp);
+    if (!rate.allowed) {
+      return jsonResponse(
+        {
+          ok: false,
+          error:
+            'Rate limit exceeded (25 requests / 10 min on shared channel). Configure BYOK API key for unlimited access.',
+        },
+        429,
+        { 'Retry-After': String(rate.retryAfterSec) },
+      );
+    }
+  }
+
   const endpoint = `${baseUrl}/chat/completions`;
   if (!isAllowedUpstreamUrl(endpoint)) {
     return jsonResponse({ ok: false, error: 'Upstream baseUrl must be a public HTTPS URL' }, 400);
   }
 
+  const extraObservations = Array.isArray(body.toolObservations)
+    ? body.toolObservations
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+        .slice(0, 6)
+    : [];
+  const effectiveSystemPrompt = [
+    systemPrompt || '你是一个严谨的学术科研助手。',
+    extraObservations.length > 0
+      ? `\n[Client Workspace Tool Observations]\n${extraObservations.join('\n')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const baseMessages: ChatMessage[] = [
+    { role: 'system', content: effectiveSystemPrompt },
+    { role: 'user', content: goal },
+  ];
+
+  const enableReAct = body.enableReAct !== false && body.enableTools !== false;
+  const corpusForVerification = [effectiveSystemPrompt, String(body.evidenceContext ?? '')].join(
+    '\n',
+  );
+
   try {
+    // Step 1: Fast ReAct tool-planning pass when enabled
+    if (enableReAct) {
+      const planResp = await fetch(endpoint, {
+        method: 'POST',
+        signal: AbortSignal.timeout(PLAN_TIMEOUT_MS),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          temperature: 0.25,
+          max_tokens: MAX_TOKENS_PLAN,
+          tools: REACT_TOOLS_SCHEMA,
+          tool_choice: 'auto',
+          messages: baseMessages,
+        }),
+      });
+
+      if (planResp.ok) {
+        const planJson = (await planResp.json()) as NonStreamChatResponse;
+        const msg = planJson.choices?.[0]?.message;
+        const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls.slice(0, 3) : [];
+
+        // Case A: Model requested live tool execution -> run tools + Step 2 streaming synthesis
+        if (toolCalls.length > 0) {
+          const encoder = new TextEncoder();
+          const sse = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              let closed = false;
+              const finish = () => {
+                if (closed) return;
+                closed = true;
+                controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+                controller.close();
+              };
+              try {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed: true } })}\n\n`,
+                  ),
+                );
+                if (msg?.reasoning_content) {
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({ reasoning: msg.reasoning_content })}\n\n`,
+                    ),
+                  );
+                }
+
+                const toolMessages: ChatMessage[] = [
+                  ...baseMessages,
+                  {
+                    role: 'assistant',
+                    content: msg?.content ?? null,
+                    tool_calls: toolCalls,
+                  },
+                ];
+
+                for (const call of toolCalls) {
+                  const toolName = call.function?.name || 'unknown';
+                  let parsedPreview: Record<string, unknown> = {};
+                  try {
+                    parsedPreview = JSON.parse(call.function?.arguments || '{}') as Record<
+                      string,
+                      unknown
+                    >;
+                  } catch {
+                    parsedPreview = {};
+                  }
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        tool_event: { name: toolName, args: parsedPreview, status: 'running' },
+                      })}\n\n`,
+                    ),
+                  );
+
+                  const { observation } = await executeReActTool(
+                    toolName,
+                    call.function?.arguments || '{}',
+                    corpusForVerification,
+                  );
+
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        tool_event: {
+                          name: toolName,
+                          status: 'done',
+                          observation: observation.slice(0, 420),
+                        },
+                      })}\n\n`,
+                    ),
+                  );
+
+                  toolMessages.push({
+                    role: 'tool',
+                    tool_call_id: call.id,
+                    name: toolName,
+                    content: observation,
+                  });
+                }
+
+                const step2 = await fetch(endpoint, {
+                  method: 'POST',
+                  signal: AbortSignal.timeout(STREAM_TIMEOUT_MS),
+                  headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${apiKey}`,
+                  },
+                  body: JSON.stringify({
+                    model,
+                    stream: true,
+                    temperature: 0.25,
+                    max_tokens: MAX_TOKENS_STREAM,
+                    messages: toolMessages,
+                  }),
+                });
+
+                if (!step2.ok || !step2.body) {
+                  const errTxt = await step2.text().catch(() => '');
+                  const safeErr = redactSecrets(errTxt, apiKey).slice(0, 160);
+                  controller.enqueue(
+                    encoder.encode(
+                      `data: ${JSON.stringify({
+                        delta: `\n\n[Synthesis upstream HTTP ${step2.status}: ${safeErr}]`,
+                      })}\n\n`,
+                    ),
+                  );
+                } else {
+                  await pumpUpstreamSse(step2.body, controller, encoder);
+                }
+              } catch (streamErr) {
+                const safeErr = redactSecrets(
+                  streamErr instanceof Error ? streamErr.message : 'ReAct synthesis error',
+                  apiKey,
+                ).slice(0, 160);
+                controller.enqueue(
+                  encoder.encode(`data: ${JSON.stringify({ delta: `\n\n[${safeErr}]` })}\n\n`),
+                );
+              } finally {
+                finish();
+              }
+            },
+          });
+
+          return new Response(sse, {
+            headers: {
+              'Content-Type': 'text/event-stream; charset=utf-8',
+              'Cache-Control': 'no-cache, no-transform',
+              'Access-Control-Allow-Origin': '*',
+            },
+          });
+        }
+
+        // Case B: Model answered directly without calling tools -> emit reasoning + content cleanly
+        const directContent = String(msg?.content ?? '').trim();
+        const directReasoning = String(msg?.reasoning_content ?? '').trim();
+        if (directContent || directReasoning) {
+          return streamPrecomputedMessage(model, directReasoning, directContent, false);
+        }
+      } else if (planResp.status !== 400 && planResp.status !== 422) {
+        // Real upstream auth / server error (not unsupported `tools` schema): report cleanly
+        const errTxt = await planResp.text().catch(() => '');
+        const safeDetail = redactSecrets(errTxt, apiKey).slice(0, 180);
+        return jsonResponse(
+          { ok: false, error: `LLM upstream HTTP ${planResp.status}: ${safeDetail}` },
+          502,
+        );
+      }
+      // If status is 400/422 (endpoint may not support OpenAI `tools`), fall through to plain stream
+    }
+
+    // Direct single-pass streaming (when enableReAct=false or provider doesn't support `tools`)
     const upstream = await fetch(endpoint, {
       method: 'POST',
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      signal: AbortSignal.timeout(STREAM_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
@@ -196,11 +714,9 @@ export async function onRequestPost(context: {
       body: JSON.stringify({
         model,
         stream: true,
-        temperature: 0.2,
-        messages: [
-          { role: 'system', content: systemPrompt || '你是一个严谨的学术科研助手。' },
-          { role: 'user', content: goal },
-        ],
+        temperature: 0.25,
+        max_tokens: MAX_TOKENS_STREAM,
+        messages: baseMessages,
       }),
     });
 
@@ -214,15 +730,9 @@ export async function onRequestPost(context: {
     }
 
     const encoder = new TextEncoder();
-    const decoder = new TextDecoder();
-    const reader = upstream.body.getReader();
-
-    const sse = new ReadableStream({
+    const upstreamBody = upstream.body;
+    const sse = new ReadableStream<Uint8Array>({
       async start(controller) {
-        controller.enqueue(
-          encoder.encode(`data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model } })}\n\n`),
-        );
-        let buf = '';
         let closed = false;
         const finish = () => {
           if (closed) return;
@@ -231,40 +741,14 @@ export async function onRequestPost(context: {
           controller.close();
         };
         try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            buf += decoder.decode(value, { stream: true });
-            const lines = buf.split('\n');
-            buf = lines.pop() ?? '';
-            for (const rawLine of lines) {
-              const line = rawLine.trim();
-              if (!line.startsWith('data:')) continue;
-              const data = line.slice(5).trim();
-              if (data === '[DONE]') {
-                finish();
-                return;
-              }
-              try {
-                const parsed = JSON.parse(data) as {
-                  choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>;
-                };
-                const delta = parsed.choices?.[0]?.delta?.content ?? '';
-                const reasoning = parsed.choices?.[0]?.delta?.reasoning_content ?? '';
-                if (reasoning) {
-                  controller.enqueue(encoder.encode(`data: ${JSON.stringify({ reasoning })}\n\n`));
-                }
-                if (delta) {
-                  controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta })}\n\n`));
-                }
-              } catch {
-                // Skip non-JSON SSE keepalives
-              }
-            }
-          }
+          controller.enqueue(
+            encoder.encode(
+              `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed: false } })}\n\n`,
+            ),
+          );
+          await pumpUpstreamSse(upstreamBody, controller, encoder);
         } finally {
           finish();
-          reader.releaseLock();
         }
       },
     });

@@ -3,6 +3,22 @@ import { describe, expect, it } from 'vitest';
 import { app } from '../src/app';
 
 describe('/api/research routes', () => {
+  it('returns /api/research/health with features metadata', async () => {
+    const res = await app.request('/api/research/health', {}, env);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      service: string;
+      features: string[];
+      timestamp: string;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.service).toBe('scholar-weave-api');
+    expect(body.features).toContain('arxiv-pdf-proxy');
+    expect(body.features).toContain('react-tool-calling');
+    expect(body.timestamp).toBeTruthy();
+  });
+
   it('returns id=10040 demos and academic audit', async () => {
     const res = await app.request('/api/research/demos', {}, env);
     expect(res.status).toBe(200);

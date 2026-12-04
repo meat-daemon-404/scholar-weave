@@ -16,15 +16,16 @@ const QUICK_JUMP_ROUTES = [
   { to: '/reader' as const, label: '双语精读', hint: 'RAG' },
   { to: '/discovery' as const, label: '引用图谱', hint: 'Graph' },
   { to: '/copilot' as const, label: '科研制图', hint: 'SVG' },
-  { to: '/plan' as const, label: '培养方案', hint: 'Plan' },
+  { to: '/plan' as const, label: '学术画像', hint: 'Profile' },
 ];
 
 const LLM_PRESETS = [
-  { label: 'DeepSeek-V3', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-  { label: 'DeepSeek-R1', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-reasoner' },
-  { label: 'OpenAI GPT-4o', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  { label: '通义千问 Qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
-  { label: '智谱 GLM-4', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash' },
+  { label: 'Deepseek-v4-flash (内置免费通道)', baseUrl: 'https://chatapi.weixin.qq.com/openai/v1', model: 'Deepseek-v4-flash', clearKey: true },
+  { label: 'DeepSeek-V3', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', clearKey: false },
+  { label: 'DeepSeek-R1', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-reasoner', clearKey: false },
+  { label: 'OpenAI GPT-4o', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', clearKey: false },
+  { label: '通义千问 Qwen', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', clearKey: false },
+  { label: '智谱 GLM-4', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4-flash', clearKey: false },
 ];
 
 export function WorkspaceStudioDrawer({
@@ -38,6 +39,7 @@ export function WorkspaceStudioDrawer({
   const {
     llmConfig,
     setLlmConfig,
+    serverLlm,
     antibodies,
     addAntibody,
     removeAntibody,
@@ -158,7 +160,9 @@ export function WorkspaceStudioDrawer({
             <span className="rounded-full border border-line bg-card px-2.5 py-0.5 font-mono text-[10px] text-teal">
               {llmConfig.apiKey.trim() && llmConfig.mode !== 'deterministic'
                 ? `LLM · ${llmConfig.model}`
-                : '本地零幻觉引擎'}
+                : serverLlm.ready && llmConfig.mode !== 'deterministic'
+                  ? `● ${serverLlm.model} 云端就绪（免填 Key）`
+                  : '本地零幻觉引擎'}
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -272,6 +276,7 @@ export function WorkspaceStudioDrawer({
                         ...llmConfig,
                         baseUrl: preset.baseUrl,
                         model: preset.model,
+                        apiKey: preset.clearKey ? '' : llmConfig.apiKey,
                         mode: 'auto',
                       })
                     }

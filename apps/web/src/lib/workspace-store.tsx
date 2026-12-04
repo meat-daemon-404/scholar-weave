@@ -42,6 +42,17 @@ export interface LlmConfig {
   apiKey: string;
 }
 
+export interface ResearchProfile {
+  major: string;
+  direction: string;
+  courseTopics: string[];
+}
+
+export interface ServerLlmStatus {
+  ready: boolean;
+  model: string;
+}
+
 export interface PromptAuditRecord {
   id: string;
   timestamp: string;
@@ -62,6 +73,7 @@ const STORAGE_KEYS = {
   antibodies: 'sw_immune_antibodies_v2',
   llm: 'sw_llm_config_v2',
   audits: 'sw_prompt_audits_v2',
+  profile: 'sw_research_profile_v1',
 };
 
 const DEFAULT_LLM_CONFIG: LlmConfig = {
@@ -69,6 +81,12 @@ const DEFAULT_LLM_CONFIG: LlmConfig = {
   baseUrl: 'https://api.deepseek.com/v1',
   model: 'deepseek-chat',
   apiKey: '',
+};
+
+const DEFAULT_RESEARCH_PROFILE: ResearchProfile = {
+  major: '光电信息科学与工程',
+  direction: 'AI4S 智能科研与多模态光计算',
+  courseTopics: ['物理光学', '深度学习与科学计算', '矩阵分析'],
 };
 
 function buildPagesFromText(fullText: string): PdfPage[] {
@@ -171,6 +189,9 @@ interface WorkspaceContextValue {
   resetAntibodies: () => void;
   llmConfig: LlmConfig;
   setLlmConfig: (cfg: LlmConfig) => void;
+  serverLlm: ServerLlmStatus;
+  researchProfile: ResearchProfile;
+  setResearchProfile: (next: ResearchProfile) => void;
   auditLogs: PromptAuditRecord[];
   appendAuditLog: (record: PromptAuditRecord) => void;
   clearAuditLogs: () => void;
@@ -191,9 +212,53 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [llmConfig, setLlmConfigState] = useState<LlmConfig>(() =>
     safeReadJson<LlmConfig>(STORAGE_KEYS.llm, DEFAULT_LLM_CONFIG),
   );
+  const [serverLlm, setServerLlm] = useState<ServerLlmStatus>({
+    ready: false,
+    model: 'Deepseek-v4-flash',
+  });
+  const [researchProfile, setResearchProfileState] = useState<ResearchProfile>(() => {
+    const saved = safeReadJson<Partial<ResearchProfile> | null>(STORAGE_KEYS.profile, null);
+    if (!saved || typeof saved.major !== 'string') return DEFAULT_RESEARCH_PROFILE;
+    return {
+      major: saved.major.trim() || DEFAULT_RESEARCH_PROFILE.major,
+      direction:
+        typeof saved.direction === 'string' && saved.direction.trim()
+          ? saved.direction.trim()
+          : DEFAULT_RESEARCH_PROFILE.direction,
+      courseTopics: Array.isArray(saved.courseTopics)
+        ? saved.courseTopics.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : DEFAULT_RESEARCH_PROFILE.courseTopics,
+    };
+  });
   const [auditLogs, setAuditLogs] = useState<PromptAuditRecord[]>(() =>
     safeReadJson<PromptAuditRecord[]>(STORAGE_KEYS.audits, []),
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    async function probeServerLlm() {
+      try {
+        const resp = await fetch('/api/research/health');
+        if (!resp.ok) return;
+        const data = (await resp.json()) as {
+          defaultLlmConfigured?: boolean;
+          defaultModel?: string;
+        };
+        if (!cancelled && data.defaultLlmConfigured) {
+          setServerLlm({
+            ready: true,
+            model: data.defaultModel || 'Deepseek-v4-flash',
+          });
+        }
+      } catch {
+        // Offline / local unit test fallback
+      }
+    }
+    void probeServerLlm();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     // Persist lightweight metadata (strip huge raw pages lines for localStorage safety)
@@ -213,6 +278,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     safeWriteJson(STORAGE_KEYS.llm, llmConfig);
   }, [llmConfig]);
+
+  useEffect(() => {
+    safeWriteJson(STORAGE_KEYS.profile, researchProfile);
+  }, [researchProfile]);
 
   useEffect(() => {
     safeWriteJson(STORAGE_KEYS.audits, auditLogs.slice(0, 40));
@@ -277,6 +346,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setLlmConfigState(cfg);
   }
 
+  function setResearchProfile(next: ResearchProfile) {
+    setResearchProfileState(next);
+  }
+
   function appendAuditLog(record: PromptAuditRecord) {
     setAuditLogs((prev) => [record, ...prev].slice(0, 40));
   }
@@ -299,6 +372,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     resetAntibodies,
     llmConfig,
     setLlmConfig,
+    serverLlm,
+    researchProfile,
+    setResearchProfile,
     auditLogs,
     appendAuditLog,
     clearAuditLogs,

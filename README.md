@@ -1,7 +1,8 @@
 # 智阅织程 ScholarWeave —— 全流程 AI4S 科研智能体
 
-- 在线演示：**https://scholar-weave.pages.dev**
-- 核心理念：**「模型负责听懂，内核负责算对；执行前唤醒因果免疫记忆，输出前逐句核验原文数字。」**
+- 在线演示：**https://scholar-weave.pages.dev**（免填 Key 默认内置 `Deepseek-v4-flash` 云端流式推理与思考链）
+- 开源仓库：**https://github.com/meat-daemon-404/scholar-weave**
+- 核心理念：**「模型负责听懂，内核负责算对；执行前唤醒因果免疫记忆，输出前逐句核验原文数字与引用。」**
 
 ## 1. 项目定位与创新亮点
 
@@ -65,7 +66,7 @@ cd apps/web && npx wrangler pages deploy dist --project-name scholar-weave --bra
 
 ## 4. 自动化测试与国赛压测基准
 
-运行 `pnpm check && pnpm --filter @scholarweave/research-engine test`（实测全部 **67 / 67 通过**，`0` 警告）：
+运行 `pnpm check`（实测全部 **76 / 76 通过**，`0` 错误、`0` 警告）：
 
 | 压测场景 | 实测耗时 | 核心精度 / 产出指标 |
 | --- | --- | --- |

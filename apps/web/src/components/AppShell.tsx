@@ -89,7 +89,7 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     to: '/plan',
-    label: '培养方案',
+    label: '学术画像',
     icon: (
       <svg {...ICON_PROPS}>
         <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
@@ -108,13 +108,15 @@ export function AppShell({ user, children }: AppShellProps) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
   const logout = useLogoutMutation();
-  const { papers, antibodies, auditLogs, llmConfig } = useWorkspace();
+  const { papers, antibodies, auditLogs, llmConfig, serverLlm } = useWorkspace();
   const { theme, toggleTheme } = useThemeMode();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [studioOpen, setStudioOpen] = useState(false);
 
   const mobileTabs = NAV_ITEMS.filter((item) => item.mobileTab);
-  const hasLiveLlm = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
+  const hasByokLlm = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
+  const hasCloudLlm = !hasByokLlm && serverLlm.ready && llmConfig.mode !== 'deterministic';
+  const hasLiveLlm = hasByokLlm || hasCloudLlm;
 
   // Global Cmd+K / Ctrl+K shortcut for Studio & Prompt Audit Drawer
   useEffect(() => {
@@ -247,7 +249,11 @@ export function AppShell({ user, children }: AppShellProps) {
                       className={`inline-block h-1.5 w-1.5 rounded-full ${hasLiveLlm ? 'bg-teal' : 'bg-teal/80'}`}
                     />
                     <span className="truncate">
-                      {hasLiveLlm ? `LLM · ${llmConfig.model}` : '离线零幻觉内核就绪'}
+                      {hasByokLlm
+                        ? `LLM · ${llmConfig.model}`
+                        : hasCloudLlm
+                          ? `${serverLlm.model} 云端就绪（免填 Key）`
+                          : '离线零幻觉内核就绪'}
                     </span>
                   </div>
                 </div>
