@@ -28,12 +28,24 @@ export interface OcrPagePlan {
   reason: string;
 }
 
+export interface PaperFingerprint {
+  arxivBase?: string;
+  arxivVersion: number | null;
+  titleNorm: string;
+  /** 64-bit SimHash encoded as 16-char hex (JSON & IDB structured-clone safe) */
+  simhashHex: string;
+  /** Sorted bottom-K 32-bit shingle hashes for O(1) Jaccard estimation */
+  sketch: number[];
+  textLength: number;
+}
+
 export interface PaperInput {
   id: string;
   title: string;
   arxivId?: string;
   text: string;
   pages?: PdfPage[];
+  fingerprint?: PaperFingerprint;
 }
 
 export interface VersionDiffHunk {
@@ -101,17 +113,84 @@ export interface PaperMetadata {
   bibtex: string;
 }
 
-/** 双栏阅读顺序重排：利用 x 中心直方图寻找栏间空隙，左栏自上而下接右栏自上而下 */
+/** 在单栏内部按 |y_i - y_j| <= 0.45 * h 聚类同一物理行，并按 x 升序合并 PDF.js 词级碎片 */
+function mergeColumnLines(items: PdfTextLine[]): PdfTextLine[] {
+  if (items.length <= 1) return items.slice();
+  const sorted = items.slice().sort((a, b) => b.y - a.y || a.x - b.x);
+  const rows: PdfTextLine[][] = [];
+
+  for (const item of sorted) {
+    const lastRow = rows[rows.length - 1];
+    const anchor = lastRow?.[0];
+    if (anchor) {
+      const refH = Math.max(anchor.h ?? 0, item.h ?? 0, 12);
+      const tol = Math.max(2.5, 0.45 * refH);
+      if (Math.abs(item.y - anchor.y) <= tol) {
+        lastRow.push(item);
+        continue;
+      }
+    }
+    rows.push([item]);
+  }
+
+  return rows.map((row) => {
+    if (row.length === 1) {
+      return row[0]!;
+    }
+    row.sort((a, b) => a.x - b.x);
+    let combined = '';
+    let minX = Infinity;
+    let maxRight = -Infinity;
+    let maxH = 0;
+    let hasMath = false;
+
+    for (const part of row) {
+      const piece = part.str.trim();
+      if (!piece) continue;
+      if (!combined) {
+        combined = piece;
+      } else if (/^[,.;:!?%)}\]]/.test(piece) || combined.endsWith('-')) {
+        combined = `${combined}${piece}`;
+      } else {
+        combined = `${combined} ${piece}`;
+      }
+      if (part.x < minX) minX = part.x;
+      const rightEdge = part.x + (part.w ?? 0);
+      if (rightEdge > maxRight) maxRight = rightEdge;
+      if ((part.h ?? 0) > maxH) maxH = part.h ?? 0;
+      if (part.isMath) hasMath = true;
+    }
+
+    const first = row[0]!;
+    const merged: PdfTextLine = {
+      str: combined || first.str,
+      x: Number.isFinite(minX) ? minX : first.x,
+      y: first.y,
+    };
+    if (Number.isFinite(maxRight) && Number.isFinite(minX) && maxRight > minX) {
+      merged.w = maxRight - minX;
+    } else if (first.w !== undefined) {
+      merged.w = first.w;
+    }
+    if (maxH > 0) merged.h = maxH;
+    else if (first.h !== undefined) merged.h = first.h;
+    if (hasMath) merged.isMath = true;
+    return merged;
+  });
+}
+
+/** 双栏阅读顺序重排：利用 x 中心直方图寻找栏间空隙，栏内按同行 y 聚类合并碎片，左栏接右栏 */
 export function orderLines(lines: PdfTextLine[]): PdfTextLine[] {
+  if (lines.length === 0) return [];
   if (lines.length < 6) {
-    return lines.slice().sort((a, b) => b.y - a.y || a.x - b.x);
+    return mergeColumnLines(lines);
   }
   const centers = lines.map((l) => l.x + (l.w ?? 0) / 2);
   const minC = Math.min(...centers);
   const maxC = Math.max(...centers);
   const span = maxC - minC;
   if (span < 80) {
-    return lines.slice().sort((a, b) => b.y - a.y || a.x - b.x);
+    return mergeColumnLines(lines);
   }
   const B = 40;
   const bw = span / B;
@@ -120,19 +199,36 @@ export function orderLines(lines: PdfTextLine[]): PdfTextLine[] {
     const b = Math.min(B - 1, Math.floor((c - minC) / bw));
     hist[b] = (hist[b] ?? 0) + 1;
   }
-  const minBin = Math.min(...hist);
-  const gapIdx = hist.indexOf(minBin);
-  if ((hist[gapIdx] ?? 0) > lines.length * 0.04) {
-    return lines.slice().sort((a, b) => b.y - a.y || a.x - b.x);
+
+  // Find the widest empty/sparse gutter inside the central [20%, 80%] horizontal band
+  const bandStart = Math.floor(B * 0.2);
+  const bandEnd = Math.ceil(B * 0.8);
+  const sparseFloor = Math.floor(lines.length * 0.04);
+  let bestRunStart = -1;
+  let bestRunLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+
+  for (let b = bandStart; b < bandEnd; b++) {
+    if ((hist[b] ?? 0) <= sparseFloor) {
+      if (curLen === 0) curStart = b;
+      curLen += 1;
+      if (curLen > bestRunLen) {
+        bestRunLen = curLen;
+        bestRunStart = curStart;
+      }
+    } else {
+      curLen = 0;
+    }
   }
-  const splitX = minC + (gapIdx + 0.5) * bw;
-  const left = lines
-    .filter((l) => l.x + (l.w ?? 0) / 2 < splitX)
-    .sort((a, b) => b.y - a.y);
-  const right = lines
-    .filter((l) => l.x + (l.w ?? 0) / 2 >= splitX)
-    .sort((a, b) => b.y - a.y);
-  return [...left, ...right];
+
+  if (bestRunLen === 0 || bestRunStart === -1) {
+    return mergeColumnLines(lines);
+  }
+  const splitX = minC + (bestRunStart + bestRunLen / 2) * bw;
+  const left = lines.filter((l) => l.x + (l.w ?? 0) / 2 < splitX);
+  const right = lines.filter((l) => l.x + (l.w ?? 0) / 2 >= splitX);
+  return [...mergeColumnLines(left), ...mergeColumnLines(right)];
 }
 
 /** 启发式数学公式行检测 */
@@ -246,20 +342,167 @@ function splitTaggedParagraphs(text: string): TaggedParagraph[] {
   return out;
 }
 
-/** 语义级版本去重与段落差异比对（覆盖 1706.03762v1 vs v7 等场景） */
+function jaccardFromSets(ta: Set<string>, tb: Set<string>, minRequired = 0): number {
+  if (!ta.size || !tb.size) return 0;
+  const smaller = ta.size <= tb.size ? ta : tb;
+  const larger = ta.size <= tb.size ? tb : ta;
+  if (minRequired > 0 && smaller.size / larger.size < minRequired) {
+    return 0;
+  }
+  let inter = 0;
+  for (const t of smaller) {
+    if (larger.has(t)) inter += 1;
+  }
+  return inter / (ta.size + tb.size - inter);
+}
+
+function hash32Pair(str: string): [number, number] {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + (i & 31);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return [h1 >>> 0, h2 >>> 0];
+}
+
+function sampleTextForFingerprint(text: string, maxBudget = 24_000): string {
+  if (text.length <= maxBudget) return text;
+  const third = Math.floor(maxBudget / 3);
+  const midStart = Math.floor((text.length - third) / 2);
+  return `${text.slice(0, third)} ${text.slice(midStart, midStart + third)} ${text.slice(-third)}`;
+}
+
+/** 计算轻量可持久化文献指纹（64-bit SimHash + 48-shingle Bottom-K Sketch，O(1) 上界耗时 <0.3ms） */
+export function computePaperFingerprint(
+  title: string,
+  text: string,
+  arxivId?: string,
+): PaperFingerprint {
+  const parsed = parseArxivId(arxivId ?? title);
+  const titleNorm = normalizeForCompare(title);
+  const sampled = normalizeForCompare(sampleTextForFingerprint(String(text || ''))).replace(
+    / /g,
+    '',
+  );
+
+  const weights = new Int32Array(64);
+  const SKETCH_K = 48;
+  const sketchSet = new Set<number>();
+  const step = sampled.length > 12_000 ? 3 : 1;
+
+  if (sampled.length < 4) {
+    if (sampled) {
+      const [lo, hi] = hash32Pair(sampled);
+      sketchSet.add(lo);
+      for (let b = 0; b < 32; b++) {
+        weights[b] = (weights[b] ?? 0) + ((lo >>> b) & 1 ? 1 : -1);
+        weights[b + 32] = (weights[b + 32] ?? 0) + ((hi >>> b) & 1 ? 1 : -1);
+      }
+    }
+  } else {
+    let maxInSketch = 0xffffffff;
+    for (let i = 0; i <= sampled.length - 4; i += step) {
+      const shingle = sampled.slice(i, i + 4);
+      const [lo, hi] = hash32Pair(shingle);
+      for (let b = 0; b < 32; b++) {
+        weights[b] = (weights[b] ?? 0) + ((lo >>> b) & 1 ? 1 : -1);
+        weights[b + 32] = (weights[b + 32] ?? 0) + ((hi >>> b) & 1 ? 1 : -1);
+      }
+      if (sketchSet.size < SKETCH_K) {
+        sketchSet.add(lo);
+        if (sketchSet.size === SKETCH_K) {
+          maxInSketch = Math.max(...sketchSet);
+        }
+      } else if (lo < maxInSketch && !sketchSet.has(lo)) {
+        sketchSet.delete(maxInSketch);
+        sketchSet.add(lo);
+        maxInSketch = Math.max(...sketchSet);
+      }
+    }
+  }
+
+  let loBits = 0;
+  let hiBits = 0;
+  for (let b = 0; b < 32; b++) {
+    if ((weights[b] ?? 0) > 0) loBits |= 1 << b;
+    if ((weights[b + 32] ?? 0) > 0) hiBits |= 1 << b;
+  }
+  const simhashHex =
+    (hiBits >>> 0).toString(16).padStart(8, '0') + (loBits >>> 0).toString(16).padStart(8, '0');
+  const sketch = Array.from(sketchSet).sort((a, b) => a - b);
+
+  return {
+    arxivBase: parsed?.base,
+    arxivVersion: parsed?.version ?? null,
+    titleNorm,
+    simhashHex,
+    sketch,
+    textLength: text.length,
+  };
+}
+
+function popcount32(x: number): number {
+  let n = x >>> 0;
+  n = n - ((n >>> 1) & 0x55555555);
+  n = (n & 0x33333333) + ((n >>> 2) & 0x33333333);
+  return (((n + (n >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
+function compareFingerprints(
+  a: PaperFingerprint,
+  b: PaperFingerprint,
+): { simhashSim: number; sketchJaccard: number } {
+  const hiA = Number.parseInt(a.simhashHex.slice(0, 8), 16) >>> 0;
+  const loA = Number.parseInt(a.simhashHex.slice(8, 16), 16) >>> 0;
+  const hiB = Number.parseInt(b.simhashHex.slice(0, 8), 16) >>> 0;
+  const loB = Number.parseInt(b.simhashHex.slice(8, 16), 16) >>> 0;
+  const hamming = popcount32(hiA ^ hiB) + popcount32(loA ^ loB);
+  const simhashSim = 1 - hamming / 64;
+
+  const sa = a.sketch;
+  const sb = b.sketch;
+  if (!sa.length || !sb.length) {
+    return { simhashSim, sketchJaccard: 0 };
+  }
+  let i = 0;
+  let j = 0;
+  let inter = 0;
+  while (i < sa.length && j < sb.length) {
+    const va = sa[i]!;
+    const vb = sb[j]!;
+    if (va === vb) {
+      inter += 1;
+      i += 1;
+      j += 1;
+    } else if (va < vb) {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  const union = sa.length + sb.length - inter;
+  return {
+    simhashSim,
+    sketchJaccard: union > 0 ? inter / union : 0,
+  };
+}
+
+const EMPTY_DIFF_SUMMARY = {
+  addedParagraphs: 0,
+  removedParagraphs: 0,
+  modifiedParagraphs: 0,
+  unchangedParagraphs: 0,
+} as const;
+
+/** 三级漏斗语义版本去重与段落差异比对（覆盖 1706.03762v1 vs v7，无关长文档 O(1) 提前终止） */
 export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): PaperDedupResult {
   const arxivA = parseArxivId(paperA.arxivId ?? paperA.id ?? paperA.title);
   const arxivB = parseArxivId(paperB.arxivId ?? paperB.id ?? paperB.title);
   const titleSimilarity = Number(trigramJaccard(paperA.title, paperB.title).toFixed(4));
-  const textSimilarity = Number(trigramJaccard(paperA.text, paperB.text).toFixed(4));
-
-  const sameArxivBase = Boolean(arxivA && arxivB && arxivA.base === arxivB.base);
-  let reason: PaperDedupResult['reason'] = 'distinct';
-  if (sameArxivBase) reason = 'arxiv_base_match';
-  else if (titleSimilarity >= 0.72) reason = 'title_similarity';
-  else if (textSimilarity >= 0.55) reason = 'text_similarity';
-
-  const isSameWork = reason !== 'distinct';
 
   let recommendedKeepId = paperB.id;
   if (arxivA && arxivB && arxivA.base === arxivB.base) {
@@ -268,24 +511,96 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
     recommendedKeepId = paperA.id;
   }
 
+  // Stage 1: O(1) distinct arXiv base IDs with non-matching titles -> immediate distinct
+  if (arxivA && arxivB && arxivA.base !== arxivB.base && titleSimilarity < 0.72) {
+    return {
+      isSameWork: false,
+      reason: 'distinct',
+      baseArxivId: undefined,
+      titleSimilarity,
+      textSimilarity: 0,
+      recommendedKeepId,
+      hunks: [],
+      summary: { ...EMPTY_DIFF_SUMMARY },
+    };
+  }
+
+  const sameArxivBase = Boolean(arxivA && arxivB && arxivA.base === arxivB.base);
+  const fpA =
+    paperA.fingerprint ?? computePaperFingerprint(paperA.title, paperA.text, paperA.arxivId);
+  const fpB =
+    paperB.fingerprint ?? computePaperFingerprint(paperB.title, paperB.text, paperB.arxivId);
+  const fpCmp = compareFingerprints(fpA, fpB);
+
+  // Stage 2: Fast fingerprint filter before full-text trigram allocation on large documents
+  if (
+    !sameArxivBase &&
+    titleSimilarity < 0.72 &&
+    (paperA.text.length > 3000 || paperB.text.length > 3000) &&
+    fpCmp.sketchJaccard < 0.25 &&
+    fpCmp.simhashSim < 0.72
+  ) {
+    return {
+      isSameWork: false,
+      reason: 'distinct',
+      baseArxivId: undefined,
+      titleSimilarity,
+      textSimilarity: Number(fpCmp.sketchJaccard.toFixed(4)),
+      recommendedKeepId,
+      hunks: [],
+      summary: { ...EMPTY_DIFF_SUMMARY },
+    };
+  }
+
+  const textSimilarity =
+    paperA.text.length + paperB.text.length <= 80_000
+      ? Number(trigramJaccard(paperA.text, paperB.text).toFixed(4))
+      : Number(Math.max(fpCmp.sketchJaccard, fpCmp.simhashSim * 0.85).toFixed(4));
+
+  let reason: PaperDedupResult['reason'] = 'distinct';
+  if (sameArxivBase) reason = 'arxiv_base_match';
+  else if (titleSimilarity >= 0.72) reason = 'title_similarity';
+  else if (textSimilarity >= 0.55) reason = 'text_similarity';
+
+  const isSameWork = reason !== 'distinct';
+  if (!isSameWork) {
+    return {
+      isSameWork: false,
+      reason: 'distinct',
+      baseArxivId: undefined,
+      titleSimilarity,
+      textSimilarity,
+      recommendedKeepId,
+      hunks: [],
+      summary: { ...EMPTY_DIFF_SUMMARY },
+    };
+  }
+
+  // Stage 3: Only when isSameWork === true, precompute paragraph trigram Sets ONCE
   const parasA = splitTaggedParagraphs(paperA.text);
   const parasB = splitTaggedParagraphs(paperB.text);
+  const trigramSetsA = parasA.map((p) => trigrams(p.text));
+  const trigramSetsB = parasB.map((p) => trigrams(p.text));
   const matchedB = new Set<number>();
   const hunks: VersionDiffHunk[] = [];
 
-  for (const pa of parasA) {
+  for (let i = 0; i < parasA.length; i++) {
+    const pa = parasA[i];
+    const setA = trigramSetsA[i];
+    if (!pa || !setA) continue;
     let bestIdx = -1;
     let bestSim = 0;
     for (let j = 0; j < parasB.length; j++) {
       if (matchedB.has(j)) continue;
       const pb = parasB[j];
-      if (!pb) continue;
+      const setB = trigramSetsB[j];
+      if (!pb || !setB) continue;
       if (pa.norm === pb.norm) {
         bestIdx = j;
         bestSim = 1;
         break;
       }
-      const sim = trigramJaccard(pa.text, pb.text);
+      const sim = jaccardFromSets(setA, setB, Math.max(0.35, bestSim));
       if (sim > bestSim) {
         bestSim = sim;
         bestIdx = j;
@@ -481,15 +796,22 @@ export function extractFiguresAndTables(fullText: string): ExtractedCaption[] {
   return items;
 }
 
-/** 上传新论文时自动扫描库内全部文献，检测语义重复/版本演进（如 v1 vs v7） */
+/** 上传新论文时自动扫描库内全部文献，复用预计算指纹以毫秒级检测语义重复/版本演进 */
 export function findDuplicateInLibrary(
   candidate: PaperInput,
   existingPapers: PaperInput[],
 ): DuplicateMatch | null {
+  const candidateWithFp: PaperInput = candidate.fingerprint
+    ? candidate
+    : {
+        ...candidate,
+        fingerprint: computePaperFingerprint(candidate.title, candidate.text, candidate.arxivId),
+      };
+
   let best: DuplicateMatch | null = null;
   for (const existing of existingPapers) {
-    if (existing.id === candidate.id) continue;
-    const diff = comparePaperVersions(existing, candidate);
+    if (existing.id === candidateWithFp.id) continue;
+    const diff = comparePaperVersions(existing, candidateWithFp);
     if (!diff.isSameWork) continue;
     if (!best || diff.textSimilarity > best.diff.textSimilarity) {
       best = {

@@ -1,37 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { parseArxivId, type DuplicateMatch } from '@scholarweave/research-engine';
-import { parsePdfBuffer } from '../lib/pdf-parser';
-import { useWorkspace } from '../lib/workspace-store';
+import {
+  extractPaperMetadata,
+  formatAcademicCitation,
+  parseArxivId,
+  type DuplicateMatch,
+} from '@scholarweave/research-engine';
+import { parsePdfInWorker } from '../lib/research-worker-client';
+import { useLibrary, useStudioUi } from '../lib/workspace-store';
 import { fetchAndParseArxivPdf } from './arxiv-pdf-loader';
-
-function buildBibtexEntry(paper: {
-  id: string;
-  title: string;
-  arxivId?: string;
-  year?: number;
-}): string {
-  const year = paper.year ?? new Date().getFullYear();
-  const slug =
-    paper.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, ' ')
-      .trim()
-      .split(/\s+/)
-      .slice(0, 2)
-      .join('') ||
-    paper.id.replace(/[^a-z0-9]/gi, '').slice(0, 12) ||
-    'paper';
-  const citeKey = `${slug}${year}`;
-  const cleanTitle = paper.title.replace(/[{}]/g, '');
-  const lines = [`@article{${citeKey},`, `  title = {${cleanTitle}},`, `  year = {${year}},`];
-  if (paper.arxivId) {
-    lines.push(`  eprint = {${paper.arxivId}},`);
-    lines.push(`  archivePrefix = {arXiv},`);
-    lines.push(`  url = {https://arxiv.org/abs/${paper.arxivId}},`);
-  }
-  lines.push('}');
-  return lines.join('\n');
-}
 
 interface SourcesRailProps {
   onAttachCsv?: (csv: { name: string; content: string }) => void;
@@ -47,8 +23,8 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
     setActivePaperId,
     addPaper,
     removePaper,
-    setStudioTab,
-  } = useWorkspace();
+  } = useLibrary();
+  const { setStudioTab } = useStudioUi();
 
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -67,8 +43,18 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
     };
   }, []);
 
-  function handleCopyBibtex(paper: { id: string; title: string; arxivId?: string; year?: number }) {
-    const bib = buildBibtexEntry(paper);
+  function handleCopyBibtex(paper: {
+    id: string;
+    title: string;
+    arxivId?: string;
+    year?: number;
+    text?: string;
+  }) {
+    const meta = extractPaperMetadata(paper.text ?? '', paper.title, paper.arxivId);
+    const bib = formatAcademicCitation(
+      { ...meta, year: paper.year ?? meta.year },
+      'bibtex',
+    );
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(bib).catch(() => {});
     }
@@ -94,7 +80,7 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
         setBusyMsg(`正在解析 ${file.name}…`);
         try {
           const rawBuf = await file.arrayBuffer();
-          const parsed = await parsePdfBuffer(rawBuf, {
+          const parsed = await parsePdfInWorker(rawBuf, {
             label: file.name,
             maxPages: 600,
             enableOcr: true,

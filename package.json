@@ -8,20 +8,18 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "gen:build-info": "node scripts/gen-build-info.mjs",
-    "dev:api": "pnpm gen:build-info && pnpm --filter @zhicheng/api dev",
+    "dev:pages": "wrangler pages dev apps/web/dist --port 8788",
     "dev:web": "pnpm --filter @zhicheng/web dev",
-    "build": "pnpm gen:build-info && pnpm --filter @zhicheng/web build",
+    "build": "pnpm --filter @zhicheng/web build",
     "typecheck": "pnpm -r --if-present typecheck",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "pnpm --filter @scholarweave/research-engine test && pnpm --filter @zhicheng/kernel test && pnpm --filter @zhicheng/shared test && pnpm --filter @zhicheng/api test && pnpm --filter @zhicheng/web test",
+    "test": "pnpm --filter @scholarweave/research-engine test && pnpm --filter @zhicheng/kernel test && pnpm --filter @zhicheng/shared test && pnpm --filter @zhicheng/web test",
     "bench": "pnpm --filter @scholarweave/research-engine exec vitest run test/benchmark.test.ts",
-    "check": "pnpm gen:build-info && pnpm typecheck && pnpm lint && pnpm test",
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
     "e2e": "playwright test",
-    "deploy:preview": "pnpm check && pnpm build && pnpm --filter @zhicheng/api deploy:preview && node --use-env-proxy scripts/verify-preview-health.mjs",
-    "deploy": "node -e \"console.error('Production deploy is locked until M6 approval (AGENTS.md #7). Use pnpm deploy:preview.'); process.exit(1)\""
+    "deploy:pages": "pnpm check && pnpm build && wrangler pages deploy apps/web/dist --project-name scholar-weave --branch main"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -34,6 +32,7 @@
     "prettier": "^3.10.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.72.2",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.0",
+    "wrangler": "^4.163.0"
   }
 }

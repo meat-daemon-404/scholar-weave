@@ -1,6 +1,6 @@
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useEffect, type ReactNode } from 'react';
-import { useWorkspace, type StudioTab } from '../lib/workspace-store';
+import { useRuntime, useStudioUi, type StudioTab } from '../lib/workspace-store';
 import { ThemeSegmentedControl } from './ThemeSegmentedControl';
 
 const STUDIO_NAV: Array<{ id: StudioTab; label: string }> = [
@@ -18,15 +18,8 @@ interface AppShellProps {
 export function AppShell({ children }: AppShellProps) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const navigate = useNavigate();
-  const {
-    llmConfig,
-    serverLlm,
-    studioTab,
-    setStudioTab,
-    setStudioExpanded,
-    openModelSettings,
-    auditLogs,
-  } = useWorkspace();
+  const { studioTab, setStudioTab, setStudioExpanded, openModelSettings } = useStudioUi();
+  const { llmConfig, serverLlm, auditLogs } = useRuntime();
 
   const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
   const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;

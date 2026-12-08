@@ -5,58 +5,49 @@ import {
   createRouter,
   redirect,
 } from '@tanstack/react-router';
-import { AuthenticatedLayout } from './components/AuthenticatedLayout';
-import { LoginPage } from './routes/LoginPage';
+import { AppShell } from './components/AppShell';
 import { ResearchHomePage } from './routes/ResearchHomePage';
 
 const rootRoute = createRootRoute({
-  component: () => <Outlet />,
-});
-
-const loginRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/login',
-  component: LoginPage,
-});
-
-const protectedLayoutRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  id: 'protected',
-  component: AuthenticatedLayout,
+  component: () => (
+    <AppShell>
+      <Outlet />
+    </AppShell>
+  ),
 });
 
 const indexRoute = createRoute({
-  getParentRoute: () => protectedLayoutRoute,
+  getParentRoute: () => rootRoute,
   path: '/',
   component: () => <ResearchHomePage />,
 });
 
 const ingestRoute = createRoute({
-  getParentRoute: () => protectedLayoutRoute,
+  getParentRoute: () => rootRoute,
   path: '/ingest',
   component: () => <ResearchHomePage initialStudioTab="dedup" initialExpanded />,
 });
 
 const readerRoute = createRoute({
-  getParentRoute: () => protectedLayoutRoute,
+  getParentRoute: () => rootRoute,
   path: '/reader',
   component: () => <ResearchHomePage initialStudioTab="reader" initialExpanded />,
 });
 
 const discoveryRoute = createRoute({
-  getParentRoute: () => protectedLayoutRoute,
+  getParentRoute: () => rootRoute,
   path: '/discovery',
   component: () => <ResearchHomePage initialStudioTab="graph" initialExpanded />,
 });
 
 const copilotRoute = createRoute({
-  getParentRoute: () => protectedLayoutRoute,
+  getParentRoute: () => rootRoute,
   path: '/copilot',
   component: () => <ResearchHomePage initialStudioTab="viz" initialExpanded />,
 });
 
 const planRoute = createRoute({
-  getParentRoute: () => protectedLayoutRoute,
+  getParentRoute: () => rootRoute,
   path: '/plan',
   beforeLoad: () => {
     throw redirect({ to: '/' });
@@ -64,15 +55,12 @@ const planRoute = createRoute({
 });
 
 const routeTree = rootRoute.addChildren([
-  loginRoute,
-  protectedLayoutRoute.addChildren([
-    indexRoute,
-    ingestRoute,
-    readerRoute,
-    discoveryRoute,
-    copilotRoute,
-    planRoute,
-  ]),
+  indexRoute,
+  ingestRoute,
+  readerRoute,
+  discoveryRoute,
+  copilotRoute,
+  planRoute,
 ]);
 
 export const router = createRouter({

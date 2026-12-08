@@ -11,9 +11,6 @@ export default tseslint.config(
       '**/dist/**',
       '**/.wrangler/**',
       '**/coverage/**',
-      'apps/api/drizzle/**',
-      'apps/api/worker-configuration.d.ts',
-      'apps/api/src/build-info.generated.ts',
       'playwright-report/**',
       'test-results/**',
     ],
@@ -95,7 +92,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['apps/api/**/*.ts'],
+    files: ['apps/web/functions/**/*.ts'],
     languageOptions: {
       globals: globals.serviceworker,
     },

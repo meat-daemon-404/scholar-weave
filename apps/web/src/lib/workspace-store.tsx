@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -12,24 +13,28 @@ import {
   DEMO_PAPER_V7,
   DEMO_TEXTBOOK_EXCERPT,
   SEED_RESEARCH_ANTIBODIES,
+  buildChunkSearchIndex,
+  computePaperFingerprint,
   extractFiguresAndTables,
   extractOutlineTree,
-  findDuplicateInLibrary,
   hierarchicalChunk,
+  searchChunksIndexed,
+  type ChunkSearchIndex,
   type DuplicateMatch,
   type ExtractedCaption,
   type HierarchicalChunk,
   type OutlineNode,
+  type PaperFingerprint,
   type PdfPage,
   type ResearchAntibody,
 } from '@scholarweave/research-engine';
 import {
-  deletePaperDocument,
-  deletePdfBinary,
-  loadAllPaperDocuments,
-  savePaperDocument,
-  savePdfBinary,
+  deletePaperAll,
+  loadPaperMetaList,
+  loadPaperPages,
+  savePaperColdHot,
 } from './pdf-idb';
+import { analyzePaperInWorker } from './research-worker-client';
 
 export interface WorkspacePaper {
   id: string;
@@ -42,6 +47,7 @@ export interface WorkspacePaper {
   outline: OutlineNode[];
   captions: ExtractedCaption[];
   chunks: HierarchicalChunk[];
+  fingerprint?: PaperFingerprint;
   mathLines: number;
   ocrPagesRun: number;
   hasBinary: boolean;
@@ -202,6 +208,7 @@ function makeSeedPaper(
     outline: extractOutlineTree(text),
     captions: extractFiguresAndTables(text),
     chunks,
+    fingerprint: computePaperFingerprint(title, text, opts.arxivId),
     mathLines: chunks.filter((c) => c.hasMath).length,
     ocrPagesRun: 0,
     hasBinary: false,
@@ -246,13 +253,15 @@ function safeWriteJson(key: string, val: unknown): void {
   }
 }
 
-interface WorkspaceContextValue {
+export interface LibraryContextValue {
   papers: WorkspacePaper[];
   activePaperId: string;
   activePaper: WorkspacePaper;
   allChunks: HierarchicalChunk[];
+  chunkIndex: ChunkSearchIndex;
   selectedPaperIds: string[];
   selectedChunks: HierarchicalChunk[];
+  searchSelectedChunks: (query: string, topK?: number) => ReturnType<typeof searchChunksIndexed>;
   togglePaperSelection: (id: string) => void;
   setActivePaperId: (id: string) => void;
   addPaper: (
@@ -260,6 +269,9 @@ interface WorkspaceContextValue {
     binary?: ArrayBuffer,
   ) => Promise<{ paper: WorkspacePaper; duplicate: DuplicateMatch | null }>;
   removePaper: (id: string) => Promise<void>;
+}
+
+export interface StudioUiContextValue {
   activeCitationTarget: CitationTarget | null;
   setActiveCitationTarget: (target: CitationTarget | null) => void;
   openCitationInReader: (target: CitationTarget) => void;
@@ -270,6 +282,9 @@ interface WorkspaceContextValue {
   openModelSettings: () => void;
   studioExpanded: boolean;
   setStudioExpanded: (expanded: boolean) => void;
+}
+
+export interface RuntimeContextValue {
   antibodies: ResearchAntibody[];
   addAntibody: (ab: ResearchAntibody) => void;
   removeAntibody: (id: string) => void;
@@ -284,7 +299,13 @@ interface WorkspaceContextValue {
   clearAuditLogs: () => void;
 }
 
-const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+export type WorkspaceContextValue = LibraryContextValue &
+  StudioUiContextValue &
+  RuntimeContextValue;
+
+const LibraryContext = createContext<LibraryContextValue | null>(null);
+const StudioUiContext = createContext<StudioUiContextValue | null>(null);
+const RuntimeContext = createContext<RuntimeContextValue | null>(null);
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [papers, setPapers] = useState<WorkspacePaper[]>(SEED_PAPERS);
@@ -326,12 +347,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     safeReadJson<PromptAuditRecord[]>(STORAGE_KEYS.audits, []),
   );
 
-  // Hydrate full lossless documents from IndexedDB v2 before enabling writes
+  // Hydrate hot-path metadata from IndexedDB v3 (zero heavy pages[] eager load)
   useEffect(() => {
     let cancelled = false;
     async function hydrateFromIdb() {
       try {
-        const stored = await loadAllPaperDocuments<WorkspacePaper>();
+        const stored = await loadPaperMetaList<WorkspacePaper>();
         if (cancelled) return;
         if (stored.length > 0) {
           const sorted = stored
@@ -417,7 +438,27 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [papers, activePaperId],
   );
 
+  // Lazy-load cold pages[] & full text from IDB v3 LRU when opening an active paper
+  const activePaperHasPages = Boolean(activePaper.pages && activePaper.pages.length > 0);
+  useEffect(() => {
+    if (activePaperHasPages) return;
+    let cancelled = false;
+    void loadPaperPages(activePaper.id).then((cold) => {
+      if (cancelled || !cold) return;
+      setPapers((prev) =>
+        prev.map((p) =>
+          p.id === cold.id ? { ...p, text: cold.text, pages: cold.pages } : p,
+        ),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePaper.id, activePaperHasPages]);
+
   const allChunks = useMemo(() => papers.flatMap((p) => p.chunks), [papers]);
+
+  const chunkIndex = useMemo(() => buildChunkSearchIndex(allChunks), [allChunks]);
 
   const selectedChunks = useMemo(() => {
     const selectedSet = new Set(selectedPaperIds);
@@ -425,137 +466,233 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return (scoped.length > 0 ? scoped : papers).flatMap((p) => p.chunks);
   }, [papers, selectedPaperIds]);
 
-  function togglePaperSelection(id: string) {
+  const searchSelectedChunks = useCallback(
+    (query: string, topK = 5) =>
+      searchChunksIndexed(chunkIndex, query, {
+        topK,
+        paperIds: selectedPaperIds.length > 0 ? selectedPaperIds : undefined,
+      }),
+    [chunkIndex, selectedPaperIds],
+  );
+
+  const papersRef = useRef(papers);
+  useEffect(() => {
+    papersRef.current = papers;
+  }, [papers]);
+
+  const togglePaperSelection = useCallback((id: string) => {
     setSelectedPaperIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
-  }
+  }, []);
 
-  function openCitationInReader(target: CitationTarget) {
+  const openCitationInReader = useCallback((target: CitationTarget) => {
     setActivePaperId(target.paperId);
     setActiveCitationTarget(target);
     setStudioTab('reader');
-  }
+  }, []);
 
-  async function addPaper(
-    input: Omit<WorkspacePaper, 'outline' | 'captions' | 'chunks' | 'addedAt'>,
-    binary?: ArrayBuffer,
-  ): Promise<{ paper: WorkspacePaper; duplicate: DuplicateMatch | null }> {
-    const chunks = hierarchicalChunk(input.id, input.text);
-    const fullPaper: WorkspacePaper = {
-      ...input,
-      pages: input.pages ?? buildPagesFromText(input.text),
-      outline: extractOutlineTree(input.text),
-      captions: extractFiguresAndTables(input.text),
-      chunks,
-      addedAt: new Date().toISOString(),
-    };
+  const addPaper = useCallback(
+    async (
+      input: Omit<WorkspacePaper, 'outline' | 'captions' | 'chunks' | 'addedAt'>,
+      binary?: ArrayBuffer,
+    ): Promise<{ paper: WorkspacePaper; duplicate: DuplicateMatch | null }> => {
+      const analyzed = await analyzePaperInWorker(
+        { id: input.id, title: input.title, arxivId: input.arxivId, text: input.text },
+        papersRef.current.map((p) => ({
+          id: p.id,
+          title: p.title,
+          arxivId: p.arxivId,
+          text: p.text,
+          fingerprint: p.fingerprint,
+        })),
+      );
 
-    const duplicate = findDuplicateInLibrary(
-      { id: fullPaper.id, title: fullPaper.title, arxivId: fullPaper.arxivId, text: fullPaper.text },
-      papers.map((p) => ({ id: p.id, title: p.title, arxivId: p.arxivId, text: p.text })),
-    );
+      const fullPaper: WorkspacePaper = {
+        ...input,
+        pages: input.pages ?? buildPagesFromText(input.text),
+        outline: analyzed.outline,
+        captions: analyzed.captions,
+        chunks: analyzed.chunks,
+        fingerprint: analyzed.fingerprint,
+        addedAt: new Date().toISOString(),
+      };
 
-    if (binary) {
-      await savePdfBinary(fullPaper.id, binary);
-    }
-    await savePaperDocument(fullPaper.id, fullPaper);
+      await savePaperColdHot(fullPaper, binary);
 
-    hydratedRef.current = true;
-    setPapers((prev) => [fullPaper, ...prev.filter((p) => p.id !== fullPaper.id)]);
-    setSelectedPaperIds((prev) =>
-      prev.includes(fullPaper.id) ? prev : [fullPaper.id, ...prev],
-    );
-    setActivePaperId(fullPaper.id);
-    return { paper: fullPaper, duplicate };
-  }
+      hydratedRef.current = true;
+      setPapers((prev) => [fullPaper, ...prev.filter((p) => p.id !== fullPaper.id)]);
+      setSelectedPaperIds((prev) =>
+        prev.includes(fullPaper.id) ? prev : [fullPaper.id, ...prev],
+      );
+      setActivePaperId(fullPaper.id);
+      return { paper: fullPaper, duplicate: analyzed.duplicate };
+    },
+    [],
+  );
 
-  async function removePaper(id: string): Promise<void> {
-    await deletePdfBinary(id);
-    await deletePaperDocument(id);
+  const removePaper = useCallback(async (id: string): Promise<void> => {
+    await deletePaperAll(id);
     setPapers((prev) => {
       const next = prev.filter((p) => p.id !== id);
       return next.length > 0 ? next : SEED_PAPERS;
     });
     setSelectedPaperIds((prev) => prev.filter((item) => item !== id));
-  }
+  }, []);
 
-  function addAntibody(ab: ResearchAntibody) {
+  const addAntibody = useCallback((ab: ResearchAntibody) => {
     setAntibodies((prev) => [ab, ...prev.filter((item) => item.id !== ab.id)]);
-  }
+  }, []);
 
-  function removeAntibody(id: string) {
+  const removeAntibody = useCallback((id: string) => {
     setAntibodies((prev) => prev.filter((item) => item.id !== id));
-  }
+  }, []);
 
-  function resetAntibodies() {
+  const resetAntibodies = useCallback(() => {
     setAntibodies(SEED_RESEARCH_ANTIBODIES);
-  }
+  }, []);
 
-  function setLlmConfig(cfg: LlmConfig) {
+  const setLlmConfig = useCallback((cfg: LlmConfig) => {
     setLlmConfigState(cfg);
-  }
+  }, []);
 
-  function setResearchProfile(next: ResearchProfile) {
+  const setResearchProfile = useCallback((next: ResearchProfile) => {
     setResearchProfileState(next);
-  }
+  }, []);
 
-  function appendAuditLog(record: PromptAuditRecord) {
+  const appendAuditLog = useCallback((record: PromptAuditRecord) => {
     setAuditLogs((prev) => [record, ...prev].slice(0, 40));
-  }
+  }, []);
 
-  function clearAuditLogs() {
+  const clearAuditLogs = useCallback(() => {
     setAuditLogs([]);
-  }
+  }, []);
 
-  function openModelSettings() {
+  const openModelSettings = useCallback(() => {
     setAuditSubTab('llm');
     setStudioTab('audit');
-  }
+  }, []);
 
-  const value: WorkspaceContextValue = {
-    papers,
-    activePaperId: activePaper.id,
-    activePaper,
-    allChunks,
-    selectedPaperIds,
-    selectedChunks,
-    togglePaperSelection,
-    setActivePaperId,
-    addPaper,
-    removePaper,
-    activeCitationTarget,
-    setActiveCitationTarget,
-    openCitationInReader,
-    studioTab,
-    setStudioTab,
-    auditSubTab,
-    setAuditSubTab,
-    openModelSettings,
-    studioExpanded,
-    setStudioExpanded,
-    antibodies,
-    addAntibody,
-    removeAntibody,
-    resetAntibodies,
-    llmConfig,
-    setLlmConfig,
-    serverLlm,
-    researchProfile,
-    setResearchProfile,
-    auditLogs,
-    appendAuditLog,
-    clearAuditLogs,
-  };
+  const libraryValue = useMemo<LibraryContextValue>(
+    () => ({
+      papers,
+      activePaperId: activePaper.id,
+      activePaper,
+      allChunks,
+      chunkIndex,
+      selectedPaperIds,
+      selectedChunks,
+      searchSelectedChunks,
+      togglePaperSelection,
+      setActivePaperId,
+      addPaper,
+      removePaper,
+    }),
+    [
+      papers,
+      activePaper,
+      allChunks,
+      chunkIndex,
+      selectedPaperIds,
+      selectedChunks,
+      searchSelectedChunks,
+      togglePaperSelection,
+      addPaper,
+      removePaper,
+    ],
+  );
 
-  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
+  const studioUiValue = useMemo<StudioUiContextValue>(
+    () => ({
+      activeCitationTarget,
+      setActiveCitationTarget,
+      openCitationInReader,
+      studioTab,
+      setStudioTab,
+      auditSubTab,
+      setAuditSubTab,
+      openModelSettings,
+      studioExpanded,
+      setStudioExpanded,
+    }),
+    [
+      activeCitationTarget,
+      openCitationInReader,
+      studioTab,
+      auditSubTab,
+      openModelSettings,
+      studioExpanded,
+    ],
+  );
+
+  const runtimeValue = useMemo<RuntimeContextValue>(
+    () => ({
+      antibodies,
+      addAntibody,
+      removeAntibody,
+      resetAntibodies,
+      llmConfig,
+      setLlmConfig,
+      serverLlm,
+      researchProfile,
+      setResearchProfile,
+      auditLogs,
+      appendAuditLog,
+      clearAuditLogs,
+    }),
+    [
+      antibodies,
+      addAntibody,
+      removeAntibody,
+      resetAntibodies,
+      llmConfig,
+      setLlmConfig,
+      serverLlm,
+      researchProfile,
+      setResearchProfile,
+      auditLogs,
+      appendAuditLog,
+      clearAuditLogs,
+    ],
+  );
+
+  return (
+    <LibraryContext.Provider value={libraryValue}>
+      <StudioUiContext.Provider value={studioUiValue}>
+        <RuntimeContext.Provider value={runtimeValue}>{children}</RuntimeContext.Provider>
+      </StudioUiContext.Provider>
+    </LibraryContext.Provider>
+  );
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function useLibrary(): LibraryContextValue {
+  const ctx = useContext(LibraryContext);
+  if (!ctx) throw new Error('useLibrary must be used inside WorkspaceProvider');
+  return ctx;
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function useStudioUi(): StudioUiContextValue {
+  const ctx = useContext(StudioUiContext);
+  if (!ctx) throw new Error('useStudioUi must be used inside WorkspaceProvider');
+  return ctx;
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function useRuntime(): RuntimeContextValue {
+  const ctx = useContext(RuntimeContext);
+  if (!ctx) throw new Error('useRuntime must be used inside WorkspaceProvider');
+  return ctx;
 }
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function useWorkspace(): WorkspaceContextValue {
-  const ctx = useContext(WorkspaceContext);
-  if (!ctx) {
-    throw new Error('useWorkspace must be used inside WorkspaceProvider');
-  }
-  return ctx;
+  const library = useLibrary();
+  const studioUi = useStudioUi();
+  const runtime = useRuntime();
+  return useMemo(
+    () => ({ ...library, ...studioUi, ...runtime }),
+    [library, studioUi, runtime],
+  );
 }

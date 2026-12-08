@@ -19,6 +19,8 @@ export function onRequestGet(context?: { env?: Record<string, string | undefined
         'arxiv-pdf-proxy',
         'react-tool-calling',
         'model-probe',
+        'edge-cache',
+        'stream-abort',
       ],
       defaultLlmConfigured,
       defaultModel,

@@ -1,21 +1,59 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  answerQuestionFromCorpus,
+  Fragment,
+  Suspense,
+  lazy,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import {
   distillResearchAntibody,
+  extractPremiseClaims,
   parseArxivId,
   recallImmuneMemory,
-  searchChunks,
   verifyClaimAgainstSources,
   type ResearchAntibody,
 } from '@scholarweave/research-engine';
 import { SourcesRail } from '../components/SourcesRail';
-import { StudioAuditPanel } from '../components/StudioAuditPanel';
-import { parsePdfBuffer } from '../lib/pdf-parser';
-import { useWorkspace, type StudioTab } from '../lib/workspace-store';
-import { CopilotVizPage } from './CopilotVizPage';
-import { DiscoveryGraphPage } from './DiscoveryGraphPage';
-import { IngestDedupPage } from './IngestDedupPage';
-import { ReaderRagPage } from './ReaderRagPage';
+import { parsePdfInWorker } from '../lib/research-worker-client';
+import {
+  useLibrary,
+  useRuntime,
+  useStudioUi,
+  type CitationTarget,
+  type StudioTab,
+} from '../lib/workspace-store';
+
+// Strict React.lazy code-splitting for all 5 collapsed-by-default Studio panes
+const LazyReaderRagPage = lazy(() =>
+  import('./ReaderRagPage').then((m) => ({ default: m.ReaderRagPage })),
+);
+const LazyIngestDedupPage = lazy(() =>
+  import('./IngestDedupPage').then((m) => ({ default: m.IngestDedupPage })),
+);
+const LazyDiscoveryGraphPage = lazy(() =>
+  import('./DiscoveryGraphPage').then((m) => ({ default: m.DiscoveryGraphPage })),
+);
+const LazyCopilotVizPage = lazy(() =>
+  import('./CopilotVizPage').then((m) => ({ default: m.CopilotVizPage })),
+);
+const LazyStudioAuditPanel = lazy(() =>
+  import('../components/StudioAuditPanel').then((m) => ({ default: m.StudioAuditPanel })),
+);
+
+function StudioPaneSkeleton() {
+  return (
+    <div className="flex flex-col gap-3 p-2">
+      <div className="h-6 w-40 animate-pulse rounded-lg bg-surface-1" />
+      <div className="h-28 w-full animate-pulse rounded-2xl bg-surface-1" />
+      <div className="h-44 w-full animate-pulse rounded-2xl bg-surface-1" />
+    </div>
+  );
+}
 
 interface TraceStep {
   index: number;
@@ -68,23 +106,6 @@ function createTurnId(count: number): string {
   return `turn-${Date.now()}-${count}`;
 }
 
-/**
- * 动态提取用户输入中的数值断言或 [n] 引用断言，取代硬编码 '99.7' 探针。
- * 忽略裸 arXiv ID（如 1706.03762v7）与单独的年份（2014/2025）。
- */
-function extractDynamicPremiseClaim(goal: string): string | undefined {
-  const cleaned = goal.replace(/\b\d{4}\.\d{4,5}(?:v\d+)?\b/gi, ' ');
-  const hasBracketCitation = /\[\s*\d{1,3}(?:\s*[-,，]\s*\d{1,3})*\s*\]/.test(cleaned);
-  const metricMatches = cleaned.match(
-    /\b\d+(?:\.\d+)?\s*(?:%|BLEU|TPU|TPUs|GPU|GPUs|H100|A100|hours?|小时|块|层|倍|M|B|K|ms|s|GB|TB|epochs?|steps?|params?|参数)\b/gi,
-  );
-  const decimalMatches = cleaned.match(/\b\d+\.\d+\b/g);
-  if (hasBracketCitation || (metricMatches && metricMatches.length > 0) || (decimalMatches && decimalMatches.length > 0)) {
-    return goal;
-  }
-  return undefined;
-}
-
 function renderAnswerWithCitations(text: string): ReactNode[] {
   const parts = text.split(/(\[[^\]\n]{1,64}\])/g);
   return parts.map((part, idx) => {
@@ -102,13 +123,13 @@ function renderAnswerWithCitations(text: string): ReactNode[] {
   });
 }
 
-function renderStructuredAnswer(text: string, streaming: boolean): ReactNode {
-  const lines = text.split('\n');
+function renderParagraphBlock(block: string, showCursor: boolean): ReactNode {
+  const lines = block.split('\n');
   return (
-    <div className="flex flex-col gap-1.5 text-[14.5px] leading-[1.68] text-ink">
+    <div className="flex flex-col gap-1.5">
       {lines.map((line, idx) => {
         const isLast = idx === lines.length - 1;
-        if (!line.trim()) return <div key={idx} className="h-1" />;
+        if (!line.trim()) return null;
         const leadMatch = line.match(
           /^((?:\d+\.\s*|[-•]\s*)?[\u4e00-\u9fa5A-Za-z0-9_/·\s]{2,18}：)(.*)$/,
         );
@@ -122,7 +143,7 @@ function renderStructuredAnswer(text: string, streaming: boolean): ReactNode {
             ) : (
               renderAnswerWithCitations(line)
             )}
-            {isLast && streaming && (
+            {isLast && showCursor && (
               <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-accent align-middle" />
             )}
           </p>
@@ -131,6 +152,39 @@ function renderStructuredAnswer(text: string, streaming: boolean): ReactNode {
     </div>
   );
 }
+
+/**
+ * 段落级增量缓存渲染器：按 `\n\n` 切分，已封口的前置段落用 `useMemo` 缓存，
+ * 流式输出时仅解析最后一个活动段落，将复杂度从 O(T^2) 降至 O(T)。
+ */
+const IncrementalAnswerView = memo(function IncrementalAnswerView({
+  text,
+  streaming,
+}: {
+  text: string;
+  streaming: boolean;
+}) {
+  const blocks = useMemo(() => text.split(/\n{2,}/), [text]);
+  const sealedKey = blocks.length > 1 ? blocks.slice(0, -1).join('\n\n') : '';
+  const activeBlock = blocks[blocks.length - 1] ?? '';
+
+  const sealedNodes = useMemo(() => {
+    if (!sealedKey) return null;
+    const sealed = sealedKey.split(/\n{2,}/);
+    return sealed.map((blk, i) => <Fragment key={i}>{renderParagraphBlock(blk, false)}</Fragment>);
+  }, [sealedKey]);
+
+  return (
+    <div className="flex flex-col gap-2.5 text-[14.5px] leading-[1.68] text-ink">
+      {sealedNodes}
+      {activeBlock.trim().length > 0 ? (
+        renderParagraphBlock(activeBlock, streaming)
+      ) : streaming ? (
+        <span className="inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-accent" />
+      ) : null}
+    </div>
+  );
+});
 
 function getTimelineDotClass(phase: string, passed?: boolean): string {
   switch (phase) {
@@ -147,6 +201,141 @@ function getTimelineDotClass(phase: string, passed?: boolean): string {
       return 'bg-ink-3';
   }
 }
+
+interface TurnCardProps {
+  turn: ChatTurn;
+  isCopied: boolean;
+  onCopy: (turnId: string, text: string) => void;
+  onOpenCitation: (target: CitationTarget) => void;
+}
+
+const TurnCard = memo(function TurnCard({
+  turn,
+  isCopied,
+  onCopy,
+  onOpenCitation,
+}: TurnCardProps) {
+  const [traceOpen, setTraceOpen] = useState(false);
+  const [reasoningOpen, setReasoningOpen] = useState(false);
+  const hasBlocked = turn.blockedNumbers.length > 0 || turn.blockedCitations.length > 0;
+
+  return (
+    <div className="sw-turn-item sw-enter flex flex-col gap-3">
+      <div className="max-w-[85%] self-end rounded-3xl bg-surface-1 px-4 py-2.5 text-[14px] text-ink">
+        {turn.goal}
+      </div>
+
+      <div className="flex flex-col gap-2.5">
+        <div className="rounded-2xl bg-surface-1 px-3.5 py-2.5">
+          <button
+            type="button"
+            onClick={() => setTraceOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 bg-transparent p-0 text-left text-xs text-ink-2"
+          >
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-ink tabular-nums">
+                {turn.streaming ? '正在推理与核验…' : `${turn.steps.length} 步溯源轨迹`}
+              </span>
+              <span className="rounded-full bg-card px-2 py-0.5 font-mono text-[10px] text-ink-2">
+                {turn.modelUsed}
+              </span>
+              {turn.recalledAntibodies.length > 0 && (
+                <span className="rounded-full bg-gold-wash px-2 py-0.5 text-[11px] font-medium text-gold-ink tabular-nums">
+                  免疫 {turn.recalledAntibodies.length} 条
+                </span>
+              )}
+              <span
+                className={
+                  !hasBlocked
+                    ? 'rounded-full bg-ok-wash px-2 py-0.5 text-[11px] font-medium text-ok-ink'
+                    : 'rounded-full bg-danger-wash px-2 py-0.5 text-[11px] font-medium text-danger'
+                }
+              >
+                {!hasBlocked
+                  ? '核验通过'
+                  : `拦截未证实项 (${[...turn.blockedNumbers, ...turn.blockedCitations].join(', ')})`}
+              </span>
+            </span>
+            <span className="shrink-0 text-ink-3">{traceOpen ? '收起 ▲' : '展开 ▼'}</span>
+          </button>
+
+          {traceOpen && (
+            <ol className="relative mt-3 mb-0 flex list-none flex-col gap-2 pl-4 text-xs text-ink-2">
+              <span aria-hidden="true" className="absolute bottom-2 left-[5px] top-2 w-px bg-line" />
+              {turn.steps.map((step) => (
+                <li key={step.index} className="relative leading-relaxed">
+                  <span
+                    aria-hidden="true"
+                    className={`absolute -left-4 top-[5px] h-2.5 w-2.5 rounded-full ring-2 ring-surface-1 ${getTimelineDotClass(
+                      step.phase,
+                      step.passed,
+                    )}`}
+                  />
+                  <strong className="font-semibold text-ink">{step.title}：</strong>
+                  <span>{step.detail}</span>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+
+        {turn.reasoningText.trim().length > 0 && (
+          <div className="rounded-2xl bg-surface-1 px-3.5 py-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setReasoningOpen((v) => !v)}
+              className="flex w-full items-center justify-between bg-transparent p-0 text-left text-ink-2 hover:text-ink"
+            >
+              <span className="font-medium">深度思考过程</span>
+              <span className="text-[11px] text-ink-3">{reasoningOpen ? '收起 ▲' : '展开 ▼'}</span>
+            </button>
+            {reasoningOpen && (
+              <div className="mt-2 max-h-52 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-ink-2">
+                {turn.reasoningText}
+              </div>
+            )}
+          </div>
+        )}
+
+        <IncrementalAnswerView text={turn.renderedAnswer} streaming={turn.streaming} />
+
+        {/* 0ms 乐观渲染本地溯源胶囊（点击立即在右侧打开 Reader 高亮原文行） */}
+        {(turn.evidenceSnippets.length > 0 || !turn.streaming) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {turn.evidenceSnippets.map((ev, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => onOpenCitation(ev)}
+                  className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-1 font-mono text-[10.5px] font-medium text-accent transition-opacity hover:opacity-85"
+                >
+                  <span>
+                    [P.{ev.page} · {ev.section}]
+                  </span>
+                  <span>↗</span>
+                </button>
+              ))}
+            </div>
+            {!turn.streaming && (
+              <button
+                type="button"
+                onClick={() => onCopy(turn.id, turn.renderedAnswer)}
+                className={
+                  isCopied
+                    ? 'rounded-full bg-ok-wash px-3 py-1 font-medium text-ok-ink'
+                    : 'rounded-full bg-surface-1 px-3 py-1 font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink'
+                }
+              >
+                {isCopied ? '已复制 ✓' : '复制回答'}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
 
 const STUDIO_TITLES: Record<StudioTab, string> = {
   reader: '原件精读',
@@ -165,29 +354,21 @@ export function ResearchHomePage({
   initialStudioTab,
   initialExpanded = false,
 }: ResearchHomePageProps) {
+  const { papers, selectedPaperIds, selectedChunks, searchSelectedChunks, addPaper } = useLibrary();
   const {
-    papers,
-    selectedPaperIds,
-    selectedChunks,
     antibodies,
     addAntibody,
-    addPaper,
     llmConfig,
     serverLlm,
     researchProfile,
     appendAuditLog,
-    openCitationInReader,
-    studioTab,
-    setStudioTab,
-    studioExpanded,
-    setStudioExpanded,
-  } = useWorkspace();
+  } = useRuntime();
+  const { openCitationInReader, studioTab, setStudioTab, studioExpanded, setStudioExpanded } =
+    useStudioUi();
 
   const [input, setInput] = useState('');
   const [enableThinking, setEnableThinking] = useState(true);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
-  const [openTraceIds, setOpenTraceIds] = useState<Record<string, boolean>>({});
-  const [openReasoningIds, setOpenReasoningIds] = useState<Record<string, boolean>>({});
   const [attachedCsv, setAttachedCsv] = useState<{ name: string; content: string } | null>(null);
   const [quickUploadMsg, setQuickUploadMsg] = useState<string | null>(null);
   const [copiedTurnId, setCopiedTurnId] = useState<string | null>(null);
@@ -197,6 +378,46 @@ export function ResearchHomePage({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const turnsBottomRef = useRef<HTMLDivElement | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  // rAF 60fps batching buffers for SSE token stream
+  const deltaBufRef = useRef<Record<string, string>>({});
+  const reasoningBufRef = useRef<Record<string, string>>({});
+  const rafIdRef = useRef<number | null>(null);
+
+  const flushStreamBuffers = useCallback(() => {
+    rafIdRef.current = null;
+    const deltas = deltaBufRef.current;
+    const reasonings = reasoningBufRef.current;
+    const deltaKeys = Object.keys(deltas);
+    const reasoningKeys = Object.keys(reasonings);
+    if (deltaKeys.length === 0 && reasoningKeys.length === 0) return;
+
+    deltaBufRef.current = {};
+    reasoningBufRef.current = {};
+
+    setTurns((prev) =>
+      prev.map((t) => {
+        const d = deltas[t.id];
+        const r = reasonings[t.id];
+        if (!d && !r) return t;
+        return {
+          ...t,
+          renderedAnswer: d ? t.renderedAnswer + d : t.renderedAnswer,
+          reasoningText: r ? t.reasoningText + r : t.reasoningText,
+        };
+      }),
+    );
+  }, []);
+
+  const scheduleBufferFlush = useCallback(() => {
+    if (rafIdRef.current !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      rafIdRef.current = requestAnimationFrame(flushStreamBuffers);
+    } else {
+      flushStreamBuffers();
+    }
+  }, [flushStreamBuffers]);
 
   // Sync deep-linked routes (/reader, /ingest, /discovery, /copilot) cleanly
   useEffect(() => {
@@ -209,6 +430,10 @@ export function ResearchHomePage({
   useEffect(() => {
     return () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (rafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafIdRef.current);
+      }
+      abortControllerRef.current?.abort();
     };
   }, []);
 
@@ -218,7 +443,7 @@ export function ResearchHomePage({
     }
   }, [turns.length]);
 
-  function handleCopyAnswer(turnId: string, text: string) {
+  const handleCopyAnswer = useCallback((turnId: string, text: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).catch(() => {});
     }
@@ -227,7 +452,14 @@ export function ResearchHomePage({
     copyTimerRef.current = setTimeout(() => {
       setCopiedTurnId((prev) => (prev === turnId ? null : prev));
     }, 1800);
-  }
+  }, []);
+
+  const handleStopGeneration = useCallback(() => {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    flushStreamBuffers();
+    setTurns((prev) => prev.map((t) => (t.streaming ? { ...t, streaming: false } : t)));
+  }, [flushStreamBuffers]);
 
   async function handleQuickFileUpload(file: File | undefined) {
     if (!file) return;
@@ -242,7 +474,7 @@ export function ResearchHomePage({
       setQuickUploadMsg(`正在解析 ${file.name}…`);
       try {
         const rawBuf = await file.arrayBuffer();
-        const parsed = await parsePdfBuffer(rawBuf, {
+        const parsed = await parsePdfInWorker(rawBuf, {
           label: file.name,
           maxPages: 600,
           enableOcr: true,
@@ -285,12 +517,13 @@ export function ResearchHomePage({
     goal: string,
     systemPrompt: string,
     fallbackText: string,
+    signal: AbortSignal,
     callbacks: {
       onDelta: (delta: string) => void;
       onReasoning: (chunk: string) => void;
       onToolEvent: (ev: { name: string; status: string; args?: unknown; observation?: string }) => void;
     },
-  ): Promise<{ usedLlm: boolean; modelUsed: string; fullText: string; reasoning: string }> {
+  ): Promise<{ usedLlm: boolean; modelUsed: string; fullText: string; reasoning: string; aborted: boolean }> {
     const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
     const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
     if (!hasByok && !hasCloud) {
@@ -299,20 +532,26 @@ export function ResearchHomePage({
         modelUsed: 'deterministic-grounded',
         fullText: fallbackText,
         reasoning: '',
+        aborted: false,
       };
     }
+
+    let acc = '';
+    let reasoningAcc = '';
+    let mode: 'llm-grounded' | 'deterministic' = 'llm-grounded';
+    let modelUsed = hasByok ? llmConfig.model || 'deepseek-flash' : serverLlm.model;
 
     try {
       const resp = await fetch('/api/research/agent/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal,
         body: JSON.stringify({
           goal,
           systemPrompt,
           fallbackText,
-          enableReAct: llmConfig.enableReAct !== false,
+          enableReAct: llmConfig.enableReAct ?? true,
           enableThinking,
-          temperature: llmConfig.temperature ?? 0.2,
           llmConfig: hasByok ? llmConfig : undefined,
         }),
       });
@@ -323,16 +562,13 @@ export function ResearchHomePage({
           modelUsed: 'deterministic-fallback',
           fullText: fallbackText,
           reasoning: '',
+          aborted: false,
         };
       }
 
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
-      let acc = '';
-      let reasoningAcc = '';
-      let mode: 'llm-grounded' | 'deterministic' = 'llm-grounded';
-      let modelUsed = hasByok ? llmConfig.model || 'deepseek-flash' : serverLlm.model;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -377,16 +613,31 @@ export function ResearchHomePage({
       }
 
       if (acc.trim().length > 0) {
-        return { usedLlm: mode === 'llm-grounded', modelUsed, fullText: acc, reasoning: reasoningAcc };
+        return {
+          usedLlm: mode === 'llm-grounded',
+          modelUsed,
+          fullText: acc,
+          reasoning: reasoningAcc,
+          aborted: false,
+        };
       }
-    } catch {
-      // Fallback cleanly to deterministic output
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return {
+          usedLlm: true,
+          modelUsed,
+          fullText: acc || '（已停止生成）',
+          reasoning: reasoningAcc,
+          aborted: true,
+        };
+      }
     }
     return {
       usedLlm: false,
       modelUsed: 'deterministic-fallback',
       fullText: fallbackText,
       reasoning: '',
+      aborted: false,
     };
   }
 
@@ -395,9 +646,14 @@ export function ResearchHomePage({
     if (!trimmed) return;
     const t0 = nowPerfMs();
 
-    // Step 1: Fast (<10ms) local grounding over checked sources (zero artificial sleep, zero DEMO_* misfires)
+    // Cancel any previous in-flight generation
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    // Step 1: O(1) inverted-index local grounding over checked sources (zero linear full-table scan)
     const recalled = recallImmuneMemory(trimmed, antibodies);
-    const ragHits = searchChunks(selectedChunks, trimmed, { topK: 5 });
+    const ragHits = searchSelectedChunks(trimmed, 5);
     const evidenceSnippets: EvidenceRef[] = ragHits.slice(0, 4).map((h) => ({
       paperId: h.chunk.paperId,
       page: h.chunk.pageStart,
@@ -405,7 +661,7 @@ export function ResearchHomePage({
       snippet: h.chunk.text.slice(0, 120),
     }));
 
-    const premiseClaim = extractDynamicPremiseClaim(trimmed);
+    const premiseClaim = extractPremiseClaims(trimmed);
     const premiseAudit =
       premiseClaim && ragHits.length > 0
         ? verifyClaimAgainstSources(premiseClaim, ragHits)
@@ -455,7 +711,6 @@ export function ResearchHomePage({
       }
     }
 
-    // Build exact System Prompt sent to Edge LLM & recorded identically in PromptAuditRecord
     const immuneBlock =
       recalled.length > 0
         ? `<immune_memory>\n${recalled
@@ -493,15 +748,24 @@ export function ResearchHomePage({
       .filter(Boolean)
       .join('\n\n');
 
-    // Deterministic offline fallback (zero DEMO_* misfires)
-    const localQa = answerQuestionFromCorpus(selectedChunks, trimmed);
-    const fallbackLines = [localQa.answer];
-    if (initialBlockedNumbers.length > 0 || initialBlockedCitations.length > 0) {
-      fallbackLines.push(
-        `\n自省拦截：检测到原文中未出现的数值或引用（${[...initialBlockedNumbers, ...initialBlockedCitations].join(', ')}），已拦截并沉淀至因果免疫库。`,
-      );
-    }
-    const fallbackText = fallbackLines.join('\n');
+    // Build deterministic fallback directly from already-computed ragHits (eliminates duplicate full-corpus scan!)
+    const fallbackBody =
+      ragHits.length > 0
+        ? [
+            `文献检索：在已勾选文献中定位到 ${ragHits.length} 条高相关证据。`,
+            ...ragHits
+              .slice(0, 3)
+              .map(
+                (h, idx) =>
+                  `${idx + 1}. [P.${h.chunk.pageStart} · ${h.chunk.section}] ${h.chunk.text.slice(0, 220)}`,
+              ),
+          ].join('\n')
+        : '文献检索：已勾选的本地文献中未找到直接匹配该问题的原文证据，请在右上角切换云端模型或补充上传相关 PDF。';
+
+    const fallbackText =
+      initialBlockedNumbers.length > 0 || initialBlockedCitations.length > 0
+        ? `${fallbackBody}\n\n自省拦截：检测到原文中未出现的数值或引用（${[...initialBlockedNumbers, ...initialBlockedCitations].join(', ')}），已拦截并沉淀至因果免疫库。`
+        : fallbackBody;
 
     const turnId = createTurnId(turns.length);
     const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
@@ -510,6 +774,7 @@ export function ResearchHomePage({
 
     const mergedSteps: TraceStep[] = [...initialSteps];
 
+    // 0ms optimistic render with local grounded evidence cards immediately clickable
     setTurns((prev) => [
       ...prev,
       {
@@ -539,46 +804,47 @@ export function ResearchHomePage({
     let modelUsed = 'deterministic-grounded';
 
     if (hasLiveLlm) {
-      const llmRes = await streamLiveLlm(trimmed, exactSystemPrompt, fallbackText, {
-        onDelta: (delta) => {
-          setTurns((prev) =>
-            prev.map((t) =>
-              t.id === turnId ? { ...t, renderedAnswer: t.renderedAnswer + delta } : t,
-            ),
-          );
+      const llmRes = await streamLiveLlm(
+        trimmed,
+        exactSystemPrompt,
+        fallbackText,
+        controller.signal,
+        {
+          onDelta: (delta) => {
+            deltaBufRef.current[turnId] = (deltaBufRef.current[turnId] ?? '') + delta;
+            scheduleBufferFlush();
+          },
+          onReasoning: (chunk) => {
+            reasoningBufRef.current[turnId] = (reasoningBufRef.current[turnId] ?? '') + chunk;
+            scheduleBufferFlush();
+          },
+          onToolEvent: (ev) => {
+            const nextStep: TraceStep = {
+              index: mergedSteps.length + 1,
+              phase: ev.status === 'running' ? 'tool_call' : 'observation',
+              title: `ReAct · ${ev.name}`,
+              detail: ev.observation
+                ? ev.observation
+                : ev.args
+                  ? JSON.stringify(ev.args)
+                  : ev.status === 'running'
+                    ? '正在执行工具调用…'
+                    : '工具执行完成',
+              passed: ev.status !== 'error',
+            };
+            mergedSteps.push(nextStep);
+            setTurns((prev) =>
+              prev.map((t) => (t.id === turnId ? { ...t, steps: [...t.steps, nextStep] } : t)),
+            );
+          },
         },
-        onReasoning: (chunk) => {
-          setTurns((prev) =>
-            prev.map((t) =>
-              t.id === turnId ? { ...t, reasoningText: t.reasoningText + chunk } : t,
-            ),
-          );
-        },
-        onToolEvent: (ev) => {
-          const nextStep: TraceStep = {
-            index: mergedSteps.length + 1,
-            phase: ev.status === 'running' ? 'tool_call' : 'observation',
-            title: `ReAct · ${ev.name}`,
-            detail: ev.observation
-              ? ev.observation
-              : ev.args
-                ? JSON.stringify(ev.args)
-                : ev.status === 'running'
-                  ? '正在执行工具调用…'
-                  : '工具执行完成',
-            passed: ev.status !== 'error',
-          };
-          mergedSteps.push(nextStep);
-          setTurns((prev) =>
-            prev.map((t) => (t.id === turnId ? { ...t, steps: [...t.steps, nextStep] } : t)),
-          );
-        },
-      });
+      );
+      flushStreamBuffers();
       finalFullText = llmRes.fullText;
       finalReasoning = llmRes.reasoning;
       usedMode = llmRes.usedLlm ? 'llm-grounded' : 'deterministic';
       modelUsed = llmRes.modelUsed;
-      if (!llmRes.usedLlm) {
+      if (!llmRes.usedLlm && !llmRes.aborted) {
         setTurns((prev) =>
           prev.map((t) => (t.id === turnId ? { ...t, renderedAnswer: fallbackText } : t)),
         );
@@ -587,6 +853,10 @@ export function ResearchHomePage({
       setTurns((prev) =>
         prev.map((t) => (t.id === turnId ? { ...t, renderedAnswer: fallbackText } : t)),
       );
+    }
+
+    if (abortControllerRef.current === controller) {
+      abortControllerRef.current = null;
     }
 
     // Post-generation anti-hallucination gate checking BOTH unverifiedNumbers AND unverifiedCitations
@@ -652,6 +922,7 @@ export function ResearchHomePage({
   }
 
   const isEmpty = turns.length === 0;
+  const isAnyStreaming = turns.some((t) => t.streaming);
   const showChatPane = !(studioTab !== null && studioExpanded);
 
   return (
@@ -689,11 +960,7 @@ export function ResearchHomePage({
 
       {/* 中央 Gemini 对话画布（纯白/深炭 bg-bg） */}
       {showChatPane && (
-        <section
-          aria-label="科研对话区"
-          className="flex min-w-0 flex-1 flex-col bg-bg"
-        >
-          {/* 轻量化工具行：折叠文献源 / 清空对话 */}
+        <section aria-label="科研对话区" className="flex min-w-0 flex-1 flex-col bg-bg">
           <div className="flex items-center justify-between gap-2 px-4 pt-2 sm:px-6">
             <div className="flex items-center gap-1.5">
               <button
@@ -714,7 +981,10 @@ export function ResearchHomePage({
             {!isEmpty && (
               <button
                 type="button"
-                onClick={() => setTurns([])}
+                onClick={() => {
+                  handleStopGeneration();
+                  setTurns([]);
+                }}
                 className="rounded-full bg-surface-1 px-3 py-1 text-[11px] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink"
               >
                 + 新对话
@@ -722,7 +992,6 @@ export function ResearchHomePage({
             )}
           </div>
 
-          {/* 聊天内容滚动区 */}
           <div className="mx-auto flex w-full max-w-[780px] min-h-0 flex-1 flex-col overflow-y-auto px-4 py-4 sm:px-6">
             {isEmpty ? (
               <div className="sw-enter my-auto flex flex-col gap-6 py-6">
@@ -750,148 +1019,20 @@ export function ResearchHomePage({
               </div>
             ) : (
               <div className="flex flex-col gap-6 pb-4">
-                {turns.map((turn) => {
-                  const isTraceOpen = Boolean(openTraceIds[turn.id]);
-                  const isReasoningOpen = Boolean(openReasoningIds[turn.id]);
-                  const hasBlocked =
-                    turn.blockedNumbers.length > 0 || turn.blockedCitations.length > 0;
-                  const isCopied = copiedTurnId === turn.id;
-                  return (
-                    <div key={turn.id} className="sw-enter flex flex-col gap-3">
-                      <div className="max-w-[85%] self-end rounded-3xl bg-surface-1 px-4 py-2.5 text-[14px] text-ink">
-                        {turn.goal}
-                      </div>
-
-                      <div className="flex flex-col gap-2.5">
-                        {/* 折叠式工具与核验状态条 */}
-                        <div className="rounded-2xl bg-surface-1 px-3.5 py-2.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOpenTraceIds((prev) => ({ ...prev, [turn.id]: !prev[turn.id] }))
-                            }
-                            className="flex w-full items-center justify-between gap-2 bg-transparent p-0 text-left text-xs text-ink-2"
-                          >
-                            <span className="flex flex-wrap items-center gap-2">
-                              <span className="font-semibold text-ink tabular-nums">
-                                {turn.streaming ? '正在推理与核验…' : `${turn.steps.length} 步溯源轨迹`}
-                              </span>
-                              <span className="rounded-full bg-card px-2 py-0.5 font-mono text-[10px] text-ink-2">
-                                {turn.modelUsed}
-                              </span>
-                              {turn.recalledAntibodies.length > 0 && (
-                                <span className="rounded-full bg-gold-wash px-2 py-0.5 text-[11px] font-medium text-gold-ink tabular-nums">
-                                  免疫 {turn.recalledAntibodies.length} 条
-                                </span>
-                              )}
-                              <span
-                                className={
-                                  !hasBlocked
-                                    ? 'rounded-full bg-ok-wash px-2 py-0.5 text-[11px] font-medium text-ok-ink'
-                                    : 'rounded-full bg-danger-wash px-2 py-0.5 text-[11px] font-medium text-danger'
-                                }
-                              >
-                                {!hasBlocked
-                                  ? '核验通过'
-                                  : `拦截未证实项 (${[...turn.blockedNumbers, ...turn.blockedCitations].join(', ')})`}
-                              </span>
-                            </span>
-                            <span className="shrink-0 text-ink-3">
-                              {isTraceOpen ? '收起 ▲' : '展开 ▼'}
-                            </span>
-                          </button>
-
-                          {isTraceOpen && (
-                            <ol className="relative mt-3 mb-0 flex list-none flex-col gap-2 pl-4 text-xs text-ink-2">
-                              <span
-                                aria-hidden="true"
-                                className="absolute bottom-2 left-[5px] top-2 w-px bg-line"
-                              />
-                              {turn.steps.map((step) => (
-                                <li key={step.index} className="relative leading-relaxed">
-                                  <span
-                                    aria-hidden="true"
-                                    className={`absolute -left-4 top-[5px] h-2.5 w-2.5 rounded-full ring-2 ring-surface-1 ${getTimelineDotClass(
-                                      step.phase,
-                                      step.passed,
-                                    )}`}
-                                  />
-                                  <strong className="font-semibold text-ink">{step.title}：</strong>
-                                  <span>{step.detail}</span>
-                                </li>
-                              ))}
-                            </ol>
-                          )}
-                        </div>
-
-                        {turn.reasoningText.trim().length > 0 && (
-                          <div className="rounded-2xl bg-surface-1 px-3.5 py-2 text-xs">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setOpenReasoningIds((prev) => ({
-                                  ...prev,
-                                  [turn.id]: !prev[turn.id],
-                                }))
-                              }
-                              className="flex w-full items-center justify-between bg-transparent p-0 text-left text-ink-2 hover:text-ink"
-                            >
-                              <span className="font-medium">深度思考过程</span>
-                              <span className="text-[11px] text-ink-3">
-                                {isReasoningOpen ? '收起 ▲' : '展开 ▼'}
-                              </span>
-                            </button>
-                            {isReasoningOpen && (
-                              <div className="mt-2 max-h-52 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-ink-2">
-                                {turn.reasoningText}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {renderStructuredAnswer(turn.renderedAnswer, turn.streaming)}
-
-                        {/* 可点击的 [P.n · Section] 溯源胶囊 -> 立即打开右侧 Reader 高亮原文行 */}
-                        {!turn.streaming && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {turn.evidenceSnippets.map((ev, idx) => (
-                                <button
-                                  key={idx}
-                                  type="button"
-                                  onClick={() => openCitationInReader(ev)}
-                                  className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-1 font-mono text-[10.5px] font-medium text-accent transition-opacity hover:opacity-85"
-                                >
-                                  <span>
-                                    [P.{ev.page} · {ev.section}]
-                                  </span>
-                                  <span>↗</span>
-                                </button>
-                              ))}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyAnswer(turn.id, turn.renderedAnswer)}
-                              className={
-                                isCopied
-                                  ? 'rounded-full bg-ok-wash px-3 py-1 font-medium text-ok-ink'
-                                  : 'rounded-full bg-surface-1 px-3 py-1 font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink'
-                              }
-                            >
-                              {isCopied ? '已复制 ✓' : '复制回答'}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                {turns.map((turn) => (
+                  <TurnCard
+                    key={turn.id}
+                    turn={turn}
+                    isCopied={copiedTurnId === turn.id}
+                    onCopy={handleCopyAnswer}
+                    onOpenCitation={openCitationInReader}
+                  />
+                ))}
                 <div ref={turnsBottomRef} />
               </div>
             )}
           </div>
 
-          {/* 底部 Gemini 胶囊输入框（rounded-[28px]，纯色 bg-surface-1，无硬边框） */}
           <div className="mx-auto w-full max-w-[780px] px-4 pb-4 pt-1 sm:px-6">
             <form
               onSubmit={(e) => {
@@ -976,21 +1117,32 @@ export function ResearchHomePage({
                   </button>
                 </div>
 
-                <button
-                  type="submit"
-                  disabled={!input.trim()}
-                  aria-label="发送"
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-cta text-sm font-bold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-30"
-                >
-                  ↑
-                </button>
+                {isAnyStreaming ? (
+                  <button
+                    type="button"
+                    onClick={handleStopGeneration}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full bg-danger-wash px-3.5 text-xs font-semibold text-danger transition-all duration-150 hover:opacity-90 active:scale-[0.985]"
+                  >
+                    <span aria-hidden="true" className="inline-block h-2 w-2 rounded-[2px] bg-danger" />
+                    <span>停止生成</span>
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!input.trim()}
+                    aria-label="发送"
+                    className="flex h-9 w-9 items-center justify-center rounded-full bg-cta text-sm font-bold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-30"
+                  >
+                    ↑
+                  </button>
+                )}
               </div>
             </form>
           </div>
         </section>
       )}
 
-      {/* 右侧按需展开的 Contextual Studio Pane（默认折叠，点击引用或顶栏胶囊时出现，支持全宽展开） */}
+      {/* 右侧按需懒加载 Contextual Studio Pane */}
       {studioTab !== null && (
         <aside
           aria-label="科研工作台右侧面板"
@@ -1025,11 +1177,13 @@ export function ResearchHomePage({
             </div>
 
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
-              {studioTab === 'reader' && <ReaderRagPage />}
-              {studioTab === 'dedup' && <IngestDedupPage />}
-              {studioTab === 'graph' && <DiscoveryGraphPage />}
-              {studioTab === 'viz' && <CopilotVizPage />}
-              {studioTab === 'audit' && <StudioAuditPanel />}
+              <Suspense fallback={<StudioPaneSkeleton />}>
+                {studioTab === 'reader' && <LazyReaderRagPage />}
+                {studioTab === 'dedup' && <LazyIngestDedupPage />}
+                {studioTab === 'graph' && <LazyDiscoveryGraphPage />}
+                {studioTab === 'viz' && <LazyCopilotVizPage />}
+                {studioTab === 'audit' && <LazyStudioAuditPanel />}
+              </Suspense>
             </div>
           </div>
         </aside>

@@ -13,8 +13,10 @@ import {
   answerQuestionFromCorpus,
   auditWritingDraft,
   buildBidirectionalIndex,
+  buildChunkSearchIndex,
   buildCitationGraph,
   comparePaperVersions,
+  computePaperFingerprint,
   detectMath,
   extractFiguresAndTables,
   extractOutlineTree,
@@ -36,6 +38,7 @@ import {
   runResearchAgent,
   scoreArxivRecommendations,
   searchChunks,
+  searchChunksIndexed,
   tokenizeForSearch,
   verifyClaimAgainstSources,
 } from '../src/index';
@@ -518,5 +521,148 @@ describe('research-engine: id=10040 core modules', () => {
     expect(extractPremiseClaims('Transformer BLEU score on WMT 2014')).toBeUndefined();
     expect(extractPremiseClaims('检索 2025 最新光学大模型 arXiv')).toBeUndefined();
     expect(extractPremiseClaims('   ')).toBeUndefined();
+  });
+
+  it('merges PDF.js same-row word fragments per column in orderLines using Y-bucket clustering', () => {
+    const fragmentedTwoCol = [
+      // Right column row 1 (y ~ 700, h = 12)
+      { str: 'Attention', x: 395, y: 700.4, w: 55, h: 12 },
+      { str: 'Multi-Head', x: 320, y: 700.0, w: 68, h: 12 },
+      // Left column row 1 (y ~ 700, h = 12)
+      { str: 'Dot-Product', x: 86, y: 699.8, w: 66, h: 12 },
+      { str: 'Scaled', x: 40, y: 700.2, w: 40, h: 12 },
+      // Left column row 2 (y ~ 676, h = 12)
+      { str: 'softmax(QK^T).', x: 96, y: 676.1, w: 84, h: 12 },
+      { str: 'Computes', x: 40, y: 676.0, w: 50, h: 12 },
+      // Right column row 2 (y ~ 676, h = 12)
+      { str: 'subspaces.', x: 382, y: 675.9, w: 60, h: 12 },
+      { str: 'Parallel', x: 320, y: 676.2, w: 56, h: 12 },
+    ];
+
+    const ordered = orderLines(fragmentedTwoCol);
+    expect(ordered.map((l) => l.str)).toEqual([
+      'Scaled Dot-Product',
+      'Computes softmax(QK^T).',
+      'Multi-Head Attention',
+      'Parallel subspaces.',
+    ]);
+  });
+
+  it('prevents false positives on thousands separators (1,024), scientific notation (1e-12), and tensor shapes ([64, 128] / [0, 1])', () => {
+    const sciChunks = hierarchicalChunk(
+      'sci-doc',
+      '3 Setup\nWe train with batch size 1,024, learning rate 1e-4, and convergence tolerance 10^{-12} over hidden dims [64, 128] [1, 2].',
+    );
+    const hits = searchChunks(sciChunks, 'batch size learning rate convergence tolerance', {
+      topK: 2,
+    });
+    expect(hits.length).toBeGreaterThan(0);
+
+    const claim =
+      'We train with batch size 1024, learning rate 0.0001, and convergence tolerance 1e-12 over feature shape [64, 128] normalized to [0, 1] [1].';
+    const res = verifyClaimAgainstSources(claim, hits);
+    expect(res.unverifiedNumbers).toEqual([]);
+    expect(res.unverifiedCitations).toEqual([]);
+    expect(res.verdict).toBe('grounded');
+
+    // Chinese dimension / interval prefixes are also excluded from citation brackets
+    const zhShapeRes = verifyClaimAgainstSources(
+      'We train with batch size 1,024，特征维度 [64, 128]，归一化区间 [1, 5] [2].',
+      hits,
+    );
+    expect(zhShapeRes.unverifiedCitations).toEqual([]);
+  });
+
+  it('meets Plan-B scale SLAs: 400-para distinct dedup <5ms, 2k-chunk inverted search <1ms, 500p hint locateLine <1ms', () => {
+    // 1. 400-paragraph unrelated papers dedup (< 5ms via 3-stage funnel, previously 13,847ms!)
+    const wordsOpt = ['photon', 'diffraction', 'waveguide', 'resonator', 'metamaterial', 'laser'];
+    const wordsBio = ['ribosome', 'transcription', 'polymerase', 'chromosome', 'mitochondria', 'rna'];
+    const buildLongText = (vocab: string[]) =>
+      Array.from(
+        { length: 400 },
+        (_, i) =>
+          `${i + 1} Section\n` +
+          Array.from({ length: 45 }, (__, j) => `${vocab[(i * 7 + j) % vocab.length]}_${(i + j) % 97}`).join(
+            ' ',
+          ),
+      ).join('\n\n');
+
+    const optText = buildLongText(wordsOpt);
+    const bioText = buildLongText(wordsBio);
+    const fpOpt = computePaperFingerprint('Photonic Waveguide Design', optText);
+    const fpBio = computePaperFingerprint('Ribosome Transcription Kinetics', bioText);
+
+    // Warm up JIT once then measure both arXiv-distinct and non-arXiv fingerprint funnel
+    comparePaperVersions(
+      { id: 'w1', title: 'Photonic Waveguide Design', text: optText, fingerprint: fpOpt },
+      { id: 'w2', title: 'Ribosome Transcription Kinetics', text: bioText, fingerprint: fpBio },
+    );
+    const tDedup0 = performance.now();
+    const distinctDiff = comparePaperVersions(
+      { id: 'opt-doc', title: 'Photonic Waveguide Design', text: optText, fingerprint: fpOpt },
+      { id: 'bio-doc', title: 'Ribosome Transcription Kinetics', text: bioText, fingerprint: fpBio },
+    );
+    const dedupElapsedMs = performance.now() - tDedup0;
+    expect(distinctDiff.isSameWork).toBe(false);
+    expect(distinctDiff.hunks).toEqual([]);
+    expect(dedupElapsedMs).toBeLessThan(5);
+
+    // 2. 2,000-chunk pre-built inverted index search (< 1ms)
+    const chunks2k = Array.from({ length: 2000 }, (_, idx) => ({
+      id: `c-${idx}`,
+      paperId: `paper-${idx % 20}`,
+      chapter: `Chapter ${(idx % 12) + 1}`,
+      section: `${(idx % 12) + 1}.1 Architecture`,
+      pageStart: (idx % 40) + 1,
+      pageEnd: (idx % 40) + 1,
+      chunkIndex: idx,
+      text:
+        idx === 1432
+          ? 'Scaled dot-product attention achieves 28.4 BLEU with holographic diffractive optical layers.'
+          : `Background discussion on neural optimization and matrix factorization block ${idx}.`,
+      hasMath: false,
+    }));
+    const searchIdx = buildChunkSearchIndex(chunks2k);
+    // Warm up once, then average 10 indexed queries
+    searchChunksIndexed(searchIdx, 'holographic diffractive BLEU', 5);
+    const tIdx0 = performance.now();
+    let hitsIndexed = searchChunksIndexed(searchIdx, 'holographic diffractive BLEU', 5);
+    for (let r = 0; r < 9; r++) {
+      hitsIndexed = searchChunksIndexed(searchIdx, 'holographic diffractive BLEU', {
+        topK: 5,
+        paperIds: ['paper-12'],
+      });
+    }
+    const avgIndexedSearchMs = (performance.now() - tIdx0) / 10;
+    expect(hitsIndexed[0]?.chunk.id).toBe('c-1432');
+    expect(avgIndexedSearchMs).toBeLessThan(1);
+
+    // 3. 500-page locateLine with hintPage + multi-line snippet (< 1ms)
+    const pages500 = Array.from({ length: 500 }, (_, idx) => ({
+      num: idx + 1,
+      text: `Page ${idx + 1} content`,
+      lines: [
+        { str: `Section ${idx + 1}.1 Experimental Setup`, x: 40, y: 740 },
+        {
+          str:
+            idx === 411
+              ? 'Our big Transformer model achieves 28.4 BLEU on WMT 2014.'
+              : `Routine baseline prose on page ${idx + 1} with standard loss.`,
+          x: 40,
+          y: 710,
+        },
+      ],
+    }));
+    locateLine(pages500, 'Section 412.1 Experimental Setup\nOur big Transformer model achieves 28.4 BLEU', 412);
+    const tLoc0 = performance.now();
+    const located = locateLine(
+      pages500,
+      'Section 412.1 Experimental Setup\nOur big Transformer model achieves 28.4 BLEU',
+      412,
+    );
+    const locateHintMs = performance.now() - tLoc0;
+    expect(located?.page).toBe(412);
+    expect(located?.matchType).toBe('exact');
+    expect(locateHintMs).toBeLessThan(1);
   });
 });

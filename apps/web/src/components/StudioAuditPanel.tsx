@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ResearchAntibody } from '@scholarweave/research-engine';
-import { useWorkspace, type AuditSubTab } from '../lib/workspace-store';
+import { useLibrary, useRuntime, useStudioUi, type AuditSubTab } from '../lib/workspace-store';
 
 interface ByokPreset {
   id: string;
@@ -77,22 +77,21 @@ interface ProbeFeedback {
 }
 
 export function StudioAuditPanel() {
+  const { papers } = useLibrary();
+  const { auditSubTab: tab, setAuditSubTab: setTab } = useStudioUi();
   const {
     llmConfig,
     setLlmConfig,
     serverLlm,
-    auditSubTab: tab,
-    setAuditSubTab: setTab,
     antibodies,
     addAntibody,
     removeAntibody,
     resetAntibodies,
     auditLogs,
     clearAuditLogs,
-    papers,
     researchProfile,
     setResearchProfile,
-  } = useWorkspace();
+  } = useRuntime();
 
   const [newTrigger, setNewTrigger] = useState('');
   const [newAvoid, setNewAvoid] = useState('');

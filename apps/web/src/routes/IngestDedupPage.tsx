@@ -12,7 +12,7 @@ import {
   type DuplicateMatch,
 } from '@scholarweave/research-engine';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
-import { parsePdfBuffer } from '../lib/pdf-parser';
+import { parsePdfInWorker } from '../lib/research-worker-client';
 import { useWorkspace } from '../lib/workspace-store';
 
 function buildBibtexEntry(paper: {
@@ -129,7 +129,7 @@ export function IngestDedupPage() {
       for (const file of Array.from(fileList)) {
         setUploadStatus(`正在读取 ${file.name}…`);
         const rawBuf = await file.arrayBuffer();
-        const parsed = await parsePdfBuffer(rawBuf, {
+        const parsed = await parsePdfInWorker(rawBuf, {
           label: file.name,
           maxPages: 600,
           enableOcr: true,

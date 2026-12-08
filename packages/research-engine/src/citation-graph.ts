@@ -177,30 +177,46 @@ export function buildCitationGraph(papers: GraphPaperNode[]): CitationGraphResul
   const edgePairSet = new Set(
     edges.flatMap((e) => [`${e.source}->${e.target}`, `${e.target}->${e.source}`]),
   );
-  const futureWorkBridges: CitationGraphResult['futureWorkBridges'] = [];
+  const paperTokenSets = papers.map(
+    (p) => new Set([...p.keywords.map((k) => k.toLowerCase()), ...tokenizeForSearch(p.title)]),
+  );
+  const rankedBridges: Array<{
+    score: number;
+    bridge: CitationGraphResult['futureWorkBridges'][number];
+  }> = [];
 
   for (let i = 0; i < papers.length; i++) {
+    const a = papers[i];
+    const tokA = paperTokenSets[i];
+    if (!a || !tokA) continue;
+    const prA = prScores.get(a.id) ?? 0;
+
     for (let j = i + 1; j < papers.length; j++) {
-      const a = papers[i];
       const b = papers[j];
-      if (!a || !b) continue;
+      const tokB = paperTokenSets[j];
+      if (!b || !tokB) continue;
       if (edgePairSet.has(`${a.id}->${b.id}`)) continue;
-      const tokA = new Set([...a.keywords.map((k) => k.toLowerCase()), ...tokenizeForSearch(a.title)]);
-      const tokB = new Set([...b.keywords.map((k) => k.toLowerCase()), ...tokenizeForSearch(b.title)]);
       const shared: string[] = [];
       for (const t of tokA) {
         if (tokB.has(t) && t.length >= 3) shared.push(t);
       }
       if (shared.length >= 1) {
-        futureWorkBridges.push({
-          paperA: a.title,
-          paperB: b.title,
-          sharedTerms: shared.slice(0, 4),
-          proposal: `跨脉络融合方向：将《${a.title.slice(0, 32)}》与《${b.title.slice(0, 32)}》围绕 [${shared.slice(0, 3).join(', ')}] 建立联合验证实验，弥补二者尚未直接互引的空白。`,
+        const prB = prScores.get(b.id) ?? 0;
+        rankedBridges.push({
+          score: shared.length * 2 + (prA + prB) * 10,
+          bridge: {
+            paperA: a.title,
+            paperB: b.title,
+            sharedTerms: shared.slice(0, 4),
+            proposal: `跨脉络融合方向：将《${a.title.slice(0, 32)}》与《${b.title.slice(0, 32)}》围绕 [${shared.slice(0, 3).join(', ')}] 建立联合验证实验，弥补二者尚未直接互引的空白。`,
+          },
         });
       }
     }
   }
+
+  rankedBridges.sort((x, y) => y.score - x.score);
+  const futureWorkBridges = rankedBridges.map((item) => item.bridge);
 
   const sortedByYear = papers.slice().sort((a, b) => a.year - b.year);
   const topPR = nodes.slice().sort((a, b) => b.pageRank - a.pageRank)[0];

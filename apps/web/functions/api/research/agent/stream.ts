@@ -1,8 +1,25 @@
 /**
  * Cloudflare Pages Function: POST /api/research/agent/stream
  * 统一流式 ReAct 工具调用 + 3 格式 Reasoning 解析 + 边界精确数值核验
- * （支持 BYOK 或服务端环境变量 LLM_API_KEY）。严禁 SSRF：仅允许公开 HTTPS 端点。
+ * P0 安全加固：服务端 Key 强制锁死 serverBaseUrl/serverModel、redirect:'error' 防 302 SSRF、
+ * 256KB 包体上限、能力微熔断缓存、request.signal/cancel 断连联动、滑动空闲超时与 15s SSE 心跳。
  */
+
+import {
+  checkEdgeRateLimit,
+  coalesceInFlight,
+  enforceBodyLimit,
+  getDefaultEdgeCache,
+  getUpstreamCapabilities,
+  isAllowedUpstreamUrl,
+  jsonResponse,
+  markUpstreamCapability,
+  optionsResponse,
+  parseArxivAtomXml,
+  redactSecrets,
+  safeFetch,
+  type EdgeFunctionContext,
+} from '../_shared';
 
 interface StreamBody {
   goal?: string;
@@ -54,21 +71,13 @@ interface PumpResult {
   toolCalls: ToolCallItem[];
 }
 
-const STREAM_TIMEOUT_MS = 35_000;
+const CONNECT_TIMEOUT_MS = 25_000;
+const IDLE_TIMEOUT_MS = 25_000;
+const KEEPALIVE_INTERVAL_MS = 15_000;
 const ARXIV_TOOL_TIMEOUT_MS = 10_000;
 const MAX_TOKENS_STREAM = 2048;
-
-// Sliding-window rate limit for shared server LLM_API_KEY only (25 req / 10 min per IP)
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 25;
-const ipRequestTimestamps = new Map<string, number[]>();
-
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-  'Access-Control-Max-Age': '86400',
-};
 
 const REACT_TOOLS_SCHEMA = [
   {
@@ -117,140 +126,8 @@ const REACT_TOOLS_SCHEMA = [
   },
 ];
 
-function jsonResponse(
-  payload: unknown,
-  status = 200,
-  extraHeaders?: Record<string, string>,
-): Response {
-  return Response.json(payload, {
-    status,
-    headers: {
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'no-store',
-      ...extraHeaders,
-    },
-  });
-}
-
-function checkServerRateLimit(ip: string): { allowed: boolean; retryAfterSec: number } {
-  const now = Date.now();
-  const cutoff = now - RATE_LIMIT_WINDOW_MS;
-
-  if (ipRequestTimestamps.size > 1000) {
-    for (const [key, list] of ipRequestTimestamps.entries()) {
-      const fresh = list.filter((ts) => ts > cutoff);
-      if (fresh.length === 0) {
-        ipRequestTimestamps.delete(key);
-      } else {
-        ipRequestTimestamps.set(key, fresh);
-      }
-    }
-  }
-
-  const existing = (ipRequestTimestamps.get(ip) ?? []).filter((ts) => ts > cutoff);
-  if (existing.length >= RATE_LIMIT_MAX_REQUESTS) {
-    const oldest = existing[0] ?? now;
-    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_LIMIT_WINDOW_MS - now) / 1000));
-    ipRequestTimestamps.set(ip, existing);
-    return { allowed: false, retryAfterSec };
-  }
-
-  existing.push(now);
-  ipRequestTimestamps.set(ip, existing);
-  return { allowed: true, retryAfterSec: 0 };
-}
-
-function redactSecrets(text: string, apiKey: string): string {
-  let out = String(text || '');
-  if (apiKey) {
-    out = out.split(apiKey).join('[REDACTED]');
-  }
-  return out
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, 'Bearer [REDACTED]')
-    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]')
-    .replace(
-      /(?:api[_-]?key|authorization|token|secret)\s*[:=]\s*["']?[A-Za-z0-9._~+/=-]{6,}["']?/gi,
-      '[REDACTED]',
-    );
-}
-
-function isAllowedUpstreamUrl(raw: string): boolean {
-  try {
-    const u = new URL(raw);
-    if (u.protocol !== 'https:') return false;
-    if (u.username || u.password) return false;
-
-    const rawHost = u.hostname.toLowerCase().replace(/\.$/, '');
-    const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
-    if (!host) return false;
-
-    // Block loopback, link-local, unique-local, IPv4-mapped and any IPv6 literal
-    if (
-      rawHost.startsWith('[') ||
-      host.includes(':') ||
-      host === '::1' ||
-      host === '::' ||
-      host.startsWith('fc') ||
-      host.startsWith('fd') ||
-      host.startsWith('fe80:') ||
-      /^fe[89ab][0-9a-f]?:/i.test(host) ||
-      host.startsWith('::ffff:')
-    ) {
-      return false;
-    }
-
-    // Block local/internal hostnames and single-label hosts
-    if (
-      host === 'localhost' ||
-      host.endsWith('.localhost') ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal') ||
-      host.endsWith('.home.arpa') ||
-      !host.includes('.')
-    ) {
-      return false;
-    }
-
-    // Block private, loopback, link-local, CGNAT, and unspecified IPv4 ranges
-    if (
-      host.startsWith('127.') ||
-      host.startsWith('10.') ||
-      host.startsWith('0.') ||
-      host.startsWith('192.168.') ||
-      host.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-      /^100\.(6[4-9]|[7-9]\d|1[0-1]\d|12[0-7])\./.test(host)
-    ) {
-      return false;
-    }
-
-    // Block bare IPv4 / numeric / hex / octal IP literals (public HTTPS LLM endpoints use DNS names)
-    if (/^(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+)){0,3}$/i.test(host)) {
-      return false;
-    }
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function onRequestOptions(): Response {
-  return new Response(null, {
-    status: 204,
-    headers: CORS_HEADERS,
-  });
-}
-
-function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/\s+/g, ' ')
-    .trim();
+  return optionsResponse();
 }
 
 function escapeRegExp(text: string): string {
@@ -262,37 +139,69 @@ function hasNumericToken(corpusText: string, num: string): boolean {
   return boundaryRe.test(corpusText);
 }
 
-async function runArxivSearchTool(query: string, maxResults: number): Promise<string> {
+async function runArxivSearchTool(
+  query: string,
+  maxResults: number,
+  waitUntil?: (p: Promise<unknown>) => void,
+): Promise<string> {
   const cleanQ = query.replace(/\s+/g, ' ').trim().slice(0, 160);
   if (!cleanQ) return 'No search query provided.';
   const limit = Number.isFinite(maxResults) ? Math.min(Math.max(Math.floor(maxResults), 1), 6) : 4;
-  const arxivUrl = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(cleanQ)}&start=0&max_results=${limit}&sortBy=relevance`;
 
-  try {
-    const resp = await fetch(arxivUrl, {
-      signal: AbortSignal.timeout(ARXIV_TOOL_TIMEOUT_MS),
-      headers: { 'User-Agent': 'ScholarWeave-Research-Agent/2.0 (Academic Research Prototype)' },
-    });
-    if (!resp.ok) return `arXiv search returned HTTP ${resp.status}.`;
-    const xml = await resp.text();
-    const entries = xml.match(/<entry>[\s\S]*?<\/entry>/g) ?? [];
-    if (entries.length === 0) return `No arXiv papers found for "${cleanQ}".`;
+  const cache = getDefaultEdgeCache();
+  const cacheKey = new Request(
+    `https://cache.scholar-weave.internal/arxiv/tool-search?q=${encodeURIComponent(cleanQ.toLowerCase())}&max=${limit}`,
+    { method: 'GET' },
+  );
 
-    const lines = entries.slice(0, limit).map((entry, idx) => {
-      const id = (entry.match(/<id>([\s\S]*?)<\/id>/)?.[1] ?? '')
-        .replace(/^https?:\/\/arxiv\.org\/abs\//i, '')
-        .trim();
-      const title = decodeXmlEntities(entry.match(/<title>([\s\S]*?)<\/title>/)?.[1] ?? '');
-      const year = entry.match(/<published>(\d{4})/)?.[1] ?? '';
-      const summary = decodeXmlEntities(
-        entry.match(/<summary>([\s\S]*?)<\/summary>/)?.[1] ?? '',
-      ).slice(0, 180);
-      return `${idx + 1}. [arXiv:${id}] (${year}) ${title} — ${summary}`;
-    });
-    return lines.join('\n');
-  } catch (err) {
-    return `arXiv live search failed: ${err instanceof Error ? err.message : 'network error'}`;
+  if (cache) {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      return cached.text();
+    }
   }
+
+  return coalesceInFlight(`arxiv-tool:${cleanQ.toLowerCase()}|${limit}`, async () => {
+    const arxivUrl = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(cleanQ)}&start=0&max_results=${limit}&sortBy=relevance`;
+    try {
+      const resp = await safeFetch(arxivUrl, {
+        signal: AbortSignal.timeout(ARXIV_TOOL_TIMEOUT_MS),
+        headers: { 'User-Agent': 'ScholarWeave-Research-Agent/2.0 (Academic Research Prototype)' },
+        cf: { cacheTtl: 600, cacheEverything: true },
+      });
+      if (!resp.ok) return `arXiv search returned HTTP ${resp.status}.`;
+      const xml = await resp.text();
+      const papers = parseArxivAtomXml(xml, limit);
+      if (papers.length === 0) return `No arXiv papers found for "${cleanQ}".`;
+
+      const text = papers
+        .map(
+          (p, idx) =>
+            `${idx + 1}. [arXiv:${p.arxivId}] (${p.year}) ${p.title} — ${p.abstract.slice(0, 180)}`,
+        )
+        .join('\n');
+
+      if (cache) {
+        const putP = cache
+          .put(
+            cacheKey,
+            new Response(text, {
+              headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+                'Cache-Control': 'public, max-age=600',
+              },
+            }),
+          )
+          .catch(() => undefined);
+        if (waitUntil) waitUntil(putP);
+        else await putP;
+      }
+
+      return text;
+    } catch (err) {
+      return `arXiv live search failed: ${err instanceof Error ? err.message : 'network error'}`;
+    }
+  });
 }
 
 function runCheckCitationClaimTool(
@@ -343,6 +252,7 @@ async function executeReActTool(
   rawArgs: string,
   corpusText: string,
   defaultMaxKnownRef?: number,
+  waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<{ parsedArgs: Record<string, unknown>; observation: string }> {
   let parsedArgs: Record<string, unknown> = {};
   try {
@@ -357,7 +267,7 @@ async function executeReActTool(
   if (name === 'search_arxiv_live') {
     const q = String(parsedArgs.query ?? '');
     const max = Number(parsedArgs.max_results ?? 4);
-    const observation = await runArxivSearchTool(q, max);
+    const observation = await runArxivSearchTool(q, max, waitUntil);
     return { parsedArgs, observation };
   }
 
@@ -416,10 +326,6 @@ function trailingPartialTagLength(text: string, tag: string): number {
   return 0;
 }
 
-/**
- * Stateful streaming parser that splits inline `<think>...</think>` blocks
- * across arbitrary chunk boundaries so reasoning never leaks raw XML tags into `delta`.
- */
 function createThinkTagParser(
   onReasoning: (text: string) => void,
   onDelta: (text: string) => void,
@@ -474,17 +380,40 @@ function createThinkTagParser(
   return { push, flush };
 }
 
+function combineSignals(signals: Array<AbortSignal | undefined>): AbortSignal {
+  const active = signals.filter((s): s is AbortSignal => Boolean(s));
+  if (active.length === 1 && active[0]) return active[0];
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any(active);
+  }
+  const ac = new AbortController();
+  for (const sig of active) {
+    if (sig.aborted) {
+      ac.abort(sig.reason);
+      return ac.signal;
+    }
+    sig.addEventListener('abort', () => ac.abort(sig.reason), { once: true });
+  }
+  return ac.signal;
+}
+
 async function fetchStreamWithFallback(
   endpoint: string,
+  baseUrl: string,
+  model: string,
   apiKey: string,
   basePayload: Record<string, unknown>,
   opts: { enableThinking: boolean; includeTools: boolean },
-  timeoutMs: number,
+  parentSignal: AbortSignal,
 ): Promise<Response> {
+  const caps = getUpstreamCapabilities(baseUrl, model);
+  const tryThinking = opts.enableThinking && caps.supportsThinking;
+  const tryTools = opts.includeTools && caps.supportsTools;
+
   const send = (bodyObj: Record<string, unknown>) =>
-    fetch(endpoint, {
+    safeFetch(endpoint, {
       method: 'POST',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: combineSignals([parentSignal, AbortSignal.timeout(CONNECT_TIMEOUT_MS)]),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
@@ -498,23 +427,25 @@ async function fetchStreamWithFallback(
     ...(withTools ? { tools: REACT_TOOLS_SCHEMA, tool_choice: 'auto' } : {}),
   });
 
-  let resp = await send(buildPayload(opts.enableThinking, opts.includeTools));
+  let resp = await send(buildPayload(tryThinking, tryTools));
   if (resp.ok || (resp.status !== 400 && resp.status !== 422)) {
     return resp;
   }
 
-  // Fallback 1: retry without `thinking` if upstream rejected it
-  if (opts.enableThinking) {
+  // Fallback 1: retry without `thinking` and cache capability degradation for 10 min
+  if (tryThinking) {
     await resp.text().catch(() => '');
-    resp = await send(buildPayload(false, opts.includeTools));
+    markUpstreamCapability(baseUrl, model, { supportsThinking: false });
+    resp = await send(buildPayload(false, tryTools));
     if (resp.ok || (resp.status !== 400 && resp.status !== 422)) {
       return resp;
     }
   }
 
-  // Fallback 2: retry without `tools` if upstream rejected OpenAI tool schema
-  if (opts.includeTools) {
+  // Fallback 2: retry without `tools` and cache capability degradation for 10 min
+  if (tryTools) {
     await resp.text().catch(() => '');
+    markUpstreamCapability(baseUrl, model, { supportsTools: false });
     resp = await send(buildPayload(false, false));
   }
 
@@ -526,28 +457,37 @@ async function pumpUpstreamSse(
   controller: ReadableStreamDefaultController<Uint8Array>,
   encoder: TextEncoder,
   enableThinking: boolean,
+  onActivity: () => void,
+  isCancelled: () => boolean,
 ): Promise<PumpResult> {
   const decoder = new TextDecoder();
   const reader = upstreamBody.getReader();
   const toolCallMap = new Map<number, ToolCallItem>();
   let fullContent = '';
+  let sawDone = false;
+
+  const safeEnqueue = (chunk: Uint8Array) => {
+    if (isCancelled()) return;
+    controller.enqueue(chunk);
+  };
 
   const emitReasoning = (text: string) => {
     if (!enableThinking || !text) return;
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ reasoning: text })}\n\n`));
+    safeEnqueue(encoder.encode(`data: ${JSON.stringify({ reasoning: text })}\n\n`));
   };
   const emitDelta = (text: string) => {
     if (!text) return;
     fullContent += text;
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify({ delta: text })}\n\n`));
+    safeEnqueue(encoder.encode(`data: ${JSON.stringify({ delta: text })}\n\n`));
   };
 
   const thinkParser = createThinkTagParser(emitReasoning, emitDelta);
   let buf = '';
   try {
-    while (true) {
+    while (!sawDone && !isCancelled()) {
       const { done, value } = await reader.read();
       if (done) break;
+      onActivity();
       buf += decoder.decode(value, { stream: true });
       const lines = buf.split('\n');
       buf = lines.pop() ?? '';
@@ -556,6 +496,7 @@ async function pumpUpstreamSse(
         if (!line.startsWith('data:')) continue;
         const data = line.slice(5).trim();
         if (data === '[DONE]') {
+          sawDone = true;
           thinkParser.flush();
           break;
         }
@@ -603,6 +544,9 @@ async function pumpUpstreamSse(
     }
     thinkParser.flush();
   } finally {
+    if (sawDone || isCancelled()) {
+      await reader.cancel().catch(() => undefined);
+    }
     reader.releaseLock();
   }
 
@@ -615,16 +559,13 @@ async function pumpUpstreamSse(
   return { content: fullContent, toolCalls };
 }
 
-export async function onRequestPost(context: {
-  request: Request;
-  env: Record<string, string | undefined>;
-}): Promise<Response> {
-  let body: StreamBody;
-  try {
-    body = (await context.request.json()) as StreamBody;
-  } catch {
-    return jsonResponse({ ok: false, error: 'Invalid JSON payload' }, 400);
+export async function onRequestPost(context: EdgeFunctionContext): Promise<Response> {
+  const parsedBody = await enforceBodyLimit<StreamBody>(context.request);
+  if (!parsedBody.ok) {
+    return parsedBody.response;
   }
+  const body = parsedBody.data;
+  const env = context.env ?? {};
 
   const goal = String(body.goal ?? '').trim();
   const systemPrompt = String(body.systemPrompt ?? '').trim();
@@ -635,21 +576,26 @@ export async function onRequestPost(context: {
   }
 
   const byokKey = (body.llmConfig?.apiKey || '').trim();
-  const serverKey = (context.env.LLM_API_KEY || '').trim();
+  const serverKey = (env.LLM_API_KEY || '').trim();
   const apiKey = byokKey || serverKey;
   const usingServerKey = !byokKey && Boolean(serverKey);
 
-  const baseUrl = (
-    body.llmConfig?.baseUrl ||
-    context.env.LLM_BASE_URL ||
-    'https://api.deepseek.com/v1'
-  )
+  // P0 Security Fix: When using server LLM_API_KEY, strictly lock baseUrl & model to env vars
+  // so a malicious client can NEVER exfiltrate server LLM_API_KEY via custom llmConfig.baseUrl.
+  const serverBaseUrl = (env.LLM_BASE_URL || 'https://api.deepseek.com/v1')
     .trim()
     .replace(/\/+$/, '');
-  const model = (body.llmConfig?.model || context.env.LLM_MODEL || 'deepseek-flash').trim();
-  const rawTemp = typeof body.temperature === 'number' && Number.isFinite(body.temperature)
-    ? body.temperature
-    : 0.25;
+  const serverModel = (env.LLM_MODEL || 'Deepseek-v4-flash').trim();
+
+  const baseUrl = usingServerKey
+    ? serverBaseUrl
+    : (body.llmConfig?.baseUrl || 'https://api.deepseek.com/v1').trim().replace(/\/+$/, '');
+  const model = usingServerKey ? serverModel : (body.llmConfig?.model || 'deepseek-flash').trim();
+
+  const rawTemp =
+    typeof body.temperature === 'number' && Number.isFinite(body.temperature)
+      ? body.temperature
+      : 0.25;
   const temperature = Math.min(Math.max(rawTemp, 0), 1);
 
   if (!apiKey) {
@@ -660,11 +606,12 @@ export async function onRequestPost(context: {
   }
 
   if (usingServerKey) {
-    const clientIp =
-      context.request.headers.get('CF-Connecting-IP') ||
-      context.request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
-      'unknown';
-    const rate = checkServerRateLimit(clientIp);
+    const rate = checkEdgeRateLimit(
+      context.request,
+      'agent-stream',
+      RATE_LIMIT_MAX_REQUESTS,
+      RATE_LIMIT_WINDOW_MS,
+    );
     if (!rate.allowed) {
       return jsonResponse(
         {
@@ -713,10 +660,20 @@ export async function onRequestPost(context: {
     '\n',
   );
 
+  const streamAbort = new AbortController();
+  const reqSignal = context.request.signal;
+  const onClientAbort = () => streamAbort.abort('client_aborted');
+  if (reqSignal?.aborted) {
+    streamAbort.abort('client_aborted');
+  } else {
+    reqSignal?.addEventListener('abort', onClientAbort, { once: true });
+  }
+
   try {
-    // Unified Turn-1 True Streaming (stream: true, max_tokens: 2048; zero 600-token truncation)
     const turn1Resp = await fetchStreamWithFallback(
       endpoint,
+      baseUrl,
+      model,
       apiKey,
       {
         model,
@@ -726,10 +683,11 @@ export async function onRequestPost(context: {
         messages: baseMessages,
       },
       { enableThinking, includeTools: enableReAct },
-      STREAM_TIMEOUT_MS,
+      streamAbort.signal,
     );
 
     if (!turn1Resp.ok || !turn1Resp.body) {
+      reqSignal?.removeEventListener('abort', onClientAbort);
       const errTxt = await turn1Resp.text().catch(() => '');
       const safeDetail = redactSecrets(errTxt, apiKey).slice(0, 180);
       return jsonResponse(
@@ -740,15 +698,50 @@ export async function onRequestPost(context: {
 
     const encoder = new TextEncoder();
     const turn1Body = turn1Resp.body;
+    let cancelled = false;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
+
+    const cleanupTimers = () => {
+      if (idleTimer !== undefined) {
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
+      }
+      if (keepaliveTimer !== undefined) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = undefined;
+      }
+      reqSignal?.removeEventListener('abort', onClientAbort);
+    };
+
+    const resetIdleTimer = () => {
+      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        streamAbort.abort('idle_timeout');
+      }, IDLE_TIMEOUT_MS);
+    };
+
     const sse = new ReadableStream<Uint8Array>({
       async start(controller) {
         let closed = false;
         const finish = () => {
-          if (closed) return;
+          cleanupTimers();
+          if (closed || cancelled) return;
           closed = true;
           controller.enqueue(encoder.encode('data: [DONE]\n\n'));
           controller.close();
         };
+
+        resetIdleTimer();
+        keepaliveTimer = setInterval(() => {
+          if (!closed && !cancelled) {
+            try {
+              controller.enqueue(encoder.encode(': keepalive\n\n'));
+            } catch {
+              // Ignore enqueue after close
+            }
+          }
+        }, KEEPALIVE_INTERVAL_MS);
 
         try {
           controller.enqueue(
@@ -757,10 +750,16 @@ export async function onRequestPost(context: {
             ),
           );
 
-          const turn1 = await pumpUpstreamSse(turn1Body, controller, encoder, enableThinking);
+          const turn1 = await pumpUpstreamSse(
+            turn1Body,
+            controller,
+            encoder,
+            enableThinking,
+            resetIdleTimer,
+            () => cancelled || streamAbort.signal.aborted,
+          );
 
-          // If Turn 1 accumulated streamed tool_calls, execute them and stream Turn 2 synthesis
-          if (turn1.toolCalls.length > 0) {
+          if (turn1.toolCalls.length > 0 && !cancelled && !streamAbort.signal.aborted) {
             controller.enqueue(
               encoder.encode(
                 `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed: true, thinkingEnabled: enableThinking } })}\n\n`,
@@ -777,6 +776,8 @@ export async function onRequestPost(context: {
             ];
 
             for (const call of turn1.toolCalls) {
+              if (cancelled || streamAbort.signal.aborted) break;
+              resetIdleTimer();
               const toolName = call.function.name || 'unknown';
               let parsedPreview: Record<string, unknown> = {};
               try {
@@ -801,20 +802,24 @@ export async function onRequestPost(context: {
                 call.function.arguments || '{}',
                 corpusForVerification,
                 defaultMaxKnownRef,
+                context.waitUntil,
               );
+              resetIdleTimer();
 
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({
-                    tool_event: {
-                      name: toolName,
-                      args: parsedPreview,
-                      status: 'done',
-                      observation: observation.slice(0, 420),
-                    },
-                  })}\n\n`,
-                ),
-              );
+              if (!cancelled && !streamAbort.signal.aborted) {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      tool_event: {
+                        name: toolName,
+                        args: parsedPreview,
+                        status: 'done',
+                        observation: observation.slice(0, 420),
+                      },
+                    })}\n\n`,
+                  ),
+                );
+              }
 
               toolMessages.push({
                 role: 'tool',
@@ -824,45 +829,63 @@ export async function onRequestPost(context: {
               });
             }
 
-            const turn2Resp = await fetchStreamWithFallback(
-              endpoint,
-              apiKey,
-              {
+            if (!cancelled && !streamAbort.signal.aborted) {
+              const turn2Resp = await fetchStreamWithFallback(
+                endpoint,
+                baseUrl,
                 model,
-                stream: true,
-                temperature,
-                max_tokens: MAX_TOKENS_STREAM,
-                messages: toolMessages,
-              },
-              { enableThinking, includeTools: false },
-              STREAM_TIMEOUT_MS,
-            );
-
-            if (!turn2Resp.ok || !turn2Resp.body) {
-              const errTxt = await turn2Resp.text().catch(() => '');
-              const safeErr = redactSecrets(errTxt, apiKey).slice(0, 160);
-              controller.enqueue(
-                encoder.encode(
-                  `data: ${JSON.stringify({
-                    delta: `\n\n[Synthesis upstream HTTP ${turn2Resp.status}: ${safeErr}]`,
-                  })}\n\n`,
-                ),
+                apiKey,
+                {
+                  model,
+                  stream: true,
+                  temperature,
+                  max_tokens: MAX_TOKENS_STREAM,
+                  messages: toolMessages,
+                },
+                { enableThinking, includeTools: false },
+                streamAbort.signal,
               );
-            } else {
-              await pumpUpstreamSse(turn2Resp.body, controller, encoder, enableThinking);
+
+              if (!turn2Resp.ok || !turn2Resp.body) {
+                const errTxt = await turn2Resp.text().catch(() => '');
+                const safeErr = redactSecrets(errTxt, apiKey).slice(0, 160);
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      delta: `\n\n[Synthesis upstream HTTP ${turn2Resp.status}: ${safeErr}]`,
+                    })}\n\n`,
+                  ),
+                );
+              } else {
+                await pumpUpstreamSse(
+                  turn2Resp.body,
+                  controller,
+                  encoder,
+                  enableThinking,
+                  resetIdleTimer,
+                  () => cancelled || streamAbort.signal.aborted,
+                );
+              }
             }
           }
         } catch (streamErr) {
-          const safeErr = redactSecrets(
-            streamErr instanceof Error ? streamErr.message : 'LLM stream error',
-            apiKey,
-          ).slice(0, 160);
-          controller.enqueue(
-            encoder.encode(`data: ${JSON.stringify({ delta: `\n\n[${safeErr}]` })}\n\n`),
-          );
+          if (!cancelled) {
+            const safeErr = redactSecrets(
+              streamErr instanceof Error ? streamErr.message : 'LLM stream error',
+              apiKey,
+            ).slice(0, 160);
+            controller.enqueue(
+              encoder.encode(`data: ${JSON.stringify({ delta: `\n\n[${safeErr}]` })}\n\n`),
+            );
+          }
         } finally {
           finish();
         }
+      },
+      cancel() {
+        cancelled = true;
+        cleanupTimers();
+        streamAbort.abort('stream_cancelled');
       },
     });
 
@@ -874,6 +897,7 @@ export async function onRequestPost(context: {
       },
     });
   } catch (err) {
+    reqSignal?.removeEventListener('abort', onClientAbort);
     const isTimeout =
       err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
     const rawMsg = err instanceof Error ? err.message : 'LLM stream error';

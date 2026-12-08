@@ -19,17 +19,23 @@ export interface ParsePdfOptions {
   label?: string;
   maxPages?: number;
   enableOcr?: boolean;
+  /** 若调用方无需保留返回后的 storageBuf（或自行持有原件），设为 false 可彻底省去 1 次缓冲区克隆 */
+  retainStorageBuffer?: boolean;
   onProgress?: (msg: string) => void;
 }
 
 /**
- * 统一 PDF.js 多模态解析管线（最高 600 页 + 双栏坐标重排 + 公式特征识别 + 稀疏扫描页 Tesseract OCR）。
+ * 统一 PDF.js 多模态解析管线（最高 600 页 + 双栏同行聚类重排 + 公式特征识别 + 稀疏扫描页 Tesseract OCR）。
  */
 export async function parsePdfBuffer(
   rawBuf: ArrayBuffer,
   opts: ParsePdfOptions = {},
 ): Promise<ParsedPdfDocument> {
-  const storageBuf = rawBuf.slice(0);
+  const retainStorage = opts.retainStorageBuffer !== false;
+  // PDF.js transfers and detaches the ArrayBuffer passed to getDocument({ data });
+  // clone at most once only when storageBuf must remain readable for IndexedDB persistence.
+  const pdfJsInputBuf = retainStorage ? rawBuf.slice(0) : rawBuf;
+  const storageBuf = retainStorage ? rawBuf : new ArrayBuffer(0);
   const label = opts.label ?? 'PDF';
   const maxPagesCap = opts.maxPages ?? 600;
   const enableOcr = opts.enableOcr ?? true;
@@ -38,7 +44,7 @@ export async function parsePdfBuffer(
   const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
   pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
 
-  const doc = await pdfjs.getDocument({ data: new Uint8Array(rawBuf) }).promise;
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(pdfJsInputBuf) }).promise;
   try {
     const maxPages = Math.min(doc.numPages, maxPagesCap);
     const parsedPages: PdfPage[] = [];
@@ -78,7 +84,10 @@ export async function parsePdfBuffer(
         }));
       const ordered = orderLines(lines);
       for (const l of ordered) {
-        if (detectMath(l.str)) mathLines += 1;
+        if (detectMath(l.str)) {
+          l.isMath = true;
+          mathLines += 1;
+        }
       }
       parsedPages.push({
         num: p,
@@ -146,7 +155,10 @@ export async function parsePdfBuffer(
       storageBuf,
     };
   } finally {
-    const disposable = doc as unknown as { destroy?: () => Promise<void>; cleanup?: () => Promise<void> };
+    const disposable = doc as unknown as {
+      destroy?: () => Promise<void>;
+      cleanup?: () => Promise<void>;
+    };
     if (typeof disposable.destroy === 'function') {
       await disposable.destroy();
     } else if (typeof disposable.cleanup === 'function') {

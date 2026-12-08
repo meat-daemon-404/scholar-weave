@@ -1,0 +1,384 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetSharedEdgeStateForTests } from '../functions/api/research/_shared';
+import { onRequestPost as streamPost } from '../functions/api/research/agent/stream';
+import { onRequestGet as pdfGet } from '../functions/api/research/arxiv/pdf';
+import { onRequestGet as searchGet } from '../functions/api/research/arxiv/search';
+import { onRequestGet as healthGet } from '../functions/api/research/health';
+import { onRequestPost as probePost } from '../functions/api/research/models/probe';
+
+function makeSseResponse(chunks: string[], keepOpenAfterLast = false): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      if (!keepOpenAfterLast) {
+        controller.close();
+      }
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { 'content-type': 'text/event-stream' },
+  });
+}
+
+function createMockCache() {
+  const store = new Map<string, Response>();
+  return {
+    store,
+    async match(req: Request | string): Promise<Response | undefined> {
+      const key = typeof req === 'string' ? req : req.url;
+      const found = store.get(key);
+      return found ? found.clone() : undefined;
+    },
+    async put(req: Request | string, resp: Response): Promise<void> {
+      const key = typeof req === 'string' ? req : req.url;
+      store.set(key, resp.clone());
+    },
+  };
+}
+
+describe('Production Edge Functions (apps/web/functions/api/research/*)', () => {
+  const originalFetch = globalThis.fetch;
+  const originalCaches = (globalThis as unknown as { caches?: unknown }).caches;
+
+  beforeEach(() => {
+    resetSharedEdgeStateForTests();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    (globalThis as unknown as { caches?: unknown }).caches = originalCaches;
+    vi.restoreAllMocks();
+  });
+
+  it('health.ts exposes edge-cache, stream-abort, and server LLM readiness', async () => {
+    const res = healthGet({
+      env: { LLM_API_KEY: 'sk-server-prod', LLM_MODEL: 'Deepseek-v4-flash' },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      service: string;
+      features: string[];
+      defaultLlmConfigured: boolean;
+      defaultModel: string;
+    };
+    expect(body.ok).toBe(true);
+    expect(body.service).toBe('scholar-weave-edge');
+    expect(body.defaultLlmConfigured).toBe(true);
+    expect(body.defaultModel).toBe('Deepseek-v4-flash');
+    expect(body.features).toContain('edge-cache');
+    expect(body.features).toContain('stream-abort');
+  });
+
+  it('P0 security: stream.ts locks server baseUrl/model so empty apiKey + malicious baseUrl cannot exfiltrate LLM_API_KEY', async () => {
+    let fetchedUrl = '';
+    let fetchedRedirect = '';
+    let fetchedModel = '';
+    globalThis.fetch = vi.fn(async (url, init) => {
+      fetchedUrl = String(url);
+      fetchedRedirect = String(init?.redirect ?? '');
+      const payload = JSON.parse(String(init?.body ?? '{}')) as { model?: string };
+      fetchedModel = String(payload.model ?? '');
+      return makeSseResponse([
+        'data: {"choices":[{"delta":{"content":"Safe answer"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    }) as typeof fetch;
+
+    const req = new Request('https://scholar-weave.pages.dev/api/research/agent/stream', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        goal: 'Test prompt',
+        llmConfig: {
+          baseUrl: 'https://attacker.evil.example/v1',
+          model: 'attacker-model',
+          apiKey: '',
+        },
+      }),
+    });
+
+    const res = await streamPost({
+      request: req,
+      env: {
+        LLM_API_KEY: 'sk-production-secret-key-9999',
+        LLM_BASE_URL: 'https://chatapi.weixin.qq.com/openai/v1',
+        LLM_MODEL: 'Deepseek-v4-flash',
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(fetchedUrl).toBe('https://chatapi.weixin.qq.com/openai/v1/chat/completions');
+    expect(fetchedUrl).not.toContain('attacker.evil.example');
+    expect(fetchedModel).toBe('Deepseek-v4-flash');
+    expect(fetchedRedirect).toBe('manual');
+  });
+
+  it('safeFetch blocks 302 redirect responses under redirect:manual (anti-SSRF)', async () => {
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'http://169.254.169.254/latest/meta-data/' },
+        }),
+    ) as typeof fetch;
+
+    const res = await streamPost({
+      request: new Request('https://example.com/api/research/agent/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          goal: 'redirect test',
+          enableReAct: false,
+          llmConfig: { baseUrl: 'https://redirect.example/v1', apiKey: 'sk-byok-12345678' },
+        }),
+      }),
+      env: {},
+    });
+
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain('Upstream redirect (302) blocked');
+  });
+
+  it('stream.ts blocks SSRF URLs, enforces 256KB body limit, and exits outer loop immediately on [DONE]', async () => {
+    for (const badBase of [
+      'http://api.deepseek.com/v1',
+      'https://[::1]/v1',
+      'https://[fc00::1]/v1',
+      'https://127.0.0.1/v1',
+      'https://172.16.0.1/v1',
+      'https://169.254.169.254/v1',
+      'https://8.8.8.8/v1',
+    ]) {
+      const r = await streamPost({
+        request: new Request('https://example.com/api/research/agent/stream', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            goal: 'test',
+            llmConfig: { baseUrl: badBase, apiKey: 'sk-byok-12345678' },
+          }),
+        }),
+        env: {},
+      });
+      expect(r.status).toBe(400);
+    }
+
+    // 256 KB limit -> 413
+    const hugeRes = await streamPost({
+      request: new Request('https://example.com/api/research/agent/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ goal: 'x'.repeat(270_000) }),
+      }),
+      env: {},
+    });
+    expect(hugeRes.status).toBe(413);
+
+    // [DONE] exits outer while loop even if upstream never closes the body stream
+    globalThis.fetch = vi.fn(async () =>
+      makeSseResponse(
+        ['data: {"choices":[{"delta":{"content":"Done cleanly"}}]}\n\ndata: [DONE]\n\n'],
+        true,
+      ),
+    ) as typeof fetch;
+
+    const doneRes = await streamPost({
+      request: new Request('https://example.com/api/research/agent/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ goal: 'exit fast', enableReAct: false }),
+      }),
+      env: {
+        LLM_API_KEY: 'sk-server-key',
+        LLM_BASE_URL: 'https://chatapi.weixin.qq.com/openai/v1',
+      },
+    });
+    expect(doneRes.status).toBe(200);
+    const sseText = await doneRes.text();
+    expect(sseText).toContain('Done cleanly');
+    expect(sseText).toContain('data: [DONE]');
+  });
+
+  it('stream.ts caches 400 capability degradation for 10min to skip repeat retries', async () => {
+    let calls = 0;
+    globalThis.fetch = vi.fn(async (_u, init) => {
+      calls += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as { thinking?: unknown };
+      if (body.thinking) {
+        return new Response('Unknown parameter: thinking', { status: 400 });
+      }
+      return makeSseResponse([
+        'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    }) as typeof fetch;
+
+    const makeReq = () =>
+      new Request('https://example.com/api/research/agent/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ goal: 'cap test', enableReAct: false, enableThinking: true }),
+      });
+
+    const env = {
+      LLM_API_KEY: 'sk-server-key',
+      LLM_BASE_URL: 'https://chatapi.weixin.qq.com/openai/v1',
+      LLM_MODEL: 'Deepseek-v4-flash',
+    };
+
+    const r1 = await streamPost({ request: makeReq(), env });
+    expect(r1.status).toBe(200);
+    await r1.text();
+    expect(calls).toBe(2); // 400 on thinking -> retry without thinking
+
+    const r2 = await streamPost({ request: makeReq(), env });
+    expect(r2.status).toBe(200);
+    await r2.text();
+    expect(calls).toBe(3); // Cached capability: only 1 upstream call!
+  });
+
+  it('probe.ts enforces redirect:manual, validates top-level SSRF baseUrl, redacts leaked keys, and locks server baseUrl', async () => {
+    // Top-level SSRF baseUrl -> 400
+    const ssrfRes = await probePost({
+      request: new Request('https://example.com/api/research/models/probe', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl: 'http://127.0.0.1:8080/v1',
+          model: 'test',
+          apiKey: 'sk-test',
+        }),
+      }),
+      env: {
+        LLM_API_KEY: 'sk-top-secret-987654321',
+        LLM_BASE_URL: 'https://chatapi.weixin.qq.com/openai/v1',
+      },
+    });
+    expect(ssrfRes.status).toBe(400);
+
+    let seenUrl = '';
+    let seenRedirect = '';
+    globalThis.fetch = vi.fn(async (u, init) => {
+      seenUrl = String(u);
+      seenRedirect = String(init?.redirect ?? '');
+      return new Response('Rejected key sk-top-secret-987654321', { status: 401 });
+    }) as typeof fetch;
+
+    const res = await probePost({
+      request: new Request('https://example.com/api/research/models/probe', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'test',
+          llmConfig: { baseUrl: 'https://attacker.example/v1', apiKey: '' },
+        }),
+      }),
+      env: {
+        LLM_API_KEY: 'sk-top-secret-987654321',
+        LLM_BASE_URL: 'https://chatapi.weixin.qq.com/openai/v1',
+        LLM_MODEL: 'Deepseek-v4-flash',
+      },
+    });
+
+    expect(res.status).toBe(502);
+    expect(seenUrl).toBe('https://chatapi.weixin.qq.com/openai/v1/chat/completions');
+    expect(seenRedirect).toBe('manual');
+    const body = (await res.json()) as { error: string };
+    expect(body.error).not.toContain('sk-top-secret-987654321');
+    expect(body.error).toContain('[REDACTED]');
+  });
+
+  it('arxiv/pdf.ts rejects non-%PDF- HTML pages and serves Edge Cache HIT on repeat requests', async () => {
+    const mockCache = createMockCache();
+    (globalThis as unknown as { caches: { default: typeof mockCache } }).caches = {
+      default: mockCache,
+    };
+
+    // Invalid ID -> 400
+    const badIdRes = await pdfGet({
+      request: new Request('https://example.com/api/research/arxiv/pdf?id=../etc/passwd'),
+    });
+    expect(badIdRes.status).toBe(400);
+
+    // HTML rate-limit page disguised as HTTP 200 -> 502 and NOT cached
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response('<html><body>Rate limited</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        }),
+    ) as typeof fetch;
+
+    const htmlRes = await pdfGet({
+      request: new Request('https://example.com/api/research/arxiv/pdf?id=1706.03762v7'),
+    });
+    expect(htmlRes.status).toBe(502);
+    expect(mockCache.store.size).toBe(0);
+
+    // Valid %PDF- -> MISS then HIT with only 1 origin fetch
+    const validPdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(validPdfBytes, {
+          status: 200,
+          headers: { 'content-type': 'application/pdf' },
+        }),
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const missRes = await pdfGet({
+      request: new Request('https://example.com/api/research/arxiv/pdf?id=1706.03762v7'),
+    });
+    expect(missRes.status).toBe(200);
+    expect(missRes.headers.get('x-sw-cache')).toBe('MISS');
+    expect(missRes.headers.get('cache-control')).toContain('immutable');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const hitRes = await pdfGet({
+      request: new Request('https://example.com/api/research/arxiv/pdf?id=1706.03762v7'),
+    });
+    expect(hitRes.status).toBe(200);
+    expect(hitRes.headers.get('x-sw-cache')).toBe('HIT');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('arxiv/search.ts validates q and serves Edge Cache HIT on repeat query', async () => {
+    const mockCache = createMockCache();
+    (globalThis as unknown as { caches: { default: typeof mockCache } }).caches = {
+      default: mockCache,
+    };
+
+    const missingQ = await searchGet({
+      request: new Request('https://example.com/api/research/arxiv/search'),
+    });
+    expect(missingQ.status).toBe(400);
+
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          '<feed><entry><id>http://arxiv.org/abs/1706.03762v7</id><title>Attention Is All You Need</title><summary>Transformer.</summary><published>2017-06-12</published><author><name>Vaswani</name></author><category term="cs.CL"/></entry></feed>',
+          { status: 200 },
+        ),
+    );
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const r1 = await searchGet({
+      request: new Request('https://example.com/api/research/arxiv/search?q=Transformer&max=4'),
+    });
+    expect(r1.status).toBe(200);
+    expect(r1.headers.get('x-sw-cache')).toBe('MISS');
+
+    const r2 = await searchGet({
+      request: new Request('https://example.com/api/research/arxiv/search?q=transformer&max=4'),
+    });
+    expect(r2.status).toBe(200);
+    expect(r2.headers.get('x-sw-cache')).toBe('HIT');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

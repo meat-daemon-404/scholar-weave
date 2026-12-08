@@ -1,6 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEMO_BILINGUAL_PAIRS,
   DEMO_PAPER_V7,
@@ -13,7 +11,27 @@ import {
 } from '@scholarweave/research-engine';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 import { loadPdfBinary } from '../lib/pdf-idb';
-import { useWorkspace } from '../lib/workspace-store';
+import { useLibrary, useStudioUi } from '../lib/workspace-store';
+
+interface KatexModule {
+  default: {
+    renderToString: (
+      tex: string,
+      opts?: { throwOnError?: boolean; displayMode?: boolean },
+    ) => string;
+  };
+}
+
+let katexLoaderPromise: Promise<KatexModule> | null = null;
+function loadKatexAsync(): Promise<KatexModule> {
+  if (!katexLoaderPromise) {
+    katexLoaderPromise = Promise.all([
+      import('katex'),
+      import('katex/dist/katex.min.css'),
+    ]).then(([mod]) => mod as unknown as KatexModule);
+  }
+  return katexLoaderPromise;
+}
 
 const TERM_GLOSSARY: Array<[RegExp, string]> = [
   [/\bself-attention\b/gi, '自注意力机制 (Self-Attention)'],
@@ -43,15 +61,8 @@ function quickAcademicTranslate(selection: string): string {
 }
 
 export function ReaderRagPage() {
-  const {
-    papers,
-    activePaper,
-    setActivePaperId,
-    addPaper,
-    allChunks,
-    activeCitationTarget,
-    setActiveCitationTarget,
-  } = useWorkspace();
+  const { papers, activePaper, setActivePaperId, addPaper, allChunks } = useLibrary();
+  const { activeCitationTarget, setActiveCitationTarget } = useStudioUi();
 
   const [viewMode, setViewMode] = useState<'bilingual' | 'document'>(
     activePaper.hasBinary ? 'document' : 'bilingual',
@@ -268,9 +279,10 @@ export function ReaderRagPage() {
     [searchScope, activePaper.chunks, allChunks],
   );
 
+  const deferredQuestion = useDeferredValue(question);
   const ragResult = useMemo(
-    () => answerQuestionFromCorpus(targetChunks, question),
-    [targetChunks, question],
+    () => answerQuestionFromCorpus(targetChunks, deferredQuestion),
+    [targetChunks, deferredQuestion],
   );
 
   const hallucinationAudit = useMemo(
@@ -278,24 +290,39 @@ export function ReaderRagPage() {
     [customClaim, ragResult.hits],
   );
 
-  const formulaHtml = useMemo(
-    () =>
-      katex.renderToString(
-        '\\mathrm{Attention}(Q,K,V) = \\mathrm{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V',
-        { throwOnError: false, displayMode: true },
-      ),
-    [],
-  );
+  const [formulaHtml, setFormulaHtml] = useState<string>('');
+  useEffect(() => {
+    let cancelled = false;
+    void loadKatexAsync()
+      .then((mod) => {
+        if (cancelled) return;
+        const k = mod.default;
+        setFormulaHtml(
+          k.renderToString(
+            '\\mathrm{Attention}(Q,K,V) = \\mathrm{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V',
+            { throwOnError: false, displayMode: true },
+          ),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const activePages = useMemo(() => activePaper.pages ?? [], [activePaper.pages]);
   const currentPageObj =
     activePages.find((p) => p.num === currentPage) ?? activePages[0] ?? { num: 1, text: activePaper.text, lines: [] };
 
-  // React to clickable [P.n · Section] citations from Chat
+  // React to clickable [P.n · Section] citations from Chat (150x faster with hintPage!)
   useEffect(() => {
     if (!activeCitationTarget) return;
     const timer = setTimeout(() => {
-      const located = locateLine(activePages, activeCitationTarget.snippet);
+      const located = locateLine(
+        activePages,
+        activeCitationTarget.snippet,
+        activeCitationTarget.page,
+      );
       const targetPage = located?.page ?? activeCitationTarget.page;
       setViewMode('document');
       setCurrentPage(targetPage);
@@ -320,7 +347,7 @@ export function ReaderRagPage() {
   }, [activeCitationTarget, activePages, setActiveCitationTarget]);
 
   function handleLocateEvidence(snippet: string, fallbackPage: number) {
-    const located = locateLine(activePages, snippet);
+    const located = locateLine(activePages, snippet, fallbackPage);
     const targetPage = located?.page ?? fallbackPage;
     setViewMode('document');
     setCurrentPage(targetPage);

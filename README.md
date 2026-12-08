@@ -29,44 +29,36 @@
 
 | 包 / 目录 | 技术选型 | 核心职责 |
 | --- | --- | --- |
-| `packages/research-engine` | TypeScript Strict（零 IO） | `agent-loop`、`immune-memory`、`pdf-dedup`、`rag-verify`、`ref-jump`、`citation-graph`、`copilot-viz` |
+| `packages/research-engine` | TypeScript Strict（零 IO） | `agent-loop`、`immune-memory`、`pdf-dedup`（三级漏斗+SimHash）、`rag-verify`（倒排 BM25 索引）、`ref-jump`、`citation-graph`、`copilot-viz` |
 | `packages/kernel` | TypeScript Strict（零 IO） | 12 条培养方案规则校验、先修链检测、学分核算与加权 GPA 计算 |
-| `packages/shared` | Zod + TypeScript | 前后端共享契约与校验 Schema |
-| `apps/api` | Hono + Drizzle ORM + Cloudflare D1 | `/api/research/*`、`/api/auth/*`、`/api/profile/*`、`/api/health` |
-| `apps/web/functions` | Cloudflare Pages Functions | `/api/research/agent/stream`（SSE 流式代理）、`/api/research/arxiv/search`（arXiv 无跨域代理） |
-| `apps/web` | React 19 + Vite 8 + Tailwind v4 + PDF.js + Tesseract.js + KaTeX | 深色科研对话工作台、IndexedDB 文献库、PDF 原件阅读、PageRank 图谱、多图表制图 |
+| `packages/shared` | Zod + TypeScript | 共享契约与校验 Schema |
+| `apps/web/functions` | Cloudflare Pages Functions | 统一无服务器边缘层：`/api/research/agent/stream`（真流式 ReAct + 断连中止）、`/api/research/arxiv/{search,pdf}`（Edge Cache + SWR）、`/api/research/models/probe`、`/api/research/health` |
+| `apps/web` | React 19 + Vite 8 + Tailwind v4 + Web Worker + IDB v3 + PDF.js + 按需 KaTeX | Gemini × NotebookLM 浅色优先三栏协同工作台、离屏 Worker 解析/去重、冷热分离本地文献库、PageRank 图谱、多图表制图 |
 
-## 3. 安装、本地运行与 Docker 一键复现
+## 3. 安装、本地运行与部署
 
 ### 环境依赖
-- Node.js `>= 22.18`（推荐 Node 24）+ `pnpm@11.7.0`（或 Docker Desktop）
+- Node.js `>= 22.18`（推荐 Node 24）+ `pnpm@11.7.0`
 
-### 方式 A：源码本地启动
+### 本地启动
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/meat-daemon-404/scholar-weave.git
 cd scholar-weave
 cp .env.example .env
 pnpm install
-pnpm check       # 全仓 TypeScript + ESLint + Vitest（80 项测试）
+pnpm check       # 全仓 TypeScript + ESLint + Vitest（78 项测试）
 pnpm dev:web     # 启动前端工作台（默认 http://127.0.0.1:5173）
-```
-
-### 方式 B：Docker 一键启动
-```bash
-docker compose up --build
-# 前端工作台：http://127.0.0.1:8080
-# 后端 API：  http://127.0.0.1:8788
 ```
 
 ### 生产构建与 Cloudflare Pages 部署
 ```bash
 pnpm build
-cd apps/web && npx wrangler pages deploy dist --project-name scholar-weave --branch main
+pnpm deploy:pages
 ```
 
 ## 4. 自动化测试与国赛压测基准
 
-运行 `pnpm check`（实测全部 **76 / 76 通过**，`0` 错误、`0` 警告）：
+运行 `pnpm check`（实测全部 **78 / 78 通过**，`0` 错误、`0` 警告）：
 
 | 压测场景 | 实测耗时 | 核心精度 / 产出指标 |
 | --- | --- | --- |

@@ -139,6 +139,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Zero-dependency virtualization for long chat histories & long paper lines */
+.sw-turn-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
 /* Smooth Micro-Entrance Animation */
 @keyframes sw-enter {
   from {
