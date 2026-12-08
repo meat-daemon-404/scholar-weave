@@ -13,7 +13,13 @@ export function onRequestGet(context?: { env?: Record<string, string | undefined
     {
       ok: true,
       service: 'scholar-weave-edge',
-      features: ['agent-stream', 'arxiv-proxy', 'arxiv-pdf-proxy', 'react-tool-calling'],
+      features: [
+        'agent-stream',
+        'arxiv-proxy',
+        'arxiv-pdf-proxy',
+        'react-tool-calling',
+        'model-probe',
+      ],
       defaultLlmConfigured,
       defaultModel,
       timestamp: new Date().toISOString(),

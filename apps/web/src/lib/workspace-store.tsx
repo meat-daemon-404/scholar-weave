@@ -54,6 +54,8 @@ export interface LlmConfig {
   baseUrl: string;
   model: string;
   apiKey: string;
+  temperature?: number;
+  enableReAct?: boolean;
 }
 
 export interface ResearchProfile {
@@ -74,6 +76,7 @@ export interface CitationTarget {
 }
 
 export type StudioTab = 'reader' | 'dedup' | 'graph' | 'viz' | 'audit';
+export type AuditSubTab = 'audit' | 'immune' | 'llm' | 'profile';
 
 export interface PromptAuditRecord {
   id: string;
@@ -103,9 +106,56 @@ const STORAGE_KEYS = {
 const DEFAULT_LLM_CONFIG: LlmConfig = {
   mode: 'auto',
   baseUrl: 'https://api.deepseek.com/v1',
-  model: 'deepseek-chat',
+  model: 'deepseek-flash',
   apiKey: '',
+  temperature: 0.2,
+  enableReAct: true,
 };
+
+const LEGACY_DEPRECATED_MODELS = new Set([
+  'deepseek-chat',
+  'deepseek-reasoner',
+  'gpt-4o',
+  'gpt-4o-mini',
+  'qwen-plus',
+  'glm-4-flash',
+]);
+
+function loadInitialLlmConfig(): LlmConfig {
+  const saved = safeReadJson<Partial<LlmConfig> | null>(STORAGE_KEYS.llm, null);
+  if (!saved || typeof saved !== 'object') return DEFAULT_LLM_CONFIG;
+
+  const apiKey = typeof saved.apiKey === 'string' ? saved.apiKey : '';
+  const hasKey = apiKey.trim().length > 0;
+  const rawModel = typeof saved.model === 'string' ? saved.model.trim() : '';
+  const rawBaseUrl = typeof saved.baseUrl === 'string' ? saved.baseUrl.trim() : '';
+
+  // Auto-upgrade legacy deprecated 2024 presets when no custom key is stored
+  const isLegacyDefault = !hasKey && (!rawModel || LEGACY_DEPRECATED_MODELS.has(rawModel));
+  const mode: LlmConfig['mode'] =
+    saved.mode === 'deterministic'
+      ? 'deterministic'
+      : saved.mode === 'byok' || (hasKey && saved.mode === 'auto')
+        ? 'byok'
+        : 'auto';
+
+  const temperature =
+    typeof saved.temperature === 'number' && Number.isFinite(saved.temperature)
+      ? Math.min(Math.max(saved.temperature, 0), 1)
+      : DEFAULT_LLM_CONFIG.temperature;
+  const enableReAct = typeof saved.enableReAct === 'boolean' ? saved.enableReAct : true;
+
+  return {
+    mode,
+    baseUrl: isLegacyDefault
+      ? DEFAULT_LLM_CONFIG.baseUrl
+      : rawBaseUrl || DEFAULT_LLM_CONFIG.baseUrl,
+    model: isLegacyDefault ? DEFAULT_LLM_CONFIG.model : rawModel || DEFAULT_LLM_CONFIG.model,
+    apiKey,
+    temperature,
+    enableReAct,
+  };
+}
 
 const DEFAULT_RESEARCH_PROFILE: ResearchProfile = {
   major: '光电信息科学与工程',
@@ -215,6 +265,9 @@ interface WorkspaceContextValue {
   openCitationInReader: (target: CitationTarget) => void;
   studioTab: StudioTab | null;
   setStudioTab: (tab: StudioTab | null) => void;
+  auditSubTab: AuditSubTab;
+  setAuditSubTab: (tab: AuditSubTab) => void;
+  openModelSettings: () => void;
   studioExpanded: boolean;
   setStudioExpanded: (expanded: boolean) => void;
   antibodies: ResearchAntibody[];
@@ -241,6 +294,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [activePaperId, setActivePaperId] = useState<string>(DEMO_PAPER_V7.id);
   const [activeCitationTarget, setActiveCitationTarget] = useState<CitationTarget | null>(null);
   const [studioTab, setStudioTab] = useState<StudioTab | null>(null);
+  const [auditSubTab, setAuditSubTab] = useState<AuditSubTab>('audit');
   const [studioExpanded, setStudioExpanded] = useState(false);
 
   const hydratedRef = useRef(false);
@@ -249,9 +303,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     const saved = safeReadJson<ResearchAntibody[]>(STORAGE_KEYS.antibodies, []);
     return saved.length > 0 ? saved : SEED_RESEARCH_ANTIBODIES;
   });
-  const [llmConfig, setLlmConfigState] = useState<LlmConfig>(() =>
-    safeReadJson<LlmConfig>(STORAGE_KEYS.llm, DEFAULT_LLM_CONFIG),
-  );
+  const [llmConfig, setLlmConfigState] = useState<LlmConfig>(loadInitialLlmConfig);
   const [serverLlm, setServerLlm] = useState<ServerLlmStatus>({
     ready: false,
     model: 'Deepseek-v4-flash',
@@ -456,6 +508,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setAuditLogs([]);
   }
 
+  function openModelSettings() {
+    setAuditSubTab('llm');
+    setStudioTab('audit');
+  }
+
   const value: WorkspaceContextValue = {
     papers,
     activePaperId: activePaper.id,
@@ -472,6 +529,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     openCitationInReader,
     studioTab,
     setStudioTab,
+    auditSubTab,
+    setAuditSubTab,
+    openModelSettings,
     studioExpanded,
     setStudioExpanded,
     antibodies,

@@ -8,6 +8,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
+      selfDestroying: true,
       registerType: 'autoUpdate',
       manifest: {
         name: '智阅织程 · ScholarWeave AI4S 科研智能体',

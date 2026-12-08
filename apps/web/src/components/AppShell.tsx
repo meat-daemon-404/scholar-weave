@@ -24,16 +24,19 @@ export function AppShell({ children }: AppShellProps) {
     studioTab,
     setStudioTab,
     setStudioExpanded,
+    openModelSettings,
     auditLogs,
   } = useWorkspace();
 
-  const hasByok = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
-  const hasCloud = !hasByok && serverLlm.ready && llmConfig.mode !== 'deterministic';
+  const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
+  const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
   const modelPillLabel = hasByok
     ? llmConfig.model
     : hasCloud
       ? serverLlm.model
-      : '离线内核';
+      : llmConfig.mode === 'byok'
+        ? '待填 API Key'
+        : '离线内核';
 
   // Global Cmd+K / Ctrl+K shortcut toggles Audit & Settings Studio tab; Escape closes Studio
   useEffect(() => {
@@ -84,15 +87,23 @@ export function AppShell({ children }: AppShellProps) {
             </span>
             <span className="brand-wordmark truncate text-[15px] text-ink">智阅织程</span>
           </Link>
-          <span className="hidden items-center gap-1.5 rounded-full bg-surface-1 px-2.5 py-1 text-[11px] font-medium text-ink-2 sm:inline-flex">
+          <button
+            type="button"
+            onClick={() => {
+              if (pathname !== '/') void navigate({ to: '/' });
+              openModelSettings();
+            }}
+            title="点击打开模型配置与连通性测试"
+            className="hidden items-center gap-1.5 rounded-full bg-surface-1 px-2.5 py-1 text-[11px] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink sm:inline-flex"
+          >
             <span
               aria-hidden="true"
               className={`inline-block h-1.5 w-1.5 rounded-full ${
                 hasByok || hasCloud ? 'bg-ok-ink' : 'bg-ink-3'
               }`}
             />
-            <span className="max-w-[140px] truncate">{modelPillLabel}</span>
-          </span>
+            <span className="max-w-[160px] truncate">{modelPillLabel}</span>
+          </button>
         </div>
 
         {/* 中央 Studio 快捷胶囊 */}

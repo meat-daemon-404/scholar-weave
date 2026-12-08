@@ -291,8 +291,8 @@ export function ResearchHomePage({
       onToolEvent: (ev: { name: string; status: string; args?: unknown; observation?: string }) => void;
     },
   ): Promise<{ usedLlm: boolean; modelUsed: string; fullText: string; reasoning: string }> {
-    const hasByok = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
-    const hasCloud = !hasByok && serverLlm.ready && llmConfig.mode !== 'deterministic';
+    const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
+    const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
     if (!hasByok && !hasCloud) {
       return {
         usedLlm: false,
@@ -310,8 +310,9 @@ export function ResearchHomePage({
           goal,
           systemPrompt,
           fallbackText,
-          enableReAct: true,
+          enableReAct: llmConfig.enableReAct !== false,
           enableThinking,
+          temperature: llmConfig.temperature ?? 0.2,
           llmConfig: hasByok ? llmConfig : undefined,
         }),
       });
@@ -331,7 +332,7 @@ export function ResearchHomePage({
       let acc = '';
       let reasoningAcc = '';
       let mode: 'llm-grounded' | 'deterministic' = 'llm-grounded';
-      let modelUsed = hasByok ? llmConfig.model || 'deepseek-chat' : serverLlm.model;
+      let modelUsed = hasByok ? llmConfig.model || 'deepseek-flash' : serverLlm.model;
 
       while (true) {
         const { done, value } = await reader.read();
@@ -503,8 +504,8 @@ export function ResearchHomePage({
     const fallbackText = fallbackLines.join('\n');
 
     const turnId = createTurnId(turns.length);
-    const hasByok = Boolean(llmConfig.apiKey.trim()) && llmConfig.mode !== 'deterministic';
-    const hasCloud = !hasByok && serverLlm.ready && llmConfig.mode !== 'deterministic';
+    const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
+    const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
     const hasLiveLlm = hasByok || hasCloud;
 
     const mergedSteps: TraceStep[] = [...initialSteps];

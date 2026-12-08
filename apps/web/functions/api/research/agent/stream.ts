@@ -11,6 +11,7 @@ interface StreamBody {
   enableReAct?: boolean;
   enableTools?: boolean;
   enableThinking?: boolean;
+  temperature?: number;
   toolObservations?: string[];
   evidenceContext?: string;
   maxKnownRef?: number;
@@ -645,7 +646,11 @@ export async function onRequestPost(context: {
   )
     .trim()
     .replace(/\/+$/, '');
-  const model = (body.llmConfig?.model || context.env.LLM_MODEL || 'deepseek-chat').trim();
+  const model = (body.llmConfig?.model || context.env.LLM_MODEL || 'deepseek-flash').trim();
+  const rawTemp = typeof body.temperature === 'number' && Number.isFinite(body.temperature)
+    ? body.temperature
+    : 0.25;
+  const temperature = Math.min(Math.max(rawTemp, 0), 1);
 
   if (!apiKey) {
     return streamDeterministicText(
@@ -716,7 +721,7 @@ export async function onRequestPost(context: {
       {
         model,
         stream: true,
-        temperature: 0.25,
+        temperature,
         max_tokens: MAX_TOKENS_STREAM,
         messages: baseMessages,
       },
@@ -825,7 +830,7 @@ export async function onRequestPost(context: {
               {
                 model,
                 stream: true,
-                temperature: 0.25,
+                temperature,
                 max_tokens: MAX_TOKENS_STREAM,
                 messages: toolMessages,
               },
