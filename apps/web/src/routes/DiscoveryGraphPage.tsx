@@ -1,14 +1,23 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  DEMO_ARXIV_CANDIDATES,
   DEMO_GRAPH_PAPERS,
   buildCitationGraph,
+  citationArxivKey,
+  extractPaperMetadata,
+  findRepositoryUrl,
   findShortestCitationPath,
   generateGroundedSurvey,
+  inferCitationYear,
+  layoutCitationNodes,
+  normalizeArxivId,
   scoreArxivRecommendations,
   type ArxivCandidate,
+  type ArxivFeedback,
   type GraphPaperNode,
+  type RecommendedArxivPaper,
 } from '@scholarweave/research-engine';
+import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
+import { loadPaperPages } from '../lib/pdf-idb';
 import { useWorkspace } from '../lib/workspace-store';
 
 const COMMUNITY_COLORS: Record<number, string> = {
@@ -18,11 +27,43 @@ const COMMUNITY_COLORS: Record<number, string> = {
   3: '#8b5cf6', // 检索增强与智能体
 };
 
-export function DiscoveryGraphPage() {
-  const { papers, addPaper, researchProfile } = useWorkspace();
+const WATCH_INTERVAL_MS = 11 * 60_000;
+const FEEDBACK_KEY = 'sw-arxiv-discovery-feedback-v1';
+const ACTION =
+  'rounded-lg border border-line-field bg-card px-2.5 py-1 text-[11px] text-ink hover:bg-surface-hover disabled:opacity-60';
 
-  const [query, setQuery] = useState('optical transformer attention');
-  const [selectedNodeId, setSelectedNodeId] = useState('transformer-2017');
+function readFeedback(): ArxivFeedback[] {
+  try {
+    const entries = JSON.parse(localStorage.getItem(FEEDBACK_KEY) ?? '[]') as ArxivFeedback[];
+    return Array.isArray(entries)
+      ? entries.filter(
+          (entry) =>
+            entry &&
+            typeof entry.arxivId === 'string' &&
+            Array.isArray(entry.topics) &&
+            (entry.vote === 1 || entry.vote === -1),
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+interface ArxivSearchResult {
+  arxivId: string;
+  title: string;
+  authors: string[];
+  year: number;
+  abstract: string;
+  categories: string[];
+}
+
+export function DiscoveryGraphPage() {
+  const { papers, addPaper, researchProfile, openCitationInReader } = useWorkspace();
+
+  const [query, setQuery] = useState('');
+  const [showDemo, setShowDemo] = useState(false);
+  const [selectedNodeId, setSelectedNodeId] = useState('');
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [pathTargetId, setPathTargetId] = useState<string>('');
   const [communityFilter, setCommunityFilter] = useState<number | 'all'>('all');
@@ -30,37 +71,84 @@ export function DiscoveryGraphPage() {
   const [zoom, setZoom] = useState(1);
   const [showSurvey, setShowSurvey] = useState(false);
   const [surveyCopied, setSurveyCopied] = useState(false);
-  const [liveCandidates, setLiveCandidates] = useState<ArxivCandidate[]>(DEMO_ARXIV_CANDIDATES);
-  const [arxivStatus, setArxivStatus] = useState('本地精选语料 + 课程背景打分（支持服务端无跨域实时检索 arXiv）');
-  const [importedIds, setImportedIds] = useState<Record<string, boolean>>({});
+  const [liveCandidates, setLiveCandidates] = useState<ArxivCandidate[]>([]);
+  const [arxivStatus, setArxivStatus] = useState('输入研究关键词检索 arXiv。');
+  const [searchRequest, setSearchRequest] = useState<{ query: string } | null>(null);
+  const [watching, setWatching] = useState(false);
+  const [feedback, setFeedback] = useState(readFeedback);
+  const [importBusy, setImportBusy] = useState('');
+  const [importStatus, setImportStatus] = useState('');
+  const [failedPdf, setFailedPdf] = useState<string | null>(null);
+  const [coldText, setColdText] = useState<Record<string, string | null>>({});
 
-  // 将用户新上传/导入的文献自动并入局域引用图谱
-  const mergedGraphPapers = useMemo<GraphPaperNode[]>(() => {
-    const existingIds = new Set(DEMO_GRAPH_PAPERS.map((p) => p.id));
-    const extras: GraphPaperNode[] = papers
-      .filter((p) => p.source !== 'demo' && !existingIds.has(p.id))
-      .map((p) => ({
-        id: p.id,
-        title: p.title,
-        year: p.year ?? new Date().getFullYear(),
-        arxivId: p.arxivId,
-        keywords: p.title
-          .split(/[\s:_-]+/)
-          .filter((w) => w.length >= 3)
-          .slice(0, 5),
-        cites: ['transformer-2017'],
-        abstract: p.text.slice(0, 300),
-      }));
-    return [...DEMO_GRAPH_PAPERS, ...extras];
-  }, [papers]);
+  const realPapers = useMemo(() => papers.filter((paper) => paper.source !== 'demo'), [papers]);
+  useEffect(() => {
+    let cancelled = false;
+    async function fillColdText() {
+      const coldPapers = realPapers.filter((paper) => !paper.pages?.length);
+      const resolved = await Promise.all(
+        coldPapers.map(async (paper) => {
+          const cold = await loadPaperPages(paper.id).catch(() => null);
+          return [paper.id, cold?.text ?? null] as const;
+        }),
+      );
+      if (!cancelled) setColdText(Object.fromEntries(resolved));
+    }
+    void fillColdText();
+    return () => {
+      cancelled = true;
+    };
+  }, [realPapers]);
 
-  const graph = useMemo(() => buildCitationGraph(mergedGraphPapers), [mergedGraphPapers]);
+  const graphPapers = useMemo<GraphPaperNode[]>(
+    () =>
+      showDemo
+        ? DEMO_GRAPH_PAPERS
+        : realPapers.map((p) => {
+            const text = p.pages?.length ? p.text : (coldText[p.id] ?? (p.hasBinary ? '' : p.text));
+            const explicitTitle = text
+              .slice(0, 1000)
+              .match(/^\s*(?:title|标题)\s*[:：]\s*(.+)$/im)?.[1];
+            const bibliographicTitle =
+              explicitTitle ??
+              (p.source === 'upload' && p.arxivId
+                ? extractPaperMetadata(text, p.title, p.arxivId).title
+                : undefined);
+            return {
+              id: p.id,
+              title: p.title,
+              bibliographicTitle,
+              year:
+                p.source === 'arxiv'
+                  ? (p.year ?? inferCitationYear(text, p.arxivId))
+                  : inferCitationYear(text, p.arxivId),
+              arxivId: p.arxivId,
+              keywords: p.title
+                .split(/[\s:_-]+/)
+                .filter((w) => w.length >= 3)
+                .slice(0, 5),
+              cites: [],
+              abstract: p.text.slice(0, 300),
+              text,
+            };
+          }),
+    [showDemo, realPapers, coldText],
+  );
+
+  const graph = useMemo(() => buildCitationGraph(graphPapers), [graphPapers]);
   const survey = useMemo(() => generateGroundedSurvey(graph), [graph]);
+  const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId) ?? graph.nodes[0];
+  const selectedId = selectedNode?.id;
+  const unscannedCount = realPapers.filter(
+    (paper) => paper.hasBinary && !paper.pages?.length && coldText[paper.id] === null,
+  ).length;
+  const scanning =
+    !showDemo && realPapers.some((paper) => !paper.pages?.length && !(paper.id in coldText));
 
   const shortestPath = useMemo(() => {
-    if (!pathTargetId || pathTargetId === selectedNodeId) return null;
-    return findShortestCitationPath(graph, selectedNodeId, pathTargetId);
-  }, [graph, selectedNodeId, pathTargetId]);
+    if (!selectedId || !pathTargetId || pathTargetId === selectedId) return null;
+    return findShortestCitationPath(graph, selectedId, pathTargetId);
+  }, [graph, selectedId, pathTargetId]);
 
   const pathEdgeSet = useMemo(() => {
     const set = new Set<string>();
@@ -79,7 +167,7 @@ export function DiscoveryGraphPage() {
   const recs = useMemo(
     () =>
       scoreArxivRecommendations(liveCandidates, {
-        query,
+        query: searchRequest?.query ?? '',
         major: researchProfile.major,
         courseTopics: [
           ...researchProfile.courseTopics,
@@ -88,9 +176,10 @@ export function DiscoveryGraphPage() {
             .map((s) => s.trim())
             .filter((s) => s.length >= 2),
         ],
-        libraryKeywords: papers.flatMap((p) => p.title.split(/\s+/).slice(0, 4)),
+        libraryKeywords: realPapers.flatMap((p) => p.title.split(/\s+/).slice(0, 4)),
+        feedback,
       }),
-    [liveCandidates, query, papers, researchProfile],
+    [liveCandidates, searchRequest, realPapers, researchProfile, feedback],
   );
 
   const visibleNodes = useMemo(
@@ -115,79 +204,145 @@ export function DiscoveryGraphPage() {
     return set;
   }, [visibleNodes, normalizedNodeSearch]);
 
-  const nodePositions = useMemo(() => {
-    const coords = new Map<string, { x: number; y: number }>();
-    const sorted = graph.nodes.slice().sort((a, b) => a.year - b.year);
-    sorted.forEach((n, idx) => {
-      const col = Math.floor(idx / 4);
-      const row = idx % 4;
-      const x = 66 + col * 112;
-      const y = 52 + row * 68 + (col % 2 === 1 ? 14 : 0);
-      coords.set(n.id, { x: Math.min(655, x), y });
-    });
-    return coords;
-  }, [graph.nodes]);
+  const {
+    positions: nodePositions,
+    width: graphWidth,
+    height: graphHeight,
+  } = useMemo(() => layoutCitationNodes(graph.nodes), [graph.nodes]);
 
-  const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId) ?? graph.nodes[0];
   const hoveredNode = hoveredNodeId
     ? (graph.nodes.find((n) => n.id === hoveredNodeId) ?? null)
     : null;
 
-  async function fetchLiveArxiv() {
-    setArxivStatus('正在通过服务端代理实时检索 arXiv Official API…');
+  useEffect(() => {
+    if (!searchRequest) return;
+    let pending: AbortController | undefined;
+    async function refresh(query: string) {
+      pending?.abort();
+      const request = new AbortController();
+      pending = request;
+      try {
+        const res = await fetch(
+          `/api/research/arxiv/search?q=${encodeURIComponent(query)}&max=20`,
+          {
+            signal: request.signal,
+            cache: 'no-store',
+          },
+        );
+        if (!res.ok) throw new Error('search unavailable');
+        const json = (await res.json()) as { ok: boolean; data?: ArxivSearchResult[] };
+        if (!json.ok || !Array.isArray(json.data)) throw new Error('invalid search response');
+        if (request.signal.aborted) return;
+        setLiveCandidates(
+          json.data.map((item) => ({
+            arxivId: item.arxivId,
+            title: item.title,
+            authors: item.authors,
+            published: String(item.year),
+            summary: item.abstract,
+            categories: item.categories,
+          })),
+        );
+        setArxivStatus(
+          json.data.length
+            ? `“${query}” · ${json.data.length} 篇 · ${new Date().toLocaleTimeString()}`
+            : `“${query}”没有匹配结果，请尝试其他关键词。`,
+        );
+      } catch {
+        if (!request.signal.aborted)
+          setArxivStatus(`暂时无法更新“${query}”，可以重试或前往 arXiv 查看。`);
+      }
+    }
+    void refresh(searchRequest.query);
+    const timer = watching
+      ? window.setInterval(() => void refresh(searchRequest.query), WATCH_INTERVAL_MS)
+      : undefined;
+    return () => {
+      window.clearInterval(timer);
+      pending?.abort();
+    };
+  }, [searchRequest, watching]);
+
+  function fetchLiveArxiv() {
+    const term = query.trim();
+    if (!term) return;
+    if (term !== searchRequest?.query) setLiveCandidates([]);
+    setArxivStatus(`正在检索“${term}”…`);
+    setSearchRequest({ query: term });
+  }
+
+  async function handleImportArxivPaper(paper: ArxivCandidate, abstractOnly = false) {
+    if (importBusy) return;
+    const existing = matchingPaper(paper);
+    if (existing?.hasBinary) return;
+    const id =
+      existing?.id ?? `arxiv-${normalizeArxivId(paper.arxivId).replace(/[^a-z0-9.-]/gi, '-')}`;
+    const year = Number(paper.published.slice(0, 4)) || undefined;
+    setImportBusy(paper.arxivId);
+    setImportStatus(abstractOnly ? '正在保存摘要…' : '正在获取 PDF…');
+    setFailedPdf(null);
     try {
-      const q = encodeURIComponent(query.trim() || 'transformer optics');
-      const res = await fetch(`/api/research/arxiv/search?q=${q}&max=8`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as {
-        ok: boolean;
-        data?: Array<{
-          arxivId: string;
-          title: string;
-          authors: string[];
-          year: number;
-          abstract: string;
-          categories: string[];
-        }>;
-      };
-      if (!json.ok || !json.data || json.data.length === 0) throw new Error('无匹配结果');
-
-      const parsed: ArxivCandidate[] = json.data.map((item) => ({
-        arxivId: item.arxivId,
-        title: item.title,
-        authors: item.authors,
-        published: `${item.year}-01-01`,
-        summary: item.abstract,
-        categories: item.categories.length ? item.categories : ['arXiv'],
-      }));
-
-      setLiveCandidates([...parsed, ...DEMO_ARXIV_CANDIDATES]);
-      setArxivStatus(`已通过服务端代理无跨域拉取 ${parsed.length} 篇 arXiv 最新论文`);
+      if (abstractOnly) {
+        await addPaper({
+          id,
+          title: paper.title,
+          arxivId: paper.arxivId,
+          year,
+          pageCount: 1,
+          text: `${paper.title}\nAuthors: ${paper.authors.join(', ')}\narXiv: ${paper.arxivId}\n\nAbstract\n${paper.summary}`,
+          mathLines: 0,
+          ocrPagesRun: 0,
+          hasBinary: false,
+          source: 'arxiv',
+        });
+        setImportStatus('摘要已保存，可以稍后补齐 PDF。');
+      } else {
+        const loaded = await fetchAndParseArxivPdf(paper.arxivId, {
+          id,
+          title: paper.title,
+          year,
+          onProgress: setImportStatus,
+        });
+        await addPaper(loaded.paperInput, loaded.storageBuf);
+        setImportStatus(`PDF 已保存（${loaded.numPages} 页）。`);
+      }
     } catch {
-      setLiveCandidates(DEMO_ARXIV_CANDIDATES);
-      setArxivStatus('当前离线/本地预览环境未连接代理，已无缝切换本地精选语料');
+      if (!abstractOnly) setFailedPdf(paper.arxivId);
+      setImportStatus(
+        abstractOnly ? '摘要保存失败，请重试。' : 'PDF 导入失败，可重试、打开原文或仅保存摘要。',
+      );
+    } finally {
+      setImportBusy('');
     }
   }
 
-  async function handleImportArxivPaper(paper: ArxivCandidate) {
-    const id = `arxiv-${paper.arxivId.replace(/[^a-z0-9.-]/gi, '-')}`;
-    const syntheticText = [
-      `${paper.title}\nAuthors: ${paper.authors.join(', ')}\narXiv: ${paper.arxivId} (${paper.published})\n`,
-      `Abstract\n${paper.summary}`,
-    ].join('\n');
-    await addPaper({
-      id,
-      title: paper.title,
-      arxivId: paper.arxivId,
-      year: Number(paper.published.slice(0, 4)) || new Date().getFullYear(),
-      pageCount: 1,
-      text: syntheticText,
-      mathLines: 0,
-      ocrPagesRun: 0,
-      hasBinary: false,
-      source: 'arxiv',
-    });
-    setImportedIds((prev) => ({ ...prev, [paper.arxivId]: true }));
+  function matchingPaper(paper: ArxivCandidate) {
+    const exact = normalizeArxivId(paper.arxivId);
+    const base = citationArxivKey(exact);
+    return (
+      realPapers.find((item) => item.arxivId && normalizeArxivId(item.arxivId) === exact) ??
+      realPapers.find(
+        (item) =>
+          item.arxivId &&
+          citationArxivKey(item.arxivId) === base &&
+          (exact === base || (!item.hasBinary && normalizeArxivId(item.arxivId) === base)),
+      )
+    );
+  }
+
+  function ratePaper(paper: RecommendedArxivPaper, vote: ArxivFeedback['vote']) {
+    const previous = feedback.find((item) => item.arxivId === paper.arxivId);
+    const rest = feedback.filter((item) => item.arxivId !== paper.arxivId);
+    const next =
+      previous?.vote === vote
+        ? rest
+        : [...rest, { arxivId: paper.arxivId, topics: paper.matchedTopics, vote }].slice(-50);
+    setFeedback(next);
+    try {
+      localStorage.setItem(FEEDBACK_KEY, JSON.stringify(next));
+    } catch {
+      /* Feedback still applies in this view. */
+    }
   }
 
   function copySurveyMarkdown() {
@@ -202,19 +357,36 @@ export function DiscoveryGraphPage() {
         <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
           引用图谱与 arXiv 发现
         </h1>
-        <button
-          type="button"
-          onClick={() => setShowSurvey((v) => !v)}
-          className="rounded-full bg-cta px-4 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
-        >
-          {showSurvey ? '收起综述报告' : '一键生成综述与 Future Work'}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className={ACTION}
+            onClick={() => {
+              setShowDemo((value) => !value);
+              setSelectedNodeId('');
+              setPathTargetId('');
+              setCommunityFilter('all');
+            }}
+          >
+            {showDemo ? '返回工作区图谱' : '查看示例图谱'}
+          </button>
+          <button
+            type="button"
+            className={ACTION}
+            disabled={!graph.nodes.length || scanning}
+            onClick={() => setShowSurvey((value) => !value)}
+          >
+            {showSurvey ? '收起综述报告' : '生成图谱简报'}
+          </button>
+        </div>
       </div>
 
       {showSurvey && (
         <section className="zhicheng-card flex flex-col gap-2.5">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-bold text-ink">自动综述与 Swanson Future Work 提案（带 [n] 引用键）</span>
+            <span className="text-sm font-bold text-ink">
+              {showDemo ? '示例图谱简报' : '工作区图谱简报'}
+            </span>
             <button
               type="button"
               onClick={copySurveyMarkdown}
@@ -230,9 +402,12 @@ export function DiscoveryGraphPage() {
       )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <section className="zhicheng-card flex flex-col gap-3">
+        <section className="zhicheng-card flex min-w-0 flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-bold text-ink">局域引用网络（PageRank & 社区着色）</span>
+            <span className="text-sm font-bold text-ink">
+              {showDemo ? '示例引用网络' : '工作区引用网络'} · {graph.nodes.length} 篇 ·{' '}
+              {graph.edges.length} 条引用
+            </span>
             <div className="flex items-center gap-1 text-[11px]">
               {[0.9, 1, 1.25].map((z) => (
                 <button
@@ -250,6 +425,21 @@ export function DiscoveryGraphPage() {
               ))}
             </div>
           </div>
+          {scanning && (
+            <p role="status" className="m-0 text-xs text-ink-3">
+              正在读取已保存的全文和参考文献…
+            </p>
+          )}
+          {!showDemo && unscannedCount > 0 && (
+            <p className="m-0 text-xs text-ink-3">
+              {unscannedCount} 篇文献没有可用的全文，无法核对其参考文献。
+            </p>
+          )}
+          {!graph.nodes.length && (
+            <p className="m-0 rounded-xl border border-line bg-bg-soft p-3 text-xs text-ink-2">
+              请在文献库上传论文，或从 arXiv 导入 PDF。图谱会显示工作区内可核对的参考文献关系。
+            </p>
+          )}
 
           {/* 社区过滤胶囊 */}
           <div className="flex flex-wrap gap-1.5">
@@ -312,135 +502,168 @@ export function DiscoveryGraphPage() {
             )}
           </div>
 
-          <div
-            className="relative overflow-auto rounded-2xl"
-            style={{ backgroundColor: 'var(--graph-bg)' }}
-          >
-            {hoveredNode && (
-              <div className="pointer-events-none absolute right-2.5 top-2.5 z-10 max-w-[260px] rounded-xl border border-line-field bg-card/90 p-2.5 text-[11px] shadow-strong backdrop-blur-md">
-                <div className="flex items-start justify-between gap-2">
-                  <strong className="line-clamp-2 font-semibold text-ink">{hoveredNode.title}</strong>
-                  <span className="shrink-0 font-mono text-[10px] text-ink-3 tabular-nums">
-                    {hoveredNode.year}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  <span className="rounded-full border border-line bg-bg-soft px-2 py-0.5 text-[10px] text-teal">
-                    {hoveredNode.communityLabel}
-                  </span>
-                  <span className="font-mono text-[10px] text-gold-ink tabular-nums">
-                    PR {hoveredNode.pageRank}
-                  </span>
-                  <span className="font-mono text-[10px] text-ink-3 tabular-nums">
-                    入 {hoveredNode.inDegree} / 出 {hoveredNode.outDegree}
-                  </span>
-                </div>
-              </div>
-            )}
-            <svg
-              viewBox="0 0 700 320"
-              style={{ width: `${Math.round(zoom * 100)}%`, minWidth: '100%' }}
-              className="block"
+          {graph.nodes.length > 0 && (
+            <div
+              tabIndex={0}
+              aria-label="可滚动引用图谱"
+              className="relative overflow-auto rounded-2xl"
+              style={{ backgroundColor: 'var(--graph-bg)' }}
             >
-              <defs>
-                <marker
-                  id="cite-arrow"
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="5"
-                  markerHeight="5"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
-                </marker>
-              </defs>
-              {graph.edges.map((e, i) => {
-                if (!visibleIdSet.has(e.source) || !visibleIdSet.has(e.target)) return null;
-                const from = nodePositions.get(e.source);
-                const to = nodePositions.get(e.target);
-                if (!from || !to) return null;
-                const onShortestPath = pathEdgeSet.has(`${e.source}->${e.target}`);
-                const isRelated = e.source === selectedNode?.id || e.target === selectedNode?.id;
-                return (
-                  <line
-                    key={i}
-                    x1={from.x}
-                    y1={from.y}
-                    x2={to.x}
-                    y2={to.y}
-                    stroke={onShortestPath ? 'var(--gold)' : isRelated ? 'var(--accent)' : 'var(--graph-edge)'}
-                    strokeWidth={onShortestPath ? '2.6' : isRelated ? '1.8' : '1.1'}
-                    strokeOpacity={onShortestPath ? 1 : isRelated ? 0.95 : 0.55}
-                    markerEnd="url(#cite-arrow)"
-                  />
-                );
-              })}
-              {visibleNodes.map((n) => {
-                const pos = nodePositions.get(n.id);
-                if (!pos) return null;
-                const isSelected = n.id === selectedNode?.id;
-                const isOnPath = shortestPath?.includes(n.id) ?? false;
-                const isMatch = matchedNodeIds.has(n.id);
-                const dimmed = Boolean(normalizedNodeSearch) && !isMatch && !isSelected;
-                const r = 10 + Math.min(12, n.pageRank * 110);
-                const fill = isSelected
-                  ? 'var(--gold)'
-                  : isOnPath
-                    ? 'var(--accent)'
-                    : (COMMUNITY_COLORS[n.community] ?? '#0f766e');
-                return (
-                  <g
-                    key={n.id}
-                    onClick={() => setSelectedNodeId(n.id)}
-                    onMouseEnter={() => setHoveredNodeId(n.id)}
-                    onMouseLeave={() => setHoveredNodeId((prev) => (prev === n.id ? null : prev))}
-                    className="cursor-pointer transition-opacity duration-150"
-                    opacity={dimmed ? 0.28 : 1}
+              {hoveredNode && (
+                <div className="pointer-events-none absolute right-2.5 top-2.5 z-10 max-w-[260px] rounded-xl border border-line-field bg-card/90 p-2.5 text-[11px] shadow-strong backdrop-blur-md">
+                  <div className="flex items-start justify-between gap-2">
+                    <strong className="line-clamp-2 font-semibold text-ink">
+                      {hoveredNode.title}
+                    </strong>
+                    <span className="shrink-0 font-mono text-[10px] text-ink-3 tabular-nums">
+                      {hoveredNode.year || '年份未知'}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full border border-line bg-bg-soft px-2 py-0.5 text-[10px] text-teal">
+                      {hoveredNode.communityLabel}
+                    </span>
+                    <span className="font-mono text-[10px] text-gold-ink tabular-nums">
+                      PR {hoveredNode.pageRank}
+                    </span>
+                    <span className="font-mono text-[10px] text-ink-3 tabular-nums">
+                      入 {hoveredNode.inDegree} / 出 {hoveredNode.outDegree}
+                    </span>
+                  </div>
+                </div>
+              )}
+              <svg
+                viewBox={`0 0 ${graphWidth} ${graphHeight}`}
+                style={{ width: graphWidth * zoom, minWidth: '100%' }}
+                className="block"
+              >
+                <defs>
+                  <marker
+                    id="cite-arrow"
+                    viewBox="0 0 10 10"
+                    refX="9"
+                    refY="5"
+                    markerWidth="5"
+                    markerHeight="5"
+                    orient="auto-start-reverse"
                   >
-                    {isMatch && (
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
+                  </marker>
+                </defs>
+                {graph.edges.map((e) => {
+                  if (!visibleIdSet.has(e.source) || !visibleIdSet.has(e.target)) return null;
+                  const from = nodePositions.get(e.source);
+                  const to = nodePositions.get(e.target);
+                  if (!from || !to) return null;
+                  const length = Math.hypot(to.x - from.x, to.y - from.y);
+                  const target = graph.nodes.find((node) => node.id === e.target);
+                  const shorten = (13 + Math.min(12, (target?.pageRank ?? 0) * 110)) / length;
+                  const onShortestPath = pathEdgeSet.has(`${e.source}->${e.target}`);
+                  const isRelated = e.source === selectedNode?.id || e.target === selectedNode?.id;
+                  return (
+                    <line
+                      key={`${e.source}->${e.target}`}
+                      x1={from.x}
+                      y1={from.y}
+                      x2={to.x - (to.x - from.x) * shorten}
+                      y2={to.y - (to.y - from.y) * shorten}
+                      stroke={
+                        onShortestPath
+                          ? 'var(--gold)'
+                          : isRelated
+                            ? 'var(--accent)'
+                            : 'var(--graph-edge)'
+                      }
+                      strokeWidth={onShortestPath ? '2.6' : isRelated ? '1.8' : '1.1'}
+                      strokeOpacity={onShortestPath ? 1 : isRelated ? 0.95 : 0.55}
+                      markerEnd="url(#cite-arrow)"
+                    />
+                  );
+                })}
+                {visibleNodes.map((n) => {
+                  const pos = nodePositions.get(n.id);
+                  if (!pos) return null;
+                  const isSelected = n.id === selectedNode?.id;
+                  const isOnPath = shortestPath?.includes(n.id) ?? false;
+                  const isMatch = matchedNodeIds.has(n.id);
+                  const dimmed = Boolean(normalizedNodeSearch) && !isMatch && !isSelected;
+                  const r = 10 + Math.min(12, n.pageRank * 110);
+                  const fill = isSelected
+                    ? 'var(--gold)'
+                    : isOnPath
+                      ? 'var(--accent)'
+                      : (COMMUNITY_COLORS[n.community] ?? '#0f766e');
+                  return (
+                    <g
+                      key={n.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={n.title}
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        setSelectedNodeId(n.id);
+                        if (n.id === pathTargetId) setPathTargetId('');
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          event.preventDefault();
+                          setSelectedNodeId(n.id);
+                          if (n.id === pathTargetId) setPathTargetId('');
+                        }
+                      }}
+                      onMouseEnter={() => setHoveredNodeId(n.id)}
+                      onMouseLeave={() => setHoveredNodeId((prev) => (prev === n.id ? null : prev))}
+                      className="cursor-pointer transition-opacity duration-150"
+                      opacity={dimmed ? 0.28 : 1}
+                    >
+                      {isMatch && (
+                        <circle
+                          cx={pos.x}
+                          cy={pos.y}
+                          r={r + 5}
+                          fill="none"
+                          stroke="var(--teal)"
+                          strokeWidth="2"
+                          strokeOpacity="0.9"
+                        />
+                      )}
                       <circle
                         cx={pos.x}
                         cy={pos.y}
-                        r={r + 5}
-                        fill="none"
-                        stroke="var(--teal)"
-                        strokeWidth="2"
-                        strokeOpacity="0.9"
+                        r={r}
+                        fill={fill}
+                        stroke={
+                          isSelected || isOnPath
+                            ? 'var(--graph-selected-stroke)'
+                            : 'var(--graph-node-stroke)'
+                        }
+                        strokeWidth={isSelected || isOnPath ? '2' : '1.4'}
                       />
-                    )}
-                    <circle
-                      cx={pos.x}
-                      cy={pos.y}
-                      r={r}
-                      fill={fill}
-                      stroke={isSelected || isOnPath ? 'var(--graph-selected-stroke)' : 'var(--graph-node-stroke)'}
-                      strokeWidth={isSelected || isOnPath ? '2' : '1.4'}
-                    />
-                    <text
-                      x={pos.x}
-                      y={pos.y + 3}
-                      textAnchor="middle"
-                      fontSize="9"
-                      fontWeight="700"
-                      fill={isSelected ? '#111' : '#fff'}
-                    >
-                      {String(n.year).slice(2)}
-                    </text>
-                    <text
-                      x={pos.x}
-                      y={pos.y + r + 11}
-                      textAnchor="middle"
-                      fontSize="8.5"
-                      fill="var(--graph-label)"
-                    >
-                      {n.title.split(':')[0]?.slice(0, 12)}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-          </div>
+                      <text
+                        x={pos.x}
+                        y={pos.y + 3}
+                        textAnchor="middle"
+                        fontSize="9"
+                        fontWeight="700"
+                        fill={isSelected ? '#111' : '#fff'}
+                      >
+                        {n.year ? String(n.year).slice(2) : '·'}
+                      </text>
+                      <text
+                        x={pos.x}
+                        y={pos.y + r + 11}
+                        textAnchor="middle"
+                        fontSize="8.5"
+                        fill="var(--graph-label)"
+                      >
+                        {n.title.split(':')[0]?.slice(0, 12)}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+          )}
 
           {selectedNode && (
             <div className="flex flex-col gap-2 rounded-xl border border-line bg-bg-soft p-3 text-xs text-ink-2">
@@ -451,7 +674,8 @@ export function DiscoveryGraphPage() {
                 </span>
               </div>
               <div className="tabular-nums">
-                年份 {selectedNode.year} · 入度 {selectedNode.inDegree} · 出度 {selectedNode.outDegree} · PageRank{' '}
+                年份 {selectedNode.year || '未知'} · 入度 {selectedNode.inDegree} · 出度{' '}
+                {selectedNode.outDegree} · PageRank{' '}
                 <strong className="text-gold-ink">{selectedNode.pageRank}</strong>
               </div>
               <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
@@ -467,7 +691,8 @@ export function DiscoveryGraphPage() {
                     .filter((n) => n.id !== selectedNode.id)
                     .map((n) => (
                       <option key={n.id} value={n.id}>
-                        {n.title.slice(0, 32)} ({n.year})
+                        {n.title.slice(0, 32)}
+                        {n.year ? ` (${n.year})` : ''}
                       </option>
                     ))}
                 </select>
@@ -477,26 +702,127 @@ export function DiscoveryGraphPage() {
                   {shortestPath
                     ? `路径（${shortestPath.length - 1} 跳）：${shortestPath
                         .map((id) => graph.nodes.find((n) => n.id === id)?.title.slice(0, 18) ?? id)
-                        .join(' → ')}`
-                    : '两篇文献在当前局域子图中尚无连通路径（适合通过 Swanson 桥接探索融合方向）。'}
+                        .join(' ↔ ')}`
+                    : '当前图谱没有连接这两篇文献的已知路径。'}
                 </div>
               )}
+              {!showDemo &&
+                (() => {
+                  const related = graph.edges.filter(
+                    (edge) =>
+                      edge.evidence &&
+                      (edge.source === selectedNode.id ||
+                        edge.target === selectedNode.id ||
+                        pathEdgeSet.has(`${edge.source}->${edge.target}`)),
+                  );
+                  return (
+                    <div className="flex flex-col gap-1.5 border-t border-line pt-2">
+                      <strong className="text-ink">引用依据</strong>
+                      {related.length === 0 && (
+                        <span className="text-ink-3">在工作区尚未找到有依据的相连引用。</span>
+                      )}
+                      {related.map((edge) => {
+                        const evidence = edge.evidence;
+                        if (!evidence) return null;
+                        const source = graph.nodes.find((node) => node.id === edge.source)?.title;
+                        const target = graph.nodes.find((node) => node.id === edge.target)?.title;
+                        return (
+                          <button
+                            key={`${edge.source}->${edge.target}`}
+                            type="button"
+                            className={`${ACTION} text-left`}
+                            onClick={() =>
+                              openCitationInReader({
+                                paperId: edge.source,
+                                page: evidence.page,
+                                snippet: evidence.anchor,
+                              })
+                            }
+                          >
+                            <strong>
+                              {source} → {target} · 第 {evidence.page} 页 ·{' '}
+                              {evidence.method === 'title'
+                                ? '标题'
+                                : evidence.method === 'doi'
+                                  ? 'DOI'
+                                  : 'arXiv'}{' '}
+                              匹配
+                            </strong>
+                            <span className="mt-0.5 block break-words text-ink-3">
+                              {evidence.snippet}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
             </div>
           )}
 
-          {graph.futureWorkBridges.slice(0, 2).map((fw, idx) => (
-            <div key={idx} className="rounded-xl border border-line bg-gold-wash/40 p-2.5 text-xs text-ink-2">
-              {fw.proposal}
+          {graph.nodes.length > 0 && (
+            <div className="flex flex-col gap-2 rounded-xl border border-line bg-gold-wash/40 p-2.5 text-xs text-ink-2">
+              <strong className="text-ink">
+                {showDemo ? '示例主题联想' : '作者提出的候选方向'}
+              </strong>
+              {!showDemo && (
+                <p className="m-0 text-ink-3">
+                  从现有文献提取明示的后续问题，和库内有年份的后续实证陈述做术语比对。完整研究进展仍需查证。
+                </p>
+              )}
+              {graph.futureWorkBridges.length === 0 && (
+                <p className="m-0">当前文本中没有可展示的候选方向。</p>
+              )}
+              {graph.futureWorkBridges.map((fw, idx) => {
+                const evidence = fw.evidence;
+                return evidence ? (
+                  <button
+                    key={idx}
+                    type="button"
+                    className={`${ACTION} text-left`}
+                    onClick={() => openCitationInReader(evidence)}
+                  >
+                    {fw.proposal}
+                  </button>
+                ) : (
+                  <p key={idx} className="m-0">
+                    {fw.proposal}
+                  </p>
+                );
+              })}
+              {graph.followUpEvidence.length > 0 && (
+                <details>
+                  <summary className="cursor-pointer">
+                    {graph.followUpEvidence.length} 条已找到相似后续结果的方向
+                  </summary>
+                  {graph.followUpEvidence.map(({ direction, finding }, index) => (
+                    <div key={index} className="mt-2 flex flex-col gap-1">
+                      {[direction, finding].map((evidence) => (
+                        <button
+                          key={evidence.paperId}
+                          type="button"
+                          className={`${ACTION} text-left`}
+                          onClick={() => openCitationInReader(evidence)}
+                        >
+                          《{graph.nodes.find((node) => node.id === evidence.paperId)?.title}》第{' '}
+                          {evidence.page} 页 · {evidence.snippet}
+                        </button>
+                      ))}
+                    </div>
+                  ))}
+                </details>
+              )}
             </div>
-          ))}
+          )}
         </section>
 
-        <section className="zhicheng-card flex flex-col gap-3">
+        <section className="zhicheng-card flex min-w-0 flex-col gap-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-bold text-ink">arXiv 实时检索与个性化推荐</span>
             <button
               type="button"
-              onClick={() => void fetchLiveArxiv()}
+              onClick={fetchLiveArxiv}
+              disabled={!query.trim()}
               className="rounded-full bg-cta px-3 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
             >
               联网检索 arXiv
@@ -506,30 +832,75 @@ export function DiscoveryGraphPage() {
             <input
               aria-label="研究关键词"
               value={query}
+              placeholder="输入研究主题或关键词"
+              maxLength={200}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void fetchLiveArxiv();
+                if (e.key === 'Enter') fetchLiveArxiv();
               }}
               className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"
             />
-            <span className="text-[11px] text-ink-3">{arxivStatus}</span>
+            <span role="status" className="text-[11px] text-ink-3">
+              {arxivStatus}
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1 text-xs text-ink-2">
+                <input
+                  type="checkbox"
+                  disabled={!searchRequest}
+                  checked={watching}
+                  onChange={(event) => setWatching(event.target.checked)}
+                />
+                页面打开时每 11 分钟刷新检索
+              </label>
+              {searchRequest && (
+                <a
+                  href={`https://arxiv.org/search/?query=${encodeURIComponent(searchRequest.query)}&searchtype=all`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-xs text-teal underline"
+                >
+                  在 arXiv 检索 ↗
+                </a>
+              )}
+            </div>
+            {importStatus && (
+              <span role="status" className="text-[11px] text-ink-3">
+                {importStatus}
+              </span>
+            )}
           </div>
           <div className="flex max-h-[430px] flex-col gap-2.5 overflow-y-auto pr-1">
             {recs.map((paper) => {
-              const isImported = Boolean(importedIds[paper.arxivId]);
+              const imported = matchingPaper(paper);
+              const repositoryUrl =
+                paper.repositoryUrl ??
+                (imported ? findRepositoryUrl(coldText[imported.id] ?? imported.text) : undefined);
+              const vote = feedback.find((item) => item.arxivId === paper.arxivId)?.vote;
               return (
-                <div key={paper.arxivId} className="rounded-xl border border-line bg-bg-soft p-3 text-xs">
+                <div
+                  key={paper.arxivId}
+                  className="rounded-xl border border-line bg-bg-soft p-3 text-xs"
+                >
                   <div className="flex items-start justify-between gap-2">
                     <strong className="text-ink">{paper.title}</strong>
-                    <span className="shrink-0 font-mono text-teal">
-                      {(paper.relevanceScore * 100).toFixed(0)}%
-                    </span>
+                    {imported && (
+                      <span className="shrink-0 text-teal">
+                        {imported.hasBinary ? 'PDF 已入库' : '仅摘要'}
+                      </span>
+                    )}
                   </div>
                   <p className="mt-1 mb-0 text-[11px] text-ink-3">
                     {paper.arxivId} · {paper.authors.slice(0, 3).join(', ')}
                   </p>
                   <p className="mt-1 mb-0 text-ink-2">{paper.reason}</p>
-                  <div className="mt-2 flex items-center justify-between gap-2">
+                  {paper.summary && (
+                    <details className="mt-1 text-ink-2">
+                      <summary className="cursor-pointer text-teal">查看摘要</summary>
+                      <p className="mb-0 mt-1">{paper.summary}</p>
+                    </details>
+                  )}
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
                     <a
                       href={`https://arxiv.org/abs/${paper.arxivId}`}
                       target="_blank"
@@ -538,17 +909,70 @@ export function DiscoveryGraphPage() {
                     >
                       打开 arXiv 原文 ↗
                     </a>
+                    {repositoryUrl && (
+                      <a
+                        href={repositoryUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-teal underline"
+                      >
+                        文献中提到的代码仓库 ↗
+                      </a>
+                    )}
+                    {!imported?.hasBinary && (
+                      <button
+                        type="button"
+                        className={ACTION}
+                        disabled={Boolean(importBusy)}
+                        onClick={() => void handleImportArxivPaper(paper)}
+                      >
+                        {importBusy === paper.arxivId
+                          ? '导入中…'
+                          : imported
+                            ? '补齐完整 PDF'
+                            : failedPdf === paper.arxivId
+                              ? '重试导入 PDF'
+                              : '导入完整 PDF'}
+                      </button>
+                    )}
+                    {!imported && failedPdf === paper.arxivId && (
+                      <button
+                        type="button"
+                        className={ACTION}
+                        disabled={Boolean(importBusy)}
+                        onClick={() => void handleImportArxivPaper(paper, true)}
+                      >
+                        仅保存摘要
+                      </button>
+                    )}
+                    {imported && (
+                      <button
+                        type="button"
+                        className={ACTION}
+                        onClick={() =>
+                          openCitationInReader({ paperId: imported.id, page: 1, snippet: '' })
+                        }
+                      >
+                        打开阅读
+                      </button>
+                    )}
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-2 border-t border-line pt-2">
                     <button
                       type="button"
-                      disabled={isImported}
-                      onClick={() => void handleImportArxivPaper(paper)}
-                      className={
-                        isImported
-                          ? 'rounded-lg bg-teal-wash px-2.5 py-1 text-[11px] font-semibold text-teal'
-                          : 'rounded-lg border border-line-field bg-card px-2.5 py-1 text-[11px] text-ink transition-colors hover:border-line-strong hover:bg-surface-hover'
-                      }
+                      aria-pressed={vote === 1}
+                      className={`${ACTION} ${vote === 1 ? 'font-bold text-teal' : ''}`}
+                      onClick={() => ratePaper(paper, 1)}
                     >
-                      {isImported ? '已导入文献库 ✓' : '+ 导入工作区文献库'}
+                      有帮助
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={vote === -1}
+                      className={`${ACTION} ${vote === -1 ? 'font-bold text-teal' : ''}`}
+                      onClick={() => ratePaper(paper, -1)}
+                    >
+                      减少此类
                     </button>
                   </div>
                 </div>

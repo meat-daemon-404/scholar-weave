@@ -1,0 +1,253 @@
+import { tokenizeForSearch } from './rag-verify';
+
+export interface CitationEvidence {
+  page: number;
+  snippet: string;
+  anchor: string;
+  method: 'doi' | 'arxiv' | 'title';
+}
+
+export interface PaperStatement {
+  page: number;
+  snippet: string;
+}
+
+interface EvidencePaper {
+  id: string;
+  title: string;
+  year: number;
+  text?: string;
+  doi?: string;
+  arxivId?: string;
+  bibliographicTitle?: string;
+}
+
+const REFERENCES =
+  /^\s*(?:(?:\d+(?:\.\d+)*\.?|[ivx]+\.)\s+)?(?:references(?: and notes)?|bibliography|works cited|literature cited|参考文献|參考文獻)\s*(?:[:：]|$)/i;
+const END_REFERENCES =
+  /^\s*(?:\d+\.?\s+)?(?:appendix|appendices|supplementary materials?|acknowledg[e]?ments?|附录|附錄|致谢|致謝)(?:\s+[a-z0-9])?\s*(?:[:：.]|$)/i;
+const NUMBERED_ENTRY = /^\s*(?:\[\s*\d+\s*\]|\d{1,4}[.)])\s*/;
+const AUTHOR_ENTRY =
+  /^(?:\p{Lu}\.\s*\p{L}|\p{Lu}\p{L}+(?:[-’']\p{L}+)?[,，]\s*\p{Lu}\.?\b|.{3,70}\s+\((?:18|19|20)\d{2}[a-z]?\)\.)/u;
+const DOI = /\b10\.\d{4,9}\/[a-z0-9%._;()/:+-]+/gi;
+const ARXIV =
+  /(?:\barxiv\s*:\s*|\barxiv\.org\/(?:abs|pdf)\/|\b10\.48550\/arxiv\.)(\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z.-]+\/\d{7}(?:v\d+)?)(?![\w/])/gi;
+
+export function citationArxivKey(id: string): string {
+  return normalizeArxivId(id).replace(/v\d+$/, '');
+}
+
+export function inferCitationYear(text: string, arxivId?: string): number {
+  const serial = citationArxivKey(arxivId ?? '').match(
+    /^(?:[a-z][a-z.-]+\/)?(\d{2})\d{2}(?:\.\d{4,5}|\d{3})$/,
+  )?.[1];
+  if (serial) return (Number(serial) >= 91 ? 1900 : 2000) + Number(serial);
+  const front = text.split(/\babstract\b|摘要|\f/i, 1)[0]?.slice(0, 1600) ?? '';
+  const dated = front.match(
+    /(?:published|copyright|©|出版|发表)\s*[^\d\n]{0,35}((?:18|19|20)\d{2})/i,
+  );
+  return dated ? Number(dated[1]) : 0;
+}
+
+export function normalizeArxivId(id: string): string {
+  return id
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:arxiv:\s*|https?:\/\/arxiv\.org\/(?:abs|pdf)\/)/, '')
+    .replace(/\.pdf$/, '');
+}
+
+function cleanDoi(text: string): string {
+  const value = text.toLowerCase().match(DOI)?.[0] ?? '';
+  const punctuationRemoved = value.replace(/[.,;:]+$/, '');
+  const open = (punctuationRemoved.match(/\(/g) ?? []).length;
+  const close = (punctuationRemoved.match(/\)/g) ?? []).length;
+  return close > open ? punctuationRemoved.replace(/\)+$/, '') : punctuationRemoved;
+}
+
+function normalize(text: string): string {
+  return text
+    .normalize('NFKD')
+    .replace(/\p{M}|\u00ad/gu, '')
+    .toLowerCase();
+}
+
+interface BibliographyEntry extends PaperStatement {
+  anchor: string;
+}
+
+function splitPaper(text: string): { entries: BibliographyEntry[]; body: PaperStatement[] } {
+  const body: PaperStatement[] = [];
+  const entries: BibliographyEntry[] = [];
+  let inBibliography = false;
+  let entry: BibliographyEntry | undefined;
+  function flushEntry() {
+    if (entry) entries.push(entry);
+    entry = undefined;
+  }
+  for (const [pageIndex, pageText] of text.split('\f').entries()) {
+    const page = pageIndex + 1;
+    const bodyLines: string[] = [];
+    for (const rawLine of pageText.split(/\r?\n/)) {
+      let line = rawLine.trim();
+      if (!line || /^\d{1,4}$/.test(line)) continue;
+      const heading = line.match(REFERENCES);
+      if (heading) {
+        flushEntry();
+        inBibliography = true;
+        line = line.slice(heading[0].length).trim();
+        if (!line) continue;
+      }
+      if (inBibliography && END_REFERENCES.test(line)) {
+        flushEntry();
+        inBibliography = false;
+      }
+      if (!inBibliography) {
+        bodyLines.push(line);
+        continue;
+      }
+
+      const beginsEntry = NUMBERED_ENTRY.test(line) || AUTHOR_ENTRY.test(line);
+      if (beginsEntry || (!entry && /\b(?:18|19|20)\d{2}\b/.test(line))) {
+        flushEntry();
+        entry = { page, snippet: line, anchor: line };
+      } else if (entry) {
+        // PDF line breaks may split a word across a hyphen.
+        const hyphenated = /\p{L}-$/u.test(entry.snippet) && /^\p{Ll}/u.test(line);
+        entry.snippet = hyphenated ? entry.snippet.slice(0, -1) + line : `${entry.snippet} ${line}`;
+        if (entry.page === page && entry.anchor.length < 24) entry.anchor += ` ${line}`;
+      }
+    }
+    if (bodyLines.length) body.push({ page, snippet: bodyLines.join(' ') });
+  }
+  flushEntry();
+  return { entries, body };
+}
+
+function titleMatcher(title: string): RegExp | null {
+  const words = normalize(title).match(/[\p{L}\p{N}]+/gu) ?? [];
+  if (words.join('').length < 4) return null;
+  // Require both field boundaries. A word hit or a title embedded in a longer title is insufficient.
+  const separator = String.raw`[\s\p{P}\p{S}]+`;
+  const begin = String.raw`(?:^|[.,，。”’"“‘«《\]\)])\s*["“‘«《]?`;
+  const end = String.raw`(?=\s*(?:$|[.,;，。；"”’»》\[(（]|[–—]\s*(?:18|19|20)\d\d))`;
+  return new RegExp(`${begin}${words.join(separator)}${end}`, 'u');
+}
+
+function identity(paper: EvidencePaper): { doi: string; arxiv: string } {
+  const frontMatter = (paper.text?.split(/\babstract\b|摘要|\f/i, 1)[0] ?? '').slice(0, 2200);
+  const identifiers = frontMatter
+    .split(/\r?\n/)
+    .filter((line) =>
+      /^\s*(?:doi\s*[:：]|https?:\/\/(?:dx\.)?doi\.org\/|arxiv\s*:|https?:\/\/arxiv\.org\/(?:abs|pdf)\/|10\.\d{4,9}\/)/i.test(
+        line,
+      ),
+    )
+    .join('\n');
+  return {
+    doi: cleanDoi(paper.doi ?? identifiers),
+    arxiv: normalizeArxivId(paper.arxivId ?? identifiers.matchAll(ARXIV).next().value?.[1] ?? ''),
+  };
+}
+
+export function matchCitationEvidence(papers: EvidencePaper[]) {
+  const parsed = new Map(papers.map((paper) => [paper.id, splitPaper(paper.text ?? '')]));
+  const identities = papers.map((paper) => ({
+    id: paper.id,
+    ...identity(paper),
+    title: titleMatcher(paper.bibliographicTitle || paper.title),
+  }));
+  const citations = new Map<string, Map<string, CitationEvidence>>();
+  for (const [source, { entries }] of parsed) {
+    const matches = new Map<string, CitationEvidence>();
+    for (const entry of entries) {
+      const doi = cleanDoi(entry.snippet);
+      const arxiv = normalizeArxivId(entry.snippet.matchAll(ARXIV).next().value?.[1] ?? '');
+      const byDoi = doi ? identities.filter((candidate) => candidate.doi === doi) : [];
+      const arxivBase = citationArxivKey(arxiv);
+      const byArxiv = arxiv
+        ? identities.filter(
+            (candidate) =>
+              candidate.arxiv === arxiv ||
+              (citationArxivKey(candidate.arxiv) === arxivBase &&
+                (arxiv === arxivBase || candidate.arxiv === arxivBase)),
+          )
+        : [];
+      const exactVersion =
+        arxiv !== arxivBase ? byArxiv.filter((candidate) => candidate.arxiv === arxiv) : [];
+      const arxivMatches = exactVersion.length ? exactVersion : byArxiv;
+      const byId =
+        byDoi.length && arxivMatches.length
+          ? byDoi.filter((candidate) => arxivMatches.includes(candidate))
+          : [...byDoi, ...arxivMatches];
+      const hasIdentifierMatch = byDoi.length > 0 || arxivMatches.length > 0;
+      const reference = normalize(entry.snippet.replace(NUMBERED_ENTRY, ''));
+      const candidates = hasIdentifierMatch
+        ? byId
+        : identities.filter(
+            (candidate) =>
+              (!candidate.doi || !doi || candidate.doi === doi) &&
+              (!candidate.arxiv || !arxiv || arxivMatches.includes(candidate)) &&
+              candidate.title?.test(reference),
+          );
+      const target = candidates.length === 1 ? candidates[0]?.id : undefined;
+      if (!target || target === source || matches.has(target)) continue;
+      matches.set(target, {
+        ...entry,
+        method: byDoi.length ? 'doi' : arxivMatches.length ? 'arxiv' : 'title',
+      });
+    }
+    citations.set(source, matches);
+  }
+  return { citations, bodyById: new Map(Array.from(parsed, ([id, item]) => [id, item.body])) };
+}
+
+const FUTURE =
+  /\bfuture (?:work|research|studies|directions?)\b|\bremains? (?:an open|unexplored|unsolved|unanswered|unclear)\b|\b(?:open question|open problem|we leave|we plan to)\b|未来(?:工作|研究)|尚待|仍未解决|有待.{0,10}(?:验证|研究)/i;
+const RESOLUTION =
+  /\b(?:we|this (?:work|study|paper))\s+(?:successfully\s+)?(?:demonstrat\w+|establish\w+|verif\w+|resolv\w+|solv\w+|validat\w+|confirm\w+|address\w+)\b|\b(?:results?|experiments?)\s+(?:demonstrat\w+|show\w+|confirm\w+)\b|本(?:文|研究)(?:证实|解决|验证)|实验(?:证实|验证)/i;
+const UNCERTAIN =
+  /\b(?:not|never|may|might|could|cannot|unable|fail(?:ed|s)?|partially)\b|未能|尚未|可能|有待|部分/i;
+const GENERIC =
+  /^(?:future|research|work|paper|study|studies|open|problem|question|we|this|plan|investigate|explore|results?|show|demonstrat\w*|validat\w*|address\w*|confirm\w*|solv\w*|resolv\w*|验证|未来|研究|工作|本文|证实|解决)$/i;
+
+function subjectTerms(text: string): Set<string> {
+  return new Set(
+    tokenizeForSearch(text).filter((term) => !GENERIC.test(term) && !/^\d+$/.test(term)),
+  );
+}
+
+export function collectGroundedDirections(
+  papers: EvidencePaper[],
+  bodyById: Map<string, PaperStatement[]>,
+) {
+  const statements = papers.flatMap((paper) =>
+    (bodyById.get(paper.id) ?? []).flatMap((page) =>
+      page.snippet
+        .split(/(?<=[.!?])\s+(?=[A-Z“"]|\d+\s)|(?<=[。！？])\s*/u)
+        .map((snippet) => ({ paper, page: page.page, snippet: snippet.trim() }))
+        .filter(({ snippet }) => snippet.length >= 32 && snippet.length <= 800),
+    ),
+  );
+  const findings = statements
+    .filter(({ snippet }) => RESOLUTION.test(snippet) && !UNCERTAIN.test(snippet))
+    .map((item) => ({ ...item, terms: subjectTerms(item.snippet) }));
+  const directions = statements
+    .filter(({ snippet }) => FUTURE.test(snippet))
+    .flatMap((item) => {
+      const terms = subjectTerms(item.snippet);
+      if (terms.size < 3) return [];
+      const later = findings.find((finding) => {
+        if (
+          finding.paper.id === item.paper.id ||
+          !item.paper.year ||
+          finding.paper.year <= item.paper.year
+        )
+          return false;
+        const common = [...terms].filter((term) => finding.terms.has(term));
+        return common.length >= 3 && common.length / terms.size >= 0.6;
+      });
+      return [{ ...item, later, terms: [...terms].slice(0, 4) }];
+    });
+  return directions;
+}

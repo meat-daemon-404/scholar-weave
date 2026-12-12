@@ -1,0 +1,138 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildCitationGraph,
+  findShortestCitationPath,
+  layoutCitationNodes,
+  scoreArxivRecommendations,
+  type GraphPaperNode,
+} from '../src/citation-graph';
+
+function paper(id: string, title: string, text = '', year = 2020): GraphPaperNode {
+  return { id, title, year, text, keywords: [], cites: ['invented-edge'] };
+}
+
+describe('workspace citation evidence', () => {
+  it('links a 20-paper chain from bibliography entries, preserving page and direction', () => {
+    const title = (index: number) => `Orchard Study ${String(index).padStart(2, '0')}`;
+    const papers = Array.from({ length: 20 }, (_, index) =>
+      paper(
+        String(index),
+        title(index),
+        index
+          ? `${title(index)}\fReferences\n[1] A. Orchard. ${title(index - 1)}. Research in apples. 2000.`
+          : '',
+      ),
+    );
+    const graph = buildCitationGraph(papers);
+    expect(graph.edges).toHaveLength(19);
+    for (const [offset, edge] of graph.edges.entries()) {
+      expect(edge).toMatchObject({
+        source: String(offset + 1),
+        target: String(offset),
+        evidence: { page: 2, method: 'title' },
+      });
+      expect(edge.evidence?.snippet).toContain(title(offset));
+    }
+    expect(findShortestCitationPath(graph, '19', '0')).toHaveLength(20);
+    const { positions } = layoutCitationNodes(graph.nodes);
+    expect(new Set([...positions.values()].map(({ x, y }) => `${x},${y}`)).size).toBe(20);
+    const larger = layoutCitationNodes(
+      buildCitationGraph([
+        ...papers,
+        ...papers.map((item) => ({ ...item, id: `${item.id}-isolated`, text: '' })),
+      ]).nodes,
+    );
+    expect(larger.width).toBeGreaterThan(700);
+    expect(new Set([...larger.positions.values()].map(({ x, y }) => `${x},${y}`)).size).toBe(40);
+  });
+
+  it('matches normalized titles and identifiers while rejecting body mentions, conflicts, and ambiguous versions', () => {
+    const graph = buildCitationGraph([
+      paper(
+        'source',
+        'Field Notes',
+        `Orchard Study 06 is mentioned here.\nDOI 10.9999/example\fReferences\n[1] A. Orchard. «Métodos: húmedos y secos». 2019.\n[2] An independent citation. https://doi.org/10.5555/Example\n[3] C. Ren. See arXiv:2111.00123v2.\n[4] A. Orchard. Orchard Study 06 extended edition.\n[5] C. Ren. See arXiv:2111.00123.\n[6] M. Cruz. Métodos húmedos y secos. doi:10.6666/foreign.\nAppendix A\n[7] A. Orchard. Orchard Study 06. 2019.`,
+      ),
+      { ...paper('methods', 'Metodos Humedos y Secos'), doi: '10.6789/own' },
+      paper(
+        'doi',
+        'Different title',
+        'Different title\nDOI: 10.5555/example\nAbstract\nPaper text.',
+      ),
+      { ...paper('v1', 'Shared title'), arxivId: '2111.00123v1' },
+      { ...paper('v2', 'Shared title'), arxivId: '2111.00123v2' },
+      paper('fruit', 'Orchard Study 06'),
+      paper('invented-edge', 'No Reference'),
+    ]);
+    expect(graph.edges.map((edge) => [edge.target, edge.evidence?.method])).toEqual([
+      ['methods', 'title'],
+      ['doi', 'doi'],
+      ['v2', 'arxiv'],
+    ]);
+  });
+
+  it('filters a direction using positive later evidence and preserves unrelated candidates', () => {
+    const graph = buildCitationGraph([
+      paper(
+        'origin',
+        'Aquatic analysis',
+        `Discussion\fFuture work will measure salinity effects on freshwater juvenile growth. Future work will examine barley rust resistance under drought.`,
+        2021,
+      ),
+      paper(
+        'distant',
+        'Independent study',
+        'We demonstrated salinity effects on freshwater juvenile growth under controlled conditions.',
+        2023,
+      ),
+      paper(
+        'uncertain',
+        'Drought study',
+        'We could not demonstrate barley rust resistance under drought.',
+        2024,
+      ),
+      paper('old', 'Old experiment', 'We demonstrated barley rust resistance under drought.', 2019),
+    ]);
+    expect(graph.futureWorkBridges).toHaveLength(1);
+    expect(graph.futureWorkBridges[0]?.evidence).toMatchObject({
+      paperId: 'origin',
+      page: 2,
+      snippet: expect.stringContaining('barley rust resistance'),
+    });
+    expect(graph.followUpEvidence).toHaveLength(1);
+    expect(graph.followUpEvidence[0]?.finding).toMatchObject({
+      paperId: 'distant',
+      snippet: expect.stringContaining('salinity'),
+    });
+  });
+
+  it('applies feedback to recommendations and surfaces an actual repository link', () => {
+    const candidates = [
+      {
+        arxivId: '2412.00001',
+        title: 'Optical tomography',
+        authors: [],
+        published: '2024',
+        summary: 'Source code at https://github.com/example/tomography.',
+      },
+      {
+        arxivId: '2412.00002',
+        title: 'Photon statistics',
+        authors: [],
+        published: '2024',
+        summary: 'No code link.',
+      },
+    ];
+    const baseline = scoreArxivRecommendations(candidates, { query: 'optical' });
+    expect(baseline[0]?.repositoryUrl).toBe('https://github.com/example/tomography');
+    const ranked = scoreArxivRecommendations(candidates, {
+      query: 'optical',
+      feedback: [
+        { arxivId: '2412.00001', topics: [], vote: -1 },
+        { arxivId: '2412.00002', topics: [], vote: 1 },
+      ],
+    });
+    expect(ranked[0]?.arxivId).toBe('2412.00002');
+    expect(ranked[0]?.repositoryUrl).toBeUndefined();
+  });
+});

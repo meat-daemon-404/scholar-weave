@@ -3,15 +3,26 @@
  */
 
 import { tokenizeForSearch } from './rag-verify';
+import {
+  collectGroundedDirections,
+  matchCitationEvidence,
+  type CitationEvidence,
+  type PaperStatement,
+} from './citation-evidence';
+
+export { citationArxivKey, inferCitationYear, normalizeArxivId } from './citation-evidence';
 
 export interface GraphPaperNode {
   id: string;
   title: string;
   year: number;
   arxivId?: string;
+  doi?: string;
+  bibliographicTitle?: string;
   keywords: string[];
   cites: string[];
   abstract?: string;
+  text?: string;
 }
 
 export interface CitationGraphNode {
@@ -30,13 +41,18 @@ export interface CitationGraphNode {
 
 export interface CitationGraphResult {
   nodes: CitationGraphNode[];
-  edges: Array<{ source: string; target: string; kind: 'cites' }>;
+  edges: Array<{ source: string; target: string; kind: 'cites'; evidence?: CitationEvidence }>;
   communities: Array<{ id: number; label: string; count: number }>;
   futureWorkBridges: Array<{
     paperA: string;
     paperB: string;
     sharedTerms: string[];
     proposal: string;
+    evidence?: PaperStatement & { paperId: string };
+  }>;
+  followUpEvidence: Array<{
+    direction: PaperStatement & { paperId: string };
+    finding: PaperStatement & { paperId: string };
   }>;
   surveyOutline: string[];
 }
@@ -59,6 +75,45 @@ export interface RecommendedArxivPaper extends ArxivCandidate {
   relevanceScore: number;
   matchedTopics: string[];
   reason: string;
+  repositoryUrl?: string;
+}
+
+export interface ArxivFeedback {
+  arxivId: string;
+  topics: string[];
+  vote: -1 | 1;
+}
+
+export function findRepositoryUrl(text: string): string | undefined {
+  return text
+    .match(
+      /https?:\/\/(?:github\.com|gitlab\.com|codeberg\.org|bitbucket\.org)\/[a-z0-9_-]+\/[a-z0-9_.-]+(?=$|[\s/\]})>,;.!?])/i,
+    )?.[0]
+    .replace(/[.,;]+$/, '');
+}
+
+export function layoutCitationNodes(nodes: CitationGraphNode[]) {
+  const rows = 4;
+  const cellWidth = 138;
+  const height = 356;
+  const width = Math.max(700, Math.ceil(nodes.length / rows) * cellWidth);
+  const sorted = nodes
+    .slice()
+    .sort(
+      (a, b) =>
+        (a.year || 9999) - (b.year || 9999) ||
+        a.title.localeCompare(b.title, undefined, { numeric: true }),
+    );
+  const positions = new Map(
+    sorted.map((node, index) => [
+      node.id,
+      {
+        x: cellWidth * (Math.floor(index / rows) + 0.5),
+        y: 47 + (index % rows) * 85,
+      },
+    ]),
+  );
+  return { positions, width, height };
 }
 
 function classifyCommunity(node: GraphPaperNode): { id: number; label: string } {
@@ -72,7 +127,10 @@ function classifyCommunity(node: GraphPaperNode): { id: number; label: string } 
   if (/rag|retriev|agent|tool|hallucinat|verif|graph|citation|memory/.test(bag)) {
     return { id: 3, label: '检索增强与智能体' };
   }
-  return { id: 0, label: '基座注意力与语言模型' };
+  if (/\b(?:language model|llm|attention|transformer|bert|gpt)\b/.test(bag)) {
+    return { id: 0, label: '注意力与语言模型' };
+  }
+  return { id: 4, label: '其他主题' };
 }
 
 /** 迭代计算有向引用图的 PageRank（d=0.85, 25 轮幂迭代） */
@@ -122,6 +180,7 @@ export function buildCitationGraph(papers: GraphPaperNode[]): CitationGraphResul
   const inDeg = new Map<string, number>();
   const outDeg = new Map<string, number>();
   const edges: CitationGraphResult['edges'] = [];
+  const { citations, bodyById } = matchCitationEvidence(papers);
 
   for (const p of papers) {
     inDeg.set(p.id, 0);
@@ -129,9 +188,12 @@ export function buildCitationGraph(papers: GraphPaperNode[]): CitationGraphResul
   }
 
   for (const p of papers) {
-    for (const target of p.cites) {
+    const matches = citations.get(p.id);
+    const targets = p.text === undefined ? p.cites : [...(matches?.keys() ?? [])];
+    for (const target of new Set(targets)) {
       if (!idSet.has(target) || target === p.id) continue;
-      edges.push({ source: p.id, target, kind: 'cites' });
+      const evidence = matches?.get(target);
+      edges.push({ source: p.id, target, kind: 'cites', ...(evidence ? { evidence } : {}) });
       outDeg.set(p.id, (outDeg.get(p.id) ?? 0) + 1);
       inDeg.set(target, (inDeg.get(target) ?? 0) + 1);
     }
@@ -185,7 +247,9 @@ export function buildCitationGraph(papers: GraphPaperNode[]): CitationGraphResul
     bridge: CitationGraphResult['futureWorkBridges'][number];
   }> = [];
 
-  for (let i = 0; i < papers.length; i++) {
+  // The bundled demo has a predeclared graph. Uploaded and imported papers always use source statements.
+  const demoGraph = papers.length > 0 && papers.every((paper) => paper.text === undefined);
+  for (let i = 0; demoGraph && i < papers.length; i++) {
     const a = papers[i];
     const tokA = paperTokenSets[i];
     if (!a || !tokA) continue;
@@ -208,7 +272,7 @@ export function buildCitationGraph(papers: GraphPaperNode[]): CitationGraphResul
             paperA: a.title,
             paperB: b.title,
             sharedTerms: shared.slice(0, 4),
-            proposal: `跨脉络融合方向：将《${a.title.slice(0, 32)}》与《${b.title.slice(0, 32)}》围绕 [${shared.slice(0, 3).join(', ')}] 建立联合验证实验，弥补二者尚未直接互引的空白。`,
+            proposal: `示例主题联想：《${a.title.slice(0, 32)}》与《${b.title.slice(0, 32)}》共有关键词 ${shared.slice(0, 3).join(', ')}。`,
           },
         });
       }
@@ -216,21 +280,48 @@ export function buildCitationGraph(papers: GraphPaperNode[]): CitationGraphResul
   }
 
   rankedBridges.sort((x, y) => y.score - x.score);
-  const futureWorkBridges = rankedBridges.map((item) => item.bridge);
+  const directions = collectGroundedDirections(papers, bodyById);
+  const futureWorkBridges = demoGraph
+    ? rankedBridges.map((item) => item.bridge)
+    : directions
+        .filter((item) => !item.later)
+        .map(({ paper, page, snippet, terms }) => ({
+          paperA: paper.title,
+          paperB: '',
+          sharedTerms: terms,
+          proposal: `《${paper.title}》第 ${page} 页提出的候选方向：“${snippet}”`,
+          evidence: { paperId: paper.id, page, snippet },
+        }));
+  const followUpEvidence = directions.flatMap(({ paper, page, snippet, later }) =>
+    later
+      ? [
+          {
+            direction: { paperId: paper.id, page, snippet },
+            finding: { paperId: later.paper.id, page: later.page, snippet: later.snippet },
+          },
+        ]
+      : [],
+  );
 
-  const sortedByYear = papers.slice().sort((a, b) => a.year - b.year);
+  const sortedByYear = papers.filter((paper) => paper.year > 0).sort((a, b) => a.year - b.year);
   const topPR = nodes.slice().sort((a, b) => b.pageRank - a.pageRank)[0];
-  const surveyOutline = [
-    `1. 演进脉络：从 ${sortedByYear[0]?.year ?? '早期'} 年基座工作《${sortedByYear[0]?.title ?? '基座论文'}》出发，梳理共 ${papers.length} 篇文献、${edges.length} 条引用链与 ${communities.length} 个主题社区。`,
-    `2. PageRank 枢纽节点：《${topPR?.title ?? '核心文献'}》（PageRank ${topPR?.pageRank ?? 0}，被当前局域库引用 ${topPR?.inDegree ?? 0} 次）。`,
-    `3. 潜在 Future Work：共识别 ${futureWorkBridges.length} 组未直连但主题共现的潜在交叉突破口。`,
-  ];
+  const surveyOutline = [`工作区包含 ${papers.length} 篇文献、${edges.length} 条引用。`];
+  const earliest = sortedByYear[0];
+  if (earliest)
+    surveyOutline.push(`已有年份的最早文献是 ${earliest.year} 年的《${earliest.title}》。`);
+  if (topPR && edges.length)
+    surveyOutline.push(`工作区 PageRank 最高的是《${topPR.title}》（${topPR.inDegree} 条入边）。`);
+  if (!demoGraph)
+    surveyOutline.push(
+      `提取 ${futureWorkBridges.length} 条候选方向，另有 ${followUpEvidence.length} 条方向找到较晚文献的相似结果。范围限于已导入文本及已知年份。`,
+    );
 
   return {
     nodes,
     edges,
     communities,
     futureWorkBridges: futureWorkBridges.slice(0, 5),
+    followUpEvidence,
     surveyOutline,
   };
 }
@@ -305,8 +396,9 @@ export function generateGroundedSurvey(graph: CitationGraphResult): GroundedSurv
     '## 2. 主题社区演进分布',
     ...communityLines,
     '',
-    '## 3. Swanson 跨脉络 Future Work 建议',
-    ...(fwLines.length ? fwLines : ['- 当前文献高度连通，建议引入跨领域 arXiv 新文献拓展桥接点。']),
+    '## 3. 作者提出的候选方向',
+    ...(fwLines.length ? fwLines : ['- 当前文献没有识别出可展示的候选方向。']),
+    '- 仅比对已导入且有年份的文本。方向是否已解决仍需查证。',
     '',
     '## 参考文献 (PageRank 排序)',
     ...refLines,
@@ -323,6 +415,7 @@ export function scoreArxivRecommendations(
     major?: string;
     courseTopics?: string[];
     libraryKeywords?: string[];
+    feedback?: ArxivFeedback[];
   },
 ): RecommendedArxivPaper[] {
   const interestTokens = Array.from(
@@ -343,19 +436,27 @@ export function scoreArxivRecommendations(
       if (docTokens.has(it)) matchedTopics.push(it);
     }
     const baseScore = interestTokens.length
-      ? matchedTopics.length / Math.min(8, interestTokens.length)
+      ? Math.min(1, matchedTopics.length / Math.min(8, interestTokens.length))
       : 0.2;
     const recencyBonus = c.published >= '2024' ? 0.15 : c.published >= '2020' ? 0.08 : 0;
-    const relevanceScore = Number(Math.min(0.99, baseScore * 0.85 + recencyBonus).toFixed(3));
+    const affinity = (userContext.feedback ?? []).reduce((score, item) => {
+      if (item.arxivId === c.arxivId) return score + item.vote * 0.35;
+      const overlap = item.topics.filter((term) => docTokens.has(term)).length;
+      return score + (overlap >= 2 ? item.vote * Math.min(0.12, overlap * 0.04) : 0);
+    }, 0);
+    const relevanceScore = Number(
+      Math.max(0, Math.min(1, baseScore * 0.65 + recencyBonus + affinity)).toFixed(3),
+    );
     const reason = matchedTopics.length
-      ? `命中研究与课程关键词 [${matchedTopics.slice(0, 4).join(', ')}]，发表于 ${c.published.slice(0, 10)}`
-      : `领域相关候选论文（发表于 ${c.published.slice(0, 10)}）`;
+      ? `关键词 ${matchedTopics.slice(0, 4).join('、')} · ${c.published.slice(0, 4)}`
+      : `未命中工作区关键词 · ${c.published.slice(0, 4)}`;
 
     return {
       ...c,
       relevanceScore,
       matchedTopics: matchedTopics.slice(0, 6),
-      reason,
+      reason: affinity ? `${reason} · 已按反馈${affinity > 0 ? '上调' : '下调'}` : reason,
+      repositoryUrl: findRepositoryUrl(c.summary),
     };
   });
 
