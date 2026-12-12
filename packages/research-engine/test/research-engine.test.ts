@@ -136,13 +136,13 @@ describe('research-engine: id=10040 core modules', () => {
   });
 
   it('generates SVG, TikZ, Mermaid and deterministic stats from CSV and audits writing draft', () => {
-    const viz = runVizCopilot(DEMO_ABLATION_CSV, { theme: 'nature', yCol: 'BLEU', chartKind: 'scatter' });
+    const viz = runVizCopilot(DEMO_ABLATION_CSV, { theme: 'nature', yCol: 'BLEU', xCol: 'Params_M', chartKind: 'scatter' });
     expect(viz.svg).toContain('<svg');
     expect(viz.svg).toContain('R²');
     expect(viz.rSquared).toBeDefined();
     expect(viz.tikz).toContain('\\begin{tikzpicture}');
     expect(viz.latexTable).toContain('\\toprule');
-    expect(viz.mermaid).toContain('xychart-beta');
+    expect(viz.mermaid).toBe('');
     expect(viz.captionZh).toContain('29.1');
 
     const radarViz = runVizCopilot(DEMO_ABLATION_CSV, { theme: 'ieee', chartKind: 'radar' });

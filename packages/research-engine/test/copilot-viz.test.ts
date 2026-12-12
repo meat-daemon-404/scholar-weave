@@ -1,0 +1,143 @@
+﻿import { describe, expect, it } from 'vitest';
+import {
+  auditWritingDraft,
+  buildGroundedWritingOutline,
+  renderMermaidFlowchartSvg,
+  runVizCopilot,
+} from '../src/copilot-viz';
+
+const latency = 'Method,Latency_ms\nFast,10\nSlow,90';
+const scoredDraft = '## 1. Introduction\n## 2. Methodology\n## 3. Results\n## 4. Conclusion\n';
+
+describe('chart and writing copilot', () => {
+  it('uses the actual metric, interprets latency and loss, and leaves unknown directions neutral', () => {
+    const chart = runVizCopilot(latency, { yCol: 'BLEU' });
+    expect(chart.svg).toContain('Latency_ms Comparison');
+    expect(chart.captionZh).toContain('Fast 的观测值最低（10');
+    expect(chart.captionEn).toContain('mean=50');
+    expect(chart.rSquared).toBeUndefined();
+    expect(runVizCopilot(latency.replace('Latency_ms', 'validationLoss')).captionEn).toContain(
+      'Fast: lowest',
+    );
+    expect(runVizCopilot(latency.replace('Latency_ms', 'Outcome')).captionEn).not.toMatch(
+      /better|highest|lowest/,
+    );
+    expect(runVizCopilot(latency, { direction: 'higher' }).captionEn).toContain('Slow: highest');
+  });
+
+  it('requires an explicit distinct numeric X and enough varying data to report a fit', () => {
+    const data = 'Name,Dose,Accuracy\nA,1,50\nB,2,70\nC,3,90';
+    expect(runVizCopilot(data, { chartKind: 'scatter', yCol: 'Accuracy' }).chartAvailable).toBe(
+      false,
+    );
+    expect(
+      runVizCopilot(data, { chartKind: 'scatter', yCol: 'Accuracy', xCol: 'Accuracy' }).regression,
+    ).toBeUndefined();
+    const plot = runVizCopilot(data, { chartKind: 'scatter', yCol: 'Accuracy', xCol: 'Dose' });
+    expect(plot.regression).toMatchObject({ xCol: 'Dose', yCol: 'Accuracy', rSquared: 1 });
+    expect(plot.svg).toContain('R²');
+    expect(plot.tikz).toContain('only marks');
+    expect(plot.tikz).toContain('(1,50) (2,70) (3,90)');
+    expect(plot.tikz).toContain('dashed,color');
+    expect(plot.mermaid).toBe('');
+    expect(
+      runVizCopilot(data.replace('3,90', '3,70').replace('1,50', '1,70'), {
+        chartKind: 'scatter',
+        yCol: 'Accuracy',
+        xCol: 'Dose',
+      }).rSquared,
+    ).toBeUndefined();
+  });
+
+  it('keeps column headings and quoted cells intact, and exports the selected geometry', () => {
+    const data = 'Name,Gain_%,Loss,Score\n"A, 1 & 2",-2,6,4\nB,2,2,6';
+    const line = runVizCopilot(data, { chartKind: 'line', includeSummaryRow: false });
+    expect(line.dataset.rows[0]?.Name).toBe('A, 1 & 2');
+    expect(line.latexTable).toContain('Gain\\_\\%');
+    expect(line.latexTable).toContain('A, 1 \\& 2');
+    expect(line.latexTable).not.toContain('Mean');
+    expect(line.svg).toContain('<path');
+    expect(line.tikz).not.toContain('ybar');
+    expect(line.mermaid).toContain('line [-2, 2]');
+    expect(line.mermaid).toContain('-2 --> 2');
+    expect(runVizCopilot(data).tikz).toContain('ybar');
+    const radar = runVizCopilot(data, { chartKind: 'radar' });
+    expect(radar.svg).toContain('<polygon');
+    expect(radar.tikz).toContain('-- cycle');
+    expect(radar.mermaid).toBe('');
+    expect(radar.captionEn).toContain('min–max normalized');
+    expect(runVizCopilot(latency, { chartKind: 'radar' }).chartAvailable).toBe(false);
+    expect(renderMermaidFlowchartSvg('flowchart TD\nA[One] --> B[Two]')).toContain('x1="200"');
+    expect(renderMermaidFlowchartSvg('flowchart TD\nA -.-> B')).not.toContain('<marker');
+  });
+
+  it('resolves bibliography entries against the real library without crediting repeated placeholders', () => {
+    const fake = auditWritingDraft(
+      scoredDraft + '[999] [999] [999] [999] [999]\n## References\n[999] Placeholder',
+    );
+    expect(fake.score).toBe(75);
+    expect(fake.unresolvedCitations).toEqual([999]);
+    expect(fake.validCitationCount).toBe(0);
+    const linked = auditWritingDraft(
+      scoredDraft + 'Evidence [1].\n\n## References\n[1] Orchard Irrigation (2024)',
+      ['Orchard Irrigation'],
+    );
+    expect(linked.score).toBe(100);
+    expect(linked.validCitationCount).toBe(1);
+    expect(
+      auditWritingDraft(
+        scoredDraft + 'Evidence [1].\n## References\n[1] Orchard Irrigation\n[1] Duplicate',
+        ['Orchard Irrigation'],
+      ).score,
+    ).toBe(75);
+  });
+
+  it('builds an outline from matching source passages and real workspace references', () => {
+    const papers = [
+      {
+        id: 'orchard',
+        title: 'Orchard Irrigation',
+        text: 'Drip irrigation increased soil moisture in orchard plots.',
+      },
+      {
+        id: 'marine',
+        title: 'Marine Survey',
+        text: 'Ocean salinity was measured aboard a research vessel.',
+      },
+    ].map((paper) => ({
+      ...paper,
+      chunks: [
+        {
+          id: paper.id,
+          paperId: paper.id,
+          chapter: 'Results',
+          section: '',
+          pageStart: 8,
+          pageEnd: 8,
+          chunkIndex: 0,
+          text: paper.text,
+          hasMath: false,
+        },
+      ],
+    }));
+    const outline = buildGroundedWritingOutline(
+      'orchard irrigation',
+      papers,
+      (paper) => paper.title,
+    );
+    expect(outline).toContain(
+      '第 8 页 · “Drip irrigation increased soil moisture in orchard plots.”',
+    );
+    expect(outline).toContain('[1] Orchard Irrigation');
+    expect(outline).not.toContain('Marine Survey');
+    expect(
+      auditWritingDraft(
+        outline ?? '',
+        papers.map((paper) => paper.title),
+      ).validCitationCount,
+    ).toBe(1);
+    expect(
+      buildGroundedWritingOutline('quantum tomography', papers, (paper) => paper.title),
+    ).toBeNull();
+  });
+});

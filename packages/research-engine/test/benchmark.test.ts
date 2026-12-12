@@ -80,7 +80,7 @@ describe('National Finals End-to-End Benchmarks (4 Official Scenarios)', () => {
     const graph = buildCitationGraph(DEMO_GRAPH_PAPERS);
     const path = findShortestCitationPath(graph, graph.nodes[0]!.id, graph.nodes[graph.nodes.length - 1]!.id);
     const survey = generateGroundedSurvey(graph);
-    const viz = runVizCopilot(DEMO_ABLATION_CSV, { theme: 'nature', chartKind: 'scatter', yCol: 'BLEU' });
+    const viz = runVizCopilot(DEMO_ABLATION_CSV, { theme: 'nature', chartKind: 'scatter', xCol: 'Params_M', yCol: 'BLEU' });
     const agent = runResearchAgent('把 v1 和 v7 去重对比，查 BLEU 分数，画散点图并分析后续方向');
     const fullLoopMs = Number((performance.now() - t5).toFixed(2));
 

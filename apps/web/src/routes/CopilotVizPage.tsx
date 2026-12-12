@@ -1,13 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEMO_ABLATION_CSV,
   auditWritingDraft,
+  buildGroundedWritingOutline,
   renderMermaidFlowchartSvg,
   runVizCopilot,
+  splitWritingReferences,
   type ChartKind,
   type FigureTheme,
+  type MetricDirection,
 } from '@scholarweave/research-engine';
-import { useWorkspace } from '../lib/workspace-store';
+import { translateAcademicText, translationAvailable } from '../lib/academic-translation';
+import { useWorkspace, type WorkspacePaper } from '../lib/workspace-store';
 
 const DEFAULT_MERMAID_FLOW = `flowchart LR
   A[PDF多模态解析] --> B[双栏重排与OCR]
@@ -15,40 +19,143 @@ const DEFAULT_MERMAID_FLOW = `flowchart LR
   C --> D[免疫抗幻觉核验]
   D --> E[出版级图表与综述]`;
 
-export function CopilotVizPage() {
-  const { papers } = useWorkspace();
+type AttachedCsv = { name: string; content: string };
+
+function citationEntry(paper: WorkspacePaper): string {
+  const metadata = [paper.year, paper.arxivId ? `arXiv:${paper.arxivId}` : '本地文献库'].filter(
+    Boolean,
+  );
+  return `${paper.title} (${metadata.join(' · ')})`;
+}
+
+export function CopilotVizPage({
+  attachedCsv,
+  onCsvChange,
+}: {
+  attachedCsv?: AttachedCsv | null;
+  onCsvChange?: (csv: AttachedCsv | null) => void;
+} = {}) {
+  const { papers, llmConfig, serverLlm } = useWorkspace();
+  const library = useMemo(() => papers.filter((paper) => paper.source !== 'demo'), [papers]);
 
   const [mode, setMode] = useState<'chart' | 'mermaid'>('chart');
-  const [csv, setCsv] = useState(DEMO_ABLATION_CSV);
+  const [localCsv, setLocalCsv] = useState<AttachedCsv | null>(null);
+  const csvSource = attachedCsv === undefined ? localCsv : attachedCsv;
+  const csv = csvSource?.content ?? DEMO_ABLATION_CSV;
   const [mermaidFlow, setMermaidFlow] = useState(DEFAULT_MERMAID_FLOW);
   const [theme, setTheme] = useState<FigureTheme>('nature');
   const [chartKind, setChartKind] = useState<ChartKind>('bar');
-  const [yCol, setYCol] = useState('BLEU');
+  const [yCol, setYCol] = useState('');
+  const [xCol, setXCol] = useState('');
+  const [direction, setDirection] = useState<MetricDirection>('auto');
+  const [summaryRow, setSummaryRow] = useState(true);
   const [codeTab, setCodeTab] = useState<'tikz' | 'table' | 'mermaid'>('tikz');
   const [copied, setCopied] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
-  const [draft, setDraft] = useState(
-    '## 1. 引言 (Introduction)\n研究长文档溯源与跨版本语义去重 [1]。\n## 2. 方法 (Methodology)\n采用双栏重排、本地 OCR 与因果免疫门禁核验 [2]。\n## 3. 实验 (Experiments)\nWMT14 英德任务达到 29.1 BLEU [3]。',
-  );
+  const [draft, setDraft] = useState('');
+  const [idea, setIdea] = useState('');
+  const [writingStatus, setWritingStatus] = useState('');
+  const [translation, setTranslation] = useState('');
+  const [translating, setTranslating] = useState(false);
+  const translationAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => () => translationAbort.current?.abort(), []);
 
   const viz = useMemo(
-    () => runVizCopilot(csv, { theme, yCol, chartKind, title: `${yCol} Comparison` }),
-    [csv, theme, yCol, chartKind],
+    () =>
+      runVizCopilot(csv, {
+        theme,
+        yCol,
+        xCol,
+        chartKind,
+        direction,
+        includeSummaryRow: summaryRow,
+      }),
+    [csv, theme, yCol, xCol, chartKind, direction, summaryRow],
   );
   const mermaidSvg = useMemo(
     () => renderMermaidFlowchartSvg(mermaidFlow, theme),
     [mermaidFlow, theme],
   );
-  const writingAudit = useMemo(() => auditWritingDraft(draft), [draft]);
-
+  const writingAudit = useMemo(
+    () =>
+      auditWritingDraft(
+        draft,
+        library.map((paper) => paper.title),
+      ),
+    [draft, library],
+  );
   const activeSvg = mode === 'chart' ? viz.svg : mermaidSvg;
+  const svgAvailable = mode === 'chart' ? viz.chartAvailable : mermaidSvg.includes('<marker');
+  const copyableCode =
+    mode === 'mermaid'
+      ? mermaidFlow
+      : codeTab === 'tikz'
+        ? viz.tikz
+        : codeTab === 'table' && viz.dataset.rows.length
+          ? viz.latexTable
+          : codeTab === 'mermaid'
+            ? viz.mermaid
+            : '';
+  const activeCode =
+    copyableCode ||
+    (mode === 'mermaid' ? '请在左侧输入流程图代码。' : '') ||
+    (codeTab === 'mermaid' && viz.chartAvailable
+      ? 'Mermaid XY Chart 支持柱状图和折线图。可使用 TikZ 导出当前图表。'
+      : '请导入数据并配置图表。');
+  const langLabel =
+    mode === 'mermaid' || codeTab === 'mermaid'
+      ? 'Mermaid'
+      : codeTab === 'table'
+        ? 'LaTeX · booktabs'
+        : 'LaTeX · TikZ / pgfplots';
 
-  function copyCode() {
-    const code =
-      codeTab === 'tikz' ? viz.tikz : codeTab === 'table' ? viz.latexTable : viz.mermaid;
-    void navigator.clipboard?.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
+  function changeCsv(value: AttachedCsv | null) {
+    if (attachedCsv === undefined) setLocalCsv(value);
+    onCsvChange?.(value);
+  }
+
+  async function copyCode() {
+    try {
+      await navigator.clipboard.writeText(copyableCode);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setExportStatus('复制失败，请选择下方代码手动复制。');
+    }
+  }
+
+  function generateOutline() {
+    const outline = buildGroundedWritingOutline(idea, library, citationEntry);
+    if (!outline) {
+      setWritingStatus('未找到与想法匹配的文献原文。请导入相关论文，或改用论文中的关键词。');
+      return;
+    }
+    setDraft(outline);
+    setWritingStatus('提纲已引用文献原文与页码。请结合自己的实验补写结果。');
+  }
+
+  async function translateDraft(target: 'zh' | 'en') {
+    const controller = new AbortController();
+    translationAbort.current = controller;
+    setTranslating(true);
+    setTranslation('');
+    setWritingStatus('');
+    try {
+      const { body, bibliography } = splitWritingReferences(draft);
+      const result = await translateAcademicText(body, {
+        llmConfig,
+        serverLlm,
+        target,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted)
+        setTranslation([result, bibliography].filter(Boolean).join('\n\n'));
+    } catch {
+      if (!controller.signal.aborted) setWritingStatus('翻译失败，请检查模型设置后重试。');
+    } finally {
+      if (translationAbort.current === controller) setTranslating(false);
+    }
   }
 
   function downloadFile(filename: string, content: string, mime: string) {
@@ -68,41 +175,61 @@ export function CopilotVizPage() {
     const url = URL.createObjectURL(svgBlob);
     const img = new Image();
     img.onload = () => {
-      const scale = 3; // 300-DPI equivalent HiDPI raster export
+      const scale = 3;
+      const [, width, height] = /viewBox="0 0 (\d+) (\d+)"/.exec(activeSvg) ?? [];
       const canvas = document.createElement('canvas');
-      canvas.width = (img.width || 620) * scale;
-      canvas.height = (img.height || 340) * scale;
+      canvas.width = (Number(width) || img.width || 620) * scale;
+      canvas.height = (Number(height) || img.height || 340) * scale;
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.scale(scale, scale);
-        ctx.drawImage(img, 0, 0);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const pngUrl = canvas.toDataURL('image/png');
         const a = document.createElement('a');
         a.href = pngUrl;
-        a.download = `scholarweave-figure-${mode}-300dpi.png`;
+        a.download = `scholarweave-figure-${mode}-3x.png`;
         a.click();
-        setExportStatus('已导出 300-DPI 高清 PNG');
+        setExportStatus('已导出 3× 高清 PNG');
         setTimeout(() => setExportStatus(null), 2000);
       }
       URL.revokeObjectURL(url);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      setExportStatus('PNG 导出失败。');
     };
     img.src = url;
   }
 
   async function handleCsvUpload(file: File | undefined) {
     if (!file) return;
-    const text = await file.text();
-    if (text.trim()) setCsv(text);
+    try {
+      const text = await file.text();
+      if (!text.trim()) {
+        setExportStatus('CSV 文件为空。');
+        return;
+      }
+      changeCsv({ name: file.name, content: text });
+      setYCol('');
+      setXCol('');
+      setDirection('auto');
+      setExportStatus(null);
+    } catch {
+      setExportStatus('无法读取 CSV 文件。');
+    }
   }
 
-  function insertCitationFromLibrary(title: string, arxivId?: string) {
-    const nextNum = writingAudit.citationCount + 1;
-    setDraft(
-      (prev) =>
-        `${prev.trimEnd()}\n- 引用支撑 [${nextNum}]：${title}${arxivId ? ` (arXiv:${arxivId})` : ''}。`,
-    );
+  function insertCitationFromLibrary(paper: WorkspacePaper) {
+    setDraft((previous) => {
+      const { body, bibliography, entries } = splitWritingReferences(previous);
+      const reference = citationEntry(paper);
+      const existing = entries.find((entry) => entry.text === reference);
+      const seen = Array.from(previous.matchAll(/\[(\d+)\]/g), (match) => Number(match[1]));
+      const number = existing?.number ?? Math.max(0, ...seen.filter(Number.isSafeInteger)) + 1;
+      const newEntry = existing ? '' : `\n[${number}] ${reference}`;
+      return `${body.trimEnd()} [${number}]\n\n${bibliography.trimEnd() || '## 参考文献'}${newEntry}`.trimStart();
+    });
   }
 
   return (
@@ -144,7 +271,10 @@ export function CopilotVizPage() {
                       type="file"
                       accept=".csv,.tsv,text/csv"
                       className="sr-only"
-                      onChange={(e) => void handleCsvUpload(e.target.files?.[0])}
+                      onChange={(e) => {
+                        void handleCsvUpload(e.target.files?.[0]);
+                        e.target.value = '';
+                      }}
                     />
                   </label>
                 </div>
@@ -157,7 +287,7 @@ export function CopilotVizPage() {
                   >
                     <option value="bar">柱状图</option>
                     <option value="line">折线图</option>
-                    <option value="scatter">散点回归 (R²)</option>
+                    <option value="scatter">散点图</option>
                     <option value="radar">多维雷达图</option>
                   </select>
                   <select
@@ -171,25 +301,72 @@ export function CopilotVizPage() {
                     <option value="ieee">IEEE</option>
                     <option value="okabeIto">Okabe-Ito</option>
                   </select>
-                  <select
-                    aria-label="指标列"
-                    value={yCol}
-                    onChange={(e) => setYCol(e.target.value)}
-                    className="rounded-lg border border-line-field bg-bg-soft px-2 py-1 text-xs"
-                  >
-                    {viz.dataset.numericColumns.map((col) => (
-                      <option key={col} value={col}>
-                        {col}
-                      </option>
-                    ))}
-                  </select>
+                  {chartKind !== 'radar' && (
+                    <>
+                      <select
+                        aria-label="指标列"
+                        value={viz.yColumn ?? ''}
+                        onChange={(e) => {
+                          setYCol(e.target.value);
+                          setDirection('auto');
+                        }}
+                        className="rounded-lg border border-line-field bg-bg-soft px-2 py-1 text-xs"
+                      >
+                        {!viz.yColumn && <option value="">无数值列</option>}
+                        {viz.dataset.numericColumns.map((col) => (
+                          <option key={col}>{col}</option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="指标方向"
+                        value={direction}
+                        onChange={(e) => setDirection(e.target.value as MetricDirection)}
+                        className="rounded-lg border border-line-field bg-bg-soft px-2 py-1 text-xs"
+                      >
+                        <option value="auto">自动识别</option>
+                        <option value="lower">越小越好</option>
+                        <option value="higher">越大越好</option>
+                        <option value="neutral">仅描述</option>
+                      </select>
+                    </>
+                  )}
+                  {chartKind === 'scatter' && (
+                    <select
+                      aria-label="散点图横轴"
+                      value={viz.xColumn ?? ''}
+                      onChange={(e) => setXCol(e.target.value)}
+                      className="rounded-lg border border-line-field bg-bg-soft px-2 py-1 text-xs"
+                    >
+                      <option value="">选择横轴数值列</option>
+                      {viz.dataset.numericColumns
+                        .filter((col) => col !== viz.yColumn)
+                        .map((col) => (
+                          <option key={col}>{col}</option>
+                        ))}
+                    </select>
+                  )}
                 </div>
               </div>
 
+              <div className="flex items-center justify-between gap-2 text-xs text-ink-3">
+                <span className="min-w-0 truncate">{csvSource?.name ?? '演示数据'}</span>
+                {csvSource && (
+                  <button
+                    type="button"
+                    onClick={() => changeCsv(null)}
+                    className="shrink-0 underline"
+                  >
+                    恢复示例
+                  </button>
+                )}
+              </div>
               <textarea
+                aria-label="实验 CSV 数据"
                 rows={6}
                 value={csv}
-                onChange={(e) => setCsv(e.target.value)}
+                onChange={(e) =>
+                  changeCsv({ name: csvSource?.name ?? '手动录入.csv', content: e.target.value })
+                }
                 className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 font-mono text-xs text-ink"
               />
             </>
@@ -210,6 +387,7 @@ export function CopilotVizPage() {
                 </select>
               </div>
               <textarea
+                aria-label="Mermaid 方法流程图代码"
                 rows={6}
                 value={mermaidFlow}
                 onChange={(e) => setMermaidFlow(e.target.value)}
@@ -218,38 +396,117 @@ export function CopilotVizPage() {
             </>
           )}
 
-          <div className="border-t border-line pt-2.5">
-            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-col gap-2 border-t border-line pt-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-bold text-ink">学术写作蓝图自查</span>
               <span className="text-teal">
-                {writingAudit.score}/100 · {writingAudit.citationCount} 处引用
+                结构与引用 {writingAudit.score}/100 · {writingAudit.validCitationCount} 条已匹配文献
               </span>
             </div>
-            <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span className="text-ink-3">从文献库插入引用：</span>
-              {papers.slice(0, 4).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => insertCitationFromLibrary(p.title, p.arxivId)}
-                  className="rounded-full border border-line bg-bg-soft px-2 py-0.5 text-[10px] text-ink-2 hover:text-ink"
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={idea}
+                onChange={(e) => setIdea(e.target.value)}
+                aria-label="研究想法"
+                placeholder="输入研究想法或文献关键词"
+                className="min-w-0 flex-1 rounded-lg border border-line-field bg-bg-soft p-2 text-xs"
+              />
+              <button
+                type="button"
+                onClick={generateOutline}
+                disabled={!idea.trim() || translating}
+                className="rounded-lg border border-line px-2 py-1 text-xs disabled:opacity-50"
+              >
+                {draft.trim() ? '以文献提纲替换草稿' : '从文献生成提纲'}
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {library.length ? (
+                <select
+                  aria-label="从文献库插入引用"
+                  value=""
+                  onChange={(event) => {
+                    const paper = library.find((entry) => entry.id === event.target.value);
+                    if (paper) insertCitationFromLibrary(paper);
+                  }}
+                  className="w-full min-w-0 rounded-lg border border-line-field bg-bg-soft p-1.5"
                 >
-                  + {p.title.slice(0, 16)}
-                </button>
-              ))}
+                  <option value="">从文献库插入引用</option>
+                  {library.map((paper) => (
+                    <option key={paper.id} value={paper.id}>
+                      {paper.title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-ink-3">导入论文后可生成有证据的提纲并插入引用。</span>
+              )}
             </div>
             <textarea
-              rows={5}
+              aria-label="学术草稿"
+              rows={8}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              placeholder="在此编辑草稿，或从文献生成带参考文献的提纲。"
               className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 text-xs text-ink"
             />
             {writingAudit.missingSections.length > 0 && (
-              <p className="mt-1.5 mb-0 text-[11px] text-warn">
-                待补全章节：{writingAudit.missingSections.join(' · ')}
+              <p className="m-0 text-[11px] text-warn">
+                待补全章节 · {writingAudit.missingSections.join(' · ')}
               </p>
             )}
-            <p className="mt-1 mb-0 text-[11px] text-ink-3">{writingAudit.aiDisclosureLine}</p>
+            {writingAudit.unresolvedCitations.length > 0 && (
+              <p className="m-0 text-[11px] text-warn">
+                未匹配文献库条目 ·{' '}
+                {writingAudit.unresolvedCitations.map((number) => `[${number}]`).join('、')}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {(
+                [
+                  { target: 'en', label: '学术中译英' },
+                  { target: 'zh', label: '学术英译中' },
+                ] as const
+              ).map(({ target, label }) => (
+                <button
+                  key={target}
+                  type="button"
+                  onClick={() => void translateDraft(target)}
+                  disabled={
+                    !draft.trim() || translating || !translationAvailable(llmConfig, serverLlm)
+                  }
+                  className="rounded-lg border border-line px-2 py-1 disabled:opacity-50"
+                >
+                  {label}
+                </button>
+              ))}
+              {translating && (
+                <button
+                  type="button"
+                  onClick={() => translationAbort.current?.abort()}
+                  className="rounded-lg border border-line px-2 py-1"
+                >
+                  取消翻译
+                </button>
+              )}
+              {!translationAvailable(llmConfig, serverLlm) && (
+                <span className="text-ink-3">连接可用的语言模型后可翻译。</span>
+              )}
+            </div>
+            {writingStatus && (
+              <p role="status" className="m-0 text-xs text-ink-2">
+                {writingStatus}
+              </p>
+            )}
+            {translation && (
+              <textarea
+                aria-label="学术翻译结果"
+                readOnly
+                rows={7}
+                value={translation}
+                className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 text-xs"
+              />
+            )}
           </div>
         </section>
 
@@ -263,6 +520,7 @@ export function CopilotVizPage() {
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
+                disabled={!svgAvailable}
                 onClick={() =>
                   downloadFile(`scholarweave-${mode}.svg`, activeSvg, 'image/svg+xml;charset=utf-8')
                 }
@@ -273,23 +531,30 @@ export function CopilotVizPage() {
               <button
                 type="button"
                 onClick={downloadHighResPng}
+                disabled={!svgAvailable}
                 className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
               >
-                导出 300-DPI PNG
+                导出 3× PNG
               </button>
-              <button
-                type="button"
-                onClick={() =>
-                  downloadFile(
-                    'scholarweave-figure.tex',
-                    `${viz.tikz}\n\n${viz.latexTable}`,
-                    'text/plain;charset=utf-8',
-                  )
-                }
-                className="rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-[11px] text-ink-2 hover:text-ink"
-              >
-                下载 .tex
-              </button>
+              {copyableCode && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadFile(
+                      mode === 'mermaid' || codeTab === 'mermaid'
+                        ? 'scholarweave-figure.mmd'
+                        : codeTab === 'table'
+                          ? 'scholarweave-table.tex'
+                          : 'scholarweave-figure.tex',
+                      copyableCode,
+                      'text/plain;charset=utf-8',
+                    )
+                  }
+                  className="rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-[11px] text-ink-2 hover:text-ink"
+                >
+                  {mode === 'mermaid' || codeTab === 'mermaid' ? '下载 .mmd' : '下载 .tex'}
+                </button>
+              )}
             </div>
           </div>
 
@@ -306,66 +571,94 @@ export function CopilotVizPage() {
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-1.5">
-              {[
-                { id: 'tikz', label: 'TikZ' },
-                { id: 'table', label: 'LaTeX 三线表' },
-                { id: 'mermaid', label: 'Mermaid' },
-              ].map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setCodeTab(t.id as typeof codeTab)}
-                  className={
-                    codeTab === t.id
-                      ? 'rounded-full bg-cta px-3 py-1 text-xs font-semibold text-cta-ink transition-all duration-150 active:scale-[0.985]'
-                      : 'rounded-full border border-line bg-bg-soft px-3 py-1 text-xs text-ink-2 transition-colors hover:border-line-strong hover:text-ink'
-                  }
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {(() => {
-            const activeCode =
-              codeTab === 'tikz' ? viz.tikz : codeTab === 'table' ? viz.latexTable : viz.mermaid;
-            const langLabel =
-              codeTab === 'tikz'
-                ? 'LaTeX · TikZ'
-                : codeTab === 'table'
-                  ? 'LaTeX · booktabs'
-                  : 'Mermaid';
-            const lineCount = activeCode.split('\n').length;
-            return (
-              <div className="sw-code-frame">
-                <div className="sw-code-frame-bar">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[10.5px] font-semibold text-ink">
-                      {langLabel}
-                    </span>
-                    <span className="font-mono text-[10px] text-ink-3 tabular-nums">
-                      {lineCount} lines
-                    </span>
-                  </div>
+          {mode === 'chart' && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-1.5">
+                {[
+                  { id: 'tikz', label: 'TikZ' },
+                  { id: 'table', label: 'LaTeX 三线表' },
+                  { id: 'mermaid', label: 'Mermaid' },
+                ].map((t) => (
                   <button
+                    key={t.id}
                     type="button"
-                    onClick={copyCode}
+                    onClick={() => setCodeTab(t.id as typeof codeTab)}
                     className={
-                      copied
-                        ? 'rounded-md border border-teal/40 bg-teal-wash px-2.5 py-0.5 text-[11px] font-medium text-teal'
-                        : 'rounded-md border border-line bg-card px-2.5 py-0.5 text-[11px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:text-ink'
+                      codeTab === t.id
+                        ? 'rounded-full bg-cta px-3 py-1 text-xs font-semibold text-cta-ink transition-all duration-150 active:scale-[0.985]'
+                        : 'rounded-full border border-line bg-bg-soft px-3 py-1 text-xs text-ink-2 transition-colors hover:border-line-strong hover:text-ink'
                     }
                   >
-                    {copied ? '已复制 ✓' : '复制'}
+                    {t.label}
                   </button>
-                </div>
-                <pre className="sw-code-frame-body max-h-48">{activeCode}</pre>
+                ))}
               </div>
-            );
-          })()}
+            </div>
+          )}
+          {mode === 'chart' && codeTab === 'table' && viz.dataset.rows.length > 0 && (
+            <>
+              <label className="flex items-center gap-2 text-xs text-ink-2">
+                <input
+                  type="checkbox"
+                  checked={summaryRow}
+                  onChange={(e) => setSummaryRow(e.target.checked)}
+                />
+                汇总行（均值 ± 总体标准差）
+              </label>
+              <div className="max-h-64 overflow-auto rounded-lg border border-line">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr>
+                      {viz.dataset.headers.map((column) => (
+                        <th key={column} className="border-b border-line px-2 py-1">
+                          {column}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {viz.dataset.rows.map((row, index) => (
+                      <tr key={index}>
+                        {viz.dataset.headers.map((column) => (
+                          <td key={column} className="px-2 py-1">
+                            {row[column]}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                    {summaryRow && viz.stats.length > 0 && (
+                      <tr aria-label="均值 ± 总体标准差">
+                        {viz.dataset.headers.map((column) => {
+                          const stat = viz.stats.find((entry) => entry.column === column);
+                          return (
+                            <td key={column} className="border-t border-line px-2 py-1">
+                              {stat
+                                ? `${stat.mean.toFixed(2)} ± ${stat.std.toFixed(2)}`
+                                : '均值 ± SD'}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+          <div className="sw-code-frame">
+            <div className="sw-code-frame-bar">
+              <span className="font-mono text-[10.5px] font-semibold text-ink">{langLabel}</span>
+              <button
+                type="button"
+                onClick={() => void copyCode()}
+                disabled={!copyableCode}
+                className="rounded-md border border-line bg-card px-2.5 py-0.5 text-[11px] font-medium text-ink-2 disabled:opacity-50"
+              >
+                {copied ? '已复制 ✓' : '复制'}
+              </button>
+            </div>
+            <pre className="sw-code-frame-body max-h-48">{activeCode}</pre>
+          </div>
         </section>
       </div>
     </div>

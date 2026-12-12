@@ -7,8 +7,19 @@
  * - 写作蓝图自查 + AI 披露声明生成
  */
 
+import type { HierarchicalChunk } from './pdf-dedup';
+import { searchChunks } from './rag-verify';
+
 export type FigureTheme = 'nature' | 'science' | 'ieee' | 'okabeIto';
 export type ChartKind = 'bar' | 'line' | 'scatter' | 'radar';
+export type MetricDirection = 'auto' | 'lower' | 'higher' | 'neutral';
+interface ChartOptions {
+  title?: string;
+  theme?: FigureTheme;
+  yCol?: string;
+  xCol?: string;
+  chartKind?: ChartKind;
+}
 
 export interface CsvDataset {
   headers: string[];
@@ -37,6 +48,9 @@ export interface LinearRegressionResult {
 export interface VizCopilotResult {
   dataset: CsvDataset;
   stats: ColumnStats[];
+  yColumn?: string;
+  xColumn?: string;
+  chartAvailable: boolean;
   rSquared?: number;
   regression?: LinearRegressionResult;
   svg: string;
@@ -52,6 +66,8 @@ export interface WritingAuditResult {
   matchedSections: string[];
   missingSections: string[];
   citationCount: number;
+  validCitationCount: number;
+  unresolvedCitations: number[];
   aiDisclosureLine: string;
   score: number;
 }
@@ -65,36 +81,57 @@ const THEME_PALETTES: Record<FigureTheme, string[]> = {
 
 /** 解析 CSV/TSV 数据集 */
 export function parseCsvDataset(csvText: string): CsvDataset {
-  const lines = String(csvText || '')
-    .trim()
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const headerLine = lines[0];
-  if (lines.length < 2 || !headerLine) {
-    return { headers: [], rows: [], numericColumns: [], labelColumn: '' };
+  const input = csvText.replace(/^\uFEFF/, '').trim();
+  const firstLine = input.split(/\r?\n/, 1)[0] ?? '';
+  const separator = /\t/.test(firstLine.replace(/"(?:[^"]|"")*"/g, '')) ? '\t' : ',';
+  const records: string[][] = [];
+  let cells: string[] = [];
+  let field = '';
+  let quoted = false;
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (char === '"' && !field && !quoted) {
+      quoted = true;
+    } else if (char === '"' && quoted) {
+      if (input[i + 1] === '"') {
+        field += '"';
+        i++;
+      } else quoted = false;
+    } else if (!quoted && char === separator) {
+      cells.push(field.trim());
+      field = '';
+    } else if (!quoted && (char === '\r' || char === '\n')) {
+      cells.push(field.trim());
+      if (cells.some(Boolean)) records.push(cells);
+      cells = [];
+      field = '';
+      if (char === '\r' && input[i + 1] === '\n') i++;
+    } else field += char;
   }
-  const sep = headerLine.includes('\t') ? '\t' : ',';
-  const headers = headerLine.split(sep).map((h) => h.trim());
-  const rows: Array<Record<string, string | number>> = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line) continue;
-    const cells = line.split(sep).map((c) => c.trim());
-    const row: Record<string, string | number> = {};
-    for (let j = 0; j < headers.length; j++) {
-      const header = headers[j];
-      if (!header) continue;
-      const raw = cells[j] ?? '';
-      const num = Number(raw);
-      row[header] = raw !== '' && Number.isFinite(num) ? num : raw;
-    }
-    rows.push(row);
-  }
-
-  const numericColumns = headers.filter((h) => rows.every((r) => typeof r[h] === 'number'));
-  const labelColumn = headers.find((h) => !numericColumns.includes(h)) ?? headers[0] ?? '';
+  cells.push(field.trim());
+  if (!quoted && cells.some(Boolean)) records.push(cells);
+  const usedHeaders = new Set<string>();
+  const headers = (records.shift() ?? []).map((header, index) => {
+    const base = header || 'Column ' + (index + 1);
+    let unique = base;
+    for (let suffix = 2; usedHeaders.has(unique); suffix++) unique = base + ' (' + suffix + ')';
+    usedHeaders.add(unique);
+    return unique;
+  });
+  const rows = records.map((record) =>
+    Object.fromEntries(
+      headers.map((header, index) => {
+        const raw = record[index] ?? '';
+        const number = Number(raw);
+        return [header, raw && Number.isFinite(number) ? number : raw];
+      }),
+    ),
+  );
+  const numericColumns = headers.filter(
+    (header) => rows.length > 0 && rows.every((row) => typeof row[header] === 'number'),
+  );
+  const labelColumn =
+    headers.find((header) => !numericColumns.includes(header)) ?? headers[0] ?? '';
 
   return { headers, rows, numericColumns, labelColumn };
 }
@@ -124,8 +161,14 @@ export function computeLinearRegression(
   xCol: string,
   yCol: string,
 ): LinearRegressionResult | undefined {
-  const n = Math.min(xs.length, ys.length);
-  if (n < 2) return undefined;
+  const n = xs.length;
+  if (
+    n < 3 ||
+    ys.length !== n ||
+    xs.some((x) => !Number.isFinite(x)) ||
+    ys.some((y) => !Number.isFinite(y))
+  )
+    return undefined;
   const meanX = xs.reduce((a, b) => a + b, 0) / n;
   const meanY = ys.reduce((a, b) => a + b, 0) / n;
   let num = 0;
@@ -138,13 +181,13 @@ export function computeLinearRegression(
     denX += dx * dx;
     denY += dy * dy;
   }
-  if (denX === 0) return undefined;
+  if (!denX || !denY) return undefined;
   const slope = num / denX;
   const intercept = meanY - slope * meanX;
-  const rSquared = denY === 0 ? 1 : (num * num) / (denX * denY);
+  const rSquared = (num * num) / (denX * denY);
   return {
-    slope: Number(slope.toFixed(4)),
-    intercept: Number(intercept.toFixed(4)),
+    slope,
+    intercept,
     rSquared: Number(Math.max(0, Math.min(1, rSquared)).toFixed(4)),
     xCol,
     yCol,
@@ -159,20 +202,55 @@ function escapeXml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function radarMetrics(dataset: CsvDataset) {
+  return dataset.numericColumns.slice(0, 6).map((column) => {
+    const values = dataset.rows.map((row) => Number(row[column]));
+    return { column, min: Math.min(...values), max: Math.max(...values) };
+  });
+}
+
+function radarRadius(value: number, min: number, max: number): number {
+  return max === min ? 0.5 : (value - min) / (max - min);
+}
+
+function emptyChart(message: string): string {
+  return (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 120" width="100%"><text x="20" y="64" font-size="14" fill="#475569">' +
+    escapeXml(message) +
+    '</text></svg>'
+  );
+}
+
+function chartColumns(dataset: CsvDataset, opts: ChartOptions) {
+  const y =
+    dataset.numericColumns.find((column) => column === opts.yCol) ?? dataset.numericColumns[0];
+  const x = dataset.numericColumns.find((column) => column === opts.xCol && column !== y);
+  return { x, y };
+}
+
+function scatterRegression(dataset: CsvDataset, x: string, y: string) {
+  return computeLinearRegression(
+    dataset.rows.map((row) => Number(row[x])),
+    dataset.rows.map((row) => Number(row[y])),
+    x,
+    y,
+  );
+}
+
 function buildRadarSvg(dataset: CsvDataset, theme: FigureTheme, title: string): string {
   const palette = THEME_PALETTES[theme];
-  const cols = dataset.numericColumns.slice(0, 6);
+  const metrics = radarMetrics(dataset);
+  const cols = metrics.map(({ column }) => column);
   const width = 620;
-  const height = 340;
+  const height = Math.max(340, 90 + dataset.rows.length * 24);
   const cx = 250;
   const cy = 180;
   const radius = 112;
 
   if (cols.length < 3 || dataset.rows.length === 0) {
-    return buildPublicationChartSvg(dataset, { title, theme, chartKind: 'bar' });
+    return emptyChart('雷达图需要至少三个数值列');
   }
 
-  const maxPerCol = cols.map((c) => Math.max(...dataset.rows.map((r) => Math.abs(Number(r[c]))), 1));
   const rings = [0.25, 0.5, 0.75, 1]
     .map((scale) => {
       const pts = cols
@@ -200,13 +278,13 @@ function buildRadarSvg(dataset: CsvDataset, theme: FigureTheme, title: string): 
     .join('\n  ');
 
   const polygons = dataset.rows
-    .slice(0, 5)
     .map((row, rIdx) => {
       const color = palette[rIdx % palette.length] ?? '#0072B2';
       const pts = cols
         .map((c, cIdx) => {
           const angle = (Math.PI * 2 * cIdx) / cols.length - Math.PI / 2;
-          const norm = Math.max(0.08, Math.abs(Number(row[c])) / (maxPerCol[cIdx] ?? 1));
+          const { min, max } = metrics[cIdx]!;
+          const norm = radarRadius(Number(row[c]), min, max);
           return `${(cx + Math.cos(angle) * radius * norm).toFixed(1)},${(cy + Math.sin(angle) * radius * norm).toFixed(1)}`;
         })
         .join(' ');
@@ -231,17 +309,11 @@ function buildRadarSvg(dataset: CsvDataset, theme: FigureTheme, title: string): 
 }
 
 /** 生成出版级 SVG（柱状图 / 折线图 / 散点线性回归 R² / 多维雷达图） */
-export function buildPublicationChartSvg(
-  dataset: CsvDataset,
-  opts: { title?: string; theme?: FigureTheme; yCol?: string; chartKind?: ChartKind } = {},
-): string {
+export function buildPublicationChartSvg(dataset: CsvDataset, opts: ChartOptions = {}): string {
   const theme = opts.theme ?? 'nature';
   const chartKind = opts.chartKind ?? 'bar';
   const palette = THEME_PALETTES[theme];
-  const yCol =
-    opts.yCol && dataset.numericColumns.includes(opts.yCol)
-      ? opts.yCol
-      : dataset.numericColumns[0];
+  const { x: xCol, y: yCol } = chartColumns(dataset, opts);
 
   if (!yCol || !dataset.rows.length) {
     return '<svg xmlns="http://www.w3.org/2000/svg" width="560" height="240"><text x="20" y="40" font-size="14">No numeric data to plot</text></svg>';
@@ -259,18 +331,22 @@ export function buildPublicationChartSvg(
   const plotH = height - pad.top - pad.bottom;
 
   if (chartKind === 'scatter') {
-    const xCol = dataset.numericColumns.find((c) => c !== yCol) ?? 'Index';
-    const xs = dataset.rows.map((r, idx) => (xCol === 'Index' ? idx + 1 : Number(r[xCol])));
-    const ys = dataset.rows.map((r) => Number(r[yCol]));
-    const reg = computeLinearRegression(xs, ys, xCol, yCol);
+    if (!xCol) return emptyChart('请选择与纵轴不同的数值列作为散点图横轴');
+    const xs = dataset.rows.map((row) => Number(row[xCol]));
+    const ys = dataset.rows.map((row) => Number(row[yCol]));
+    const reg = scatterRegression(dataset, xCol, yCol);
     const minX = Math.min(...xs);
     const maxX = Math.max(...xs);
     const spanX = Math.max(1e-6, maxX - minX);
-    const minY = Math.min(...ys) * 0.92;
-    const maxY = Math.max(...ys) * 1.08;
-    const spanY = Math.max(1e-6, maxY - minY);
+    const minValue = Math.min(...ys);
+    const maxValue = Math.max(...ys);
+    const marginY = (maxValue - minValue || Math.abs(maxValue) || 1) * 0.08;
+    const fitted = reg ? [reg.slope * minX + reg.intercept, reg.slope * maxX + reg.intercept] : [];
+    const minY = Math.min(minValue, ...fitted) - marginY;
+    const maxY = Math.max(maxValue, ...fitted) + marginY;
+    const spanY = maxY - minY;
 
-    const mapX = (x: number) => pad.left + ((x - minX) / spanX) * plotW;
+    const mapX = (x: number) => pad.left + (minX === maxX ? 0.5 : (x - minX) / spanX) * plotW;
     const mapY = (y: number) => pad.top + plotH - ((y - minY) / spanY) * plotH;
 
     const trendSvg = reg
@@ -298,6 +374,10 @@ export function buildPublicationChartSvg(
       return `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${pad.left + plotW}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1" /><text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#475569">${val.toFixed(1)}</text>`;
     });
 
+    const xTicks = (minX === maxX ? [minX] : [minX, minX + spanX / 2, maxX]).map(
+      (value) =>
+        `<text x="${mapX(value)}" y="${pad.top + plotH + 18}" text-anchor="middle" font-size="10.5" fill="#475569">${Number(value.toPrecision(4))}</text>`,
+    );
     return [
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" style="background:#ffffff;font-family:Helvetica,Arial,sans-serif">`,
       `  <text x="${pad.left}" y="26" font-size="14" font-weight="700" fill="#0f172a">${escapeXml(title)} (${escapeXml(xCol)} vs ${escapeXml(yCol)})</text>`,
@@ -306,6 +386,8 @@ export function buildPublicationChartSvg(
       `  <line x1="${pad.left}" y1="${pad.top + plotH}" x2="${pad.left + plotW}" y2="${pad.top + plotH}" stroke="#0f172a" stroke-width="1.2" />`,
       `  ${trendSvg}`,
       `  ${dotsSvg}`,
+      ...xTicks,
+      `  <text transform="translate(17 ${pad.top + plotH / 2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#0f172a">${escapeXml(yCol)}</text>`,
       `  <text x="${pad.left + plotW / 2}" y="${height - 14}" text-anchor="middle" font-size="12" fill="#0f172a">${escapeXml(xCol)}</text>`,
       `</svg>`,
     ].join('\n');
@@ -345,13 +427,15 @@ export function buildPublicationChartSvg(
       .map((row, idx) => {
         const val = Number(row[yCol]);
         const label = String(row[dataset.labelColumn] ?? idx + 1);
-        const h = ((val - minVal) / range) * plotH;
+        const zeroY = pad.top + (maxVal / range) * plotH;
+        const valueY = pad.top + ((maxVal - val) / range) * plotH;
+        const h = Math.abs(zeroY - valueY);
         const x = pad.left + idx * barSlot + (barSlot - barW) / 2;
-        const y = pad.top + plotH - h;
+        const y = Math.min(zeroY, valueY);
         const color = palette[idx % palette.length];
         return [
           `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${color}" rx="2" />`,
-          `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" font-size="11" fill="#1e293b">${val}</text>`,
+          `<text x="${(x + barW / 2).toFixed(1)}" y="${(val < 0 ? valueY + 13 : y - 6).toFixed(1)}" text-anchor="middle" font-size="11" fill="#1e293b">${val}</text>`,
           `<text x="${(x + barW / 2).toFixed(1)}" y="${pad.top + plotH + 18}" text-anchor="middle" font-size="11" fill="#334155">${escapeXml(label.slice(0, 14))}</text>`,
         ].join('');
       })
@@ -374,17 +458,35 @@ export function buildPublicationChartSvg(
     `  <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + plotH}" stroke="#0f172a" stroke-width="1.2" />`,
     `  <line x1="${pad.left}" y1="${pad.top + plotH}" x2="${pad.left + plotW}" y2="${pad.top + plotH}" stroke="#0f172a" stroke-width="1.2" />`,
     `  ${marksSvg}`,
+    `  <text transform="translate(17 ${pad.top + plotH / 2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#0f172a">${escapeXml(yCol)}</text>`,
     `  <text x="${pad.left + plotW / 2}" y="${height - 12}" text-anchor="middle" font-size="12" fill="#0f172a">${escapeXml(dataset.labelColumn)}</text>`,
     `</svg>`,
   ].join('\n');
+}
+
+function escapeLatex(value: string): string {
+  const replacements: Record<string, string> = {
+    '\\': '\\textbackslash{}',
+    '{': '\\{',
+    '}': '\\}',
+    '%': '\\%',
+    '&': '\\&',
+    '#': '\\#',
+    _: '\\_',
+    $: '\\$',
+    '~': '\\textasciitilde{}',
+    '^': '\\textasciicircum{}',
+  };
+  return value
+    .replace(/[\\{}%&#_$~^]/g, (char) => replacements[char] ?? char)
+    .replace(/\s*\r?\n\s*/g, ' ');
 }
 
 /** 生成出版级 LaTeX booktabs 三线表（默认附带数值列底部 Mean ± SD 汇总行） */
 export function generateLatexTable(
   dataset: CsvDataset,
   captionOrOpts:
-    | string
-    | { caption?: string; includeSummaryRow?: boolean } = 'Experimental Results',
+    string | { caption?: string; includeSummaryRow?: boolean } = 'Experimental Results',
   opts?: { includeSummaryRow?: boolean },
 ): string {
   if (!dataset.headers.length || !dataset.rows.length) return '% Empty dataset';
@@ -400,9 +502,9 @@ export function generateLatexTable(
   const colSpec = dataset.headers
     .map((h) => (dataset.numericColumns.includes(h) ? 'r' : 'l'))
     .join(' ');
-  const headerRow = dataset.headers.map((h) => `\\textbf{${h}}`).join(' & ') + ' \\\\';
+  const headerRow = dataset.headers.map((h) => `\\textbf{${escapeLatex(h)}}`).join(' & ') + ' \\\\';
   const bodyRows = dataset.rows.map(
-    (r) => dataset.headers.map((h) => String(r[h] ?? '')).join(' & ') + ' \\\\',
+    (r) => dataset.headers.map((h) => escapeLatex(String(r[h] ?? ''))).join(' & ') + ' \\\\',
   );
 
   const summaryLines: string[] = [];
@@ -426,7 +528,7 @@ export function generateLatexTable(
   return [
     '\\begin{table}[t]',
     '\\centering',
-    `\\caption{${caption}}`,
+    `\\caption{${escapeLatex(caption)}}`,
     `\\begin{tabular}{${colSpec}}`,
     '\\toprule',
     headerRow,
@@ -439,64 +541,127 @@ export function generateLatexTable(
   ].join('\n');
 }
 
-/** 生成 LaTeX TikZ / pgfplots 可编译代码 */
-export function generateTikzCode(dataset: CsvDataset, yCol?: string, title = 'Experimental Results'): string {
-  const targetCol =
-    yCol && dataset.numericColumns.includes(yCol) ? yCol : dataset.numericColumns[0];
-  if (!targetCol || !dataset.rows.length) return '% No numeric data';
-  const labels = dataset.rows.map((r) => String(r[dataset.labelColumn])).join(', ');
+/** 生成与 SVG 使用同一种图形的 LaTeX TikZ / pgfplots 片段 */
+export function generateTikzCode(
+  dataset: CsvDataset,
+  yCol?: string,
+  title = 'Experimental Results',
+  options: Pick<ChartOptions, 'chartKind' | 'xCol' | 'theme'> = {},
+): string {
+  const { x, y } = chartColumns(dataset, {
+    yCol,
+    xCol: options.chartKind === 'scatter' ? options.xCol : undefined,
+  });
+  if (!y || !dataset.rows.length) return '% No numeric data';
+  const kind = options.chartKind ?? 'bar';
+  const palette = THEME_PALETTES[options.theme ?? 'nature'];
+  const colors = palette.map((color, i) => `\\definecolor{swSeries${i}}{HTML}{${color.slice(1)}}`);
+  if (kind === 'radar') {
+    const metrics = radarMetrics(dataset);
+    if (metrics.length < 3) return '% Radar chart requires three numeric columns';
+    const angle = (index: number) => 90 - index * (360 / metrics.length);
+    const axes = metrics.map(
+      ({ column }, index) =>
+        `\\draw[gray] (0,0) -- (${angle(index)}:3) node[anchor=center] at (${angle(index)}:3.5) {${escapeLatex(column)}};`,
+    );
+    const series = dataset.rows.map((row, index) => {
+      const points = metrics.map(
+        ({ column, min, max }, i) =>
+          `(${angle(i)}:${(3 * radarRadius(Number(row[column]), min, max)).toFixed(4)})`,
+      );
+      const color = `swSeries${index % palette.length}`;
+      return [
+        `\\draw[${color},fill=${color},fill opacity=.18,thick] ${points.join(' -- ')} -- cycle;`,
+        `\\node[${color},anchor=west] at (4,${3 - index * 0.45}) {${escapeLatex(String(row[dataset.labelColumn]))}};`,
+      ].join('\n');
+    });
+    return [
+      '% Requires TikZ. Axes use observed min–max normalization.',
+      '\\begin{tikzpicture}',
+      ...colors,
+      `\\node at (0,4.5) {${escapeLatex(title)}};`,
+      ...axes,
+      ...series,
+      '\\end{tikzpicture}',
+    ].join('\n');
+  }
+  if (kind === 'scatter' && !x) return '% Scatter requires a numeric X column';
   const coords = dataset.rows
-    .map((r) => `(${String(r[dataset.labelColumn])}, ${Number(r[targetCol])})`)
+    .map((row, index) => `(${x ? row[x] : index + 1},${row[y]})`)
     .join(' ');
+  const axisLabel = x ?? dataset.labelColumn;
+  const labels = dataset.rows.map((row) => `{${escapeLatex(String(row[dataset.labelColumn]))}}`);
+  const style = kind === 'bar' ? 'ybar,bar width=12pt,' : '';
+  const marks =
+    kind === 'scatter' ? 'only marks,mark=*' : kind === 'line' ? 'mark=*,thick' : 'fill=swSeries0';
+  const fit = kind === 'scatter' && x ? scatterRegression(dataset, x, y) : undefined;
+  const bounds = x ? dataset.rows.map((row) => Number(row[x])) : [];
+  const trend = fit
+    ? [Math.min(...bounds), Math.max(...bounds)]
+        .map((bound) => `(${bound},${fit.slope * bound + fit.intercept})`)
+        .join(' ')
+    : '';
   return [
+    '% Requires pgfplots.',
     '\\begin{tikzpicture}',
+    ...colors,
     '\\begin{axis}[',
-    `  title={${title}},`,
-    '  ybar, bar width=16pt,',
-    `  ylabel={${targetCol}},`,
-    `  symbolic x coords={${labels}},`,
-    '  xtick=data,',
-    '  nodes near coords,',
-    '  ymajorgrids=true, grid style=dashed,',
-    '  width=0.92\\linewidth, height=6.5cm',
+    `  title={${escapeLatex(title)}},`,
+    `  ${style} xlabel={${escapeLatex(axisLabel)}},ylabel={${escapeLatex(y)}},`,
+    ...(x
+      ? []
+      : [
+          `  xtick={${dataset.rows.map((_, index) => index + 1).join(',')}},`,
+          `  xticklabels={${labels.join(',')}},`,
+        ]),
+    '  ymajorgrids=true, grid style=dashed, width=0.92\\linewidth, height=6.5cm',
     ']',
-    `\\addplot+[fill=blue!55!teal] coordinates { ${coords} };`,
+    `\\addplot[color=swSeries0,${marks}] coordinates { ${coords} };`,
+    ...(trend ? [`\\addplot[no markers,dashed,color=swSeries0] coordinates { ${trend} };`] : []),
     '\\end{axis}',
     '\\end{tikzpicture}',
   ].join('\n');
 }
 
-/** 生成 Mermaid xychart-beta 代码 */
+/** Mermaid xychart supports categorical bars and lines. */
 export function generateMermaidCode(
   dataset: CsvDataset,
   yCol?: string,
   title = 'Experimental Comparison',
+  kind: ChartKind = 'bar',
 ): string {
-  const targetCol =
-    yCol && dataset.numericColumns.includes(yCol) ? yCol : dataset.numericColumns[0];
-  if (!targetCol || !dataset.rows.length) return '%% No numeric data';
-  const labels = dataset.rows.map((r) => `"${String(r[dataset.labelColumn])}"`).join(', ');
-  const values = dataset.rows.map((r) => Number(r[targetCol])).join(', ');
-  const maxVal = Math.ceil(Math.max(...dataset.rows.map((r) => Number(r[targetCol])), 1) * 1.15);
+  const { y } = chartColumns(dataset, { yCol });
+  if (!y || !dataset.rows.length || (kind !== 'bar' && kind !== 'line')) return '';
+  const quoted = (value: string) => '"' + value.replace(/"/g, '″').replace(/[\r\n]/g, ' ') + '"';
+  const labels = dataset.rows.map((row) => quoted(String(row[dataset.labelColumn]))).join(', ');
+  const values = dataset.rows.map((row) => Number(row[y]));
+  const min = Math.floor(Math.min(0, ...values));
+  const max = Math.ceil(Math.max(0, ...values));
   return [
     'xychart-beta',
-    `  title "${title}"`,
-    `  x-axis [${labels}]`,
-    `  y-axis "${targetCol}" 0 --> ${maxVal}`,
-    `  bar [${values}]`,
+    `  title ${quoted(title)}`,
+    `  x-axis ${quoted(dataset.labelColumn)} [${labels}]`,
+    `  y-axis ${quoted(y)} ${min} --> ${max === min ? min + 1 : max}`,
+    `  ${kind} [${values.join(', ')}]`,
   ].join('\n');
 }
 
 /** 将 Mermaid flowchart LR/TD 文本实时渲染为矢量 SVG（离线零依赖，可直接下载） */
 export function renderMermaidFlowchartSvg(source: string, theme: FigureTheme = 'nature'): string {
   const palette = THEME_PALETTES[theme];
+  const direction = /^(?:flowchart|graph)\s+(LR|TD|TB)\s*;?$/im.exec(source)?.[1];
+  const vertical = direction === 'TD' || direction === 'TB';
   const nodeMap = new Map<string, string>();
   const edges: Array<{ from: string; to: string }> = [];
 
   for (const rawLine of String(source || '').split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line || line.startsWith('%%') || /^(?:flowchart|graph)\b/i.test(line)) continue;
-    const match = line.match(/^([A-Za-z0-9_]+)(?:\[([^\]]+)\])?\s*-->\s*([A-Za-z0-9_]+)(?:\[([^\]]+)\])?/);
+    if (!line || line.startsWith('%%') || /^(?:flowchart|graph)\s+(?:LR|TD|TB)\s*;?$/i.test(line))
+      continue;
+    const match = line.match(
+      /^([A-Za-z0-9_]+)(?:\[([^\]]+)\])?\s*-->\s*([A-Za-z0-9_]+)(?:\[([^\]]+)\])?\s*;?$/,
+    );
+    if (!match) return emptyChart('流程图预览支持 LR / TD，每行一条 A[标题] --> B[标题] 连线');
     if (match && match[1] && match[3]) {
       const fromId = match[1];
       const toId = match[3];
@@ -517,12 +682,19 @@ export function renderMermaidFlowchartSvg(source: string, theme: FigureTheme = '
   const boxH = 48;
   const gap = 36;
   const padX = 24;
-  const width = Math.max(600, padX * 2 + nodeIds.length * boxW + (nodeIds.length - 1) * gap);
-  const height = 160;
+  const width = vertical
+    ? 400
+    : Math.max(600, padX * 2 + nodeIds.length * boxW + (nodeIds.length - 1) * gap);
+  const height = vertical ? 80 + nodeIds.length * (boxH + gap) : 160;
   const pos = new Map<string, { x: number; y: number }>();
 
   nodeIds.forEach((id, idx) => {
-    pos.set(id, { x: padX + idx * (boxW + gap), y: 56 });
+    pos.set(
+      id,
+      vertical
+        ? { x: (width - boxW) / 2, y: 56 + idx * (boxH + gap) }
+        : { x: padX + idx * (boxW + gap), y: 56 },
+    );
   });
 
   const edgeSvg = edges
@@ -530,10 +702,11 @@ export function renderMermaidFlowchartSvg(source: string, theme: FigureTheme = '
       const a = pos.get(e.from);
       const b = pos.get(e.to);
       if (!a || !b) return '';
-      const x1 = a.x + boxW;
-      const y1 = a.y + boxH / 2;
-      const x2 = b.x;
-      const y2 = b.y + boxH / 2;
+      const forward = vertical ? b.y >= a.y : b.x >= a.x;
+      const x1 = a.x + (vertical ? boxW / 2 : forward ? boxW : 0);
+      const y1 = a.y + (vertical ? (forward ? boxH : 0) : boxH / 2);
+      const x2 = b.x + (vertical ? boxW / 2 : forward ? 0 : boxW);
+      const y2 = b.y + (vertical ? (forward ? 0 : boxH) : boxH / 2);
       return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#475569" stroke-width="1.8" marker-end="url(#mm-arrow)" />`;
     })
     .join('\n  ');
@@ -561,104 +734,237 @@ export function renderMermaidFlowchartSvg(source: string, theme: FigureTheme = '
   ].join('\n');
 }
 
-/** 一键运行 CSV -> SVG + TikZ + LaTeX Table + Mermaid + 确定性统计图注 Copilot */
+function metricDirection(column: string): Exclude<MetricDirection, 'auto'> {
+  const normalized = column.replace(/([a-z ])([A-Z])/g, '$1 $2').replace(/_/g, ' ');
+  if (
+    /\b(?:loss|latency|runtime|duration|perplexity|error rate|mse|mae|rmse|wer|cer)\b|损失|延迟|耗时|错误率|困惑度/i.test(
+      normalized,
+    )
+  )
+    return 'lower';
+  if (
+    /\b(?:accuracy|acc|bleu|rouge|f1|precision|recall|auc|throughput)\b|准确率|召回率|吞吐量|精确率/i.test(
+      normalized,
+    )
+  )
+    return 'higher';
+  return 'neutral';
+}
+
 export function runVizCopilot(
   csvText: string,
-  opts: {
-    title?: string;
-    theme?: FigureTheme;
-    yCol?: string;
-    chartKind?: ChartKind;
-    includeSummaryRow?: boolean;
-  } = {},
+  opts: ChartOptions & { includeSummaryRow?: boolean; direction?: MetricDirection } = {},
 ): VizCopilotResult {
   const dataset = parseCsvDataset(csvText);
   const stats = computeColumnStats(dataset);
-  const yCol =
-    opts.yCol && dataset.numericColumns.includes(opts.yCol)
-      ? opts.yCol
-      : dataset.numericColumns[0];
-  const xCol = dataset.numericColumns.find((c) => c !== yCol) ?? 'Index';
-  const regression =
-    yCol && dataset.rows.length >= 2
-      ? computeLinearRegression(
-          dataset.rows.map((r, i) => (xCol === 'Index' ? i + 1 : Number(r[xCol]))),
-          dataset.rows.map((r) => Number(r[yCol])),
-          xCol,
-          yCol,
-        )
-      : undefined;
-
-  const primaryStat = stats.find((s) => s.column === yCol) ?? stats[0];
-  const title = opts.title || (yCol ? `${yCol} Performance Comparison` : 'Chart');
-
-  const bestRow =
-    yCol && dataset.rows.length
-      ? dataset.rows.reduce((a, b) => (Number(b[yCol]) > Number(a[yCol]) ? b : a), dataset.rows[0]!)
-      : null;
-
-  const r2NoteZh = regression ? `，线性回归 R²=${regression.rSquared}` : '';
-  const r2NoteEn = regression ? `, linear R²=${regression.rSquared}` : '';
-
-  const captionZh =
-    primaryStat && bestRow
-      ? `图注：不同 ${dataset.labelColumn} 在 ${primaryStat.column} 指标上的对比（n=${primaryStat.count}，均值=${primaryStat.mean}，标准差=${primaryStat.std}，区间 [${primaryStat.min}, ${primaryStat.max}]${r2NoteZh}）。其中 ${bestRow[dataset.labelColumn]} 取得最优值 ${bestRow[primaryStat.column]}。`
-      : '图注：暂无足够数值列生成统计描述。';
-
-  const captionEn =
-    primaryStat && bestRow
-      ? `Figure: Comparison of ${primaryStat.column} across ${dataset.labelColumn} (n=${primaryStat.count}, mean=${primaryStat.mean}, SD=${primaryStat.std}, range [${primaryStat.min}, ${primaryStat.max}]${r2NoteEn}). ${bestRow[dataset.labelColumn]} achieves the highest value (${bestRow[primaryStat.column]}).`
-      : 'Figure: Insufficient numeric columns for statistical captioning.';
+  const { x, y } = chartColumns(dataset, opts);
+  const kind = opts.chartKind ?? 'bar';
+  const chartAvailable = Boolean(
+    y &&
+    dataset.rows.length &&
+    (kind !== 'scatter' || x) &&
+    (kind !== 'radar' || dataset.numericColumns.length >= 3),
+  );
+  const regression = kind === 'scatter' && x && y ? scatterRegression(dataset, x, y) : undefined;
+  const title =
+    opts.title ?? (kind === 'radar' ? '多指标雷达图' : y ? y + ' Comparison' : '实验数据图表');
+  let captionZh = '图注：暂无足够数值列生成统计描述。';
+  let captionEn = 'Figure: Insufficient numeric columns for statistical captioning.';
+  const stat = stats.find((entry) => entry.column === y);
+  if (chartAvailable && kind === 'radar') {
+    const columns = radarMetrics(dataset)
+      .map(({ column }) => column)
+      .join(', ');
+    captionZh = `图注：${dataset.rows.length} 个样本的多指标对比（${columns}）。各轴按观测最小值和最大值独立归一化，恒定列绘在中点。`;
+    captionEn = `Figure: ${dataset.rows.length} observations across ${columns}. Each axis is min–max normalized, with constant columns plotted at the midpoint.`;
+  } else if (chartAvailable && stat && y) {
+    const direction =
+      opts.direction && opts.direction !== 'auto' ? opts.direction : metricDirection(y);
+    const xDescription = kind === 'scatter' && x ? x : dataset.labelColumn;
+    captionZh = `图注：${y} 随 ${xDescription} 的观测结果（n=${stat.count}，均值=${stat.mean}，标准差=${stat.std}，区间 [${stat.min}, ${stat.max}]）。`;
+    captionEn = `Figure: Observed ${y} by ${xDescription} (n=${stat.count}, mean=${stat.mean}, SD=${stat.std}, range [${stat.min}, ${stat.max}]).`;
+    if (direction !== 'neutral') {
+      const best = direction === 'lower' ? stat.min : stat.max;
+      const labels = dataset.rows
+        .filter((row) => row[y] === best)
+        .map((row) => row[dataset.labelColumn])
+        .join(', ');
+      captionZh += ` ${labels} 的观测值${direction === 'lower' ? '最低' : '最高'}（${best}，${direction === 'lower' ? '越低越好' : '越高越好'}）。`;
+      captionEn += ` ${labels}: ${direction === 'lower' ? 'lowest' : 'highest'} observed value (${best}; ${direction === 'lower' ? 'lower' : 'higher'} is better).`;
+    }
+    if (regression) {
+      captionZh += ` ${x} 与 ${y} 的线性拟合 R²=${regression.rSquared}。`;
+      captionEn += ` Linear fit of ${y} on ${x}: R²=${regression.rSquared}.`;
+    }
+  } else if (y) {
+    captionZh = '图注：请配置图表所需的数值列。';
+    captionEn = 'Figure: Select the numeric columns required by this chart.';
+  }
 
   return {
     dataset,
     stats,
+    yColumn: y,
+    xColumn: x,
+    chartAvailable,
     rSquared: regression?.rSquared,
     regression,
-    svg: buildPublicationChartSvg(dataset, {
-      title,
-      theme: opts.theme,
-      yCol,
-      chartKind: opts.chartKind,
-    }),
-    tikz: generateTikzCode(dataset, yCol, title),
-    latexTable: generateLatexTable(dataset, title, {
-      includeSummaryRow: opts.includeSummaryRow,
-    }),
-    mermaid: generateMermaidCode(dataset, yCol, title),
+    svg: buildPublicationChartSvg(dataset, { ...opts, title, yCol: y, xCol: x }),
+    tikz: chartAvailable ? generateTikzCode(dataset, y, title, { ...opts, xCol: x }) : '',
+    latexTable: generateLatexTable(dataset, title, { includeSummaryRow: opts.includeSummaryRow }),
+    mermaid: generateMermaidCode(dataset, y, title, kind),
     captionZh,
     captionEn,
   };
 }
 
-const BLUEPRINT_SECTIONS: Array<{ name: string; re: RegExp }> = [
-  { name: '提出问题 / Introduction', re: /(?:提出问题|引言|Introduction|Background)/i },
-  { name: '方法设计 / Methodology', re: /(?:方法|Methodology|Approach|Architecture)/i },
-  { name: '实验结果 / Experiments', re: /(?:实验|Experiments|Evaluation|Results)/i },
-  { name: '结论与展望 / Conclusion & Future Work', re: /(?:结论|展望|Conclusion|Future Work)/i },
+const BLUEPRINT_SECTIONS = [
+  {
+    name: '提出问题 / Introduction',
+    re: /^(?:提出问题|引言|Introduction|Background)\b|^(?:提出问题|引言)/i,
+  },
+  { name: '方法设计 / Methodology', re: /^(?:方法|Methodology|Approach|Architecture)\b|^方法/i },
+  { name: '实验结果 / Experiments', re: /^(?:实验|Experiments|Evaluation|Results)\b|^实验/i },
+  {
+    name: '结论与展望 / Conclusion & Future Work',
+    re: /^(?:Conclusion|Future Work)\b|^(?:结论|展望)/i,
+  },
 ];
 
-export function auditWritingDraft(draft: string): WritingAuditResult {
-  const text = String(draft || '');
-  const matchedSections: string[] = [];
-  const missingSections: string[] = [];
-  for (const s of BLUEPRINT_SECTIONS) {
-    if (s.re.test(text)) matchedSections.push(s.name);
-    else missingSections.push(s.name);
-  }
-  const citations = text.match(/\[\d+\]/g) ?? [];
-  const wordCount = text.replace(/\s+/g, '').length;
-  const score = Math.min(
-    100,
-    Math.round((matchedSections.length / BLUEPRINT_SECTIONS.length) * 75 + Math.min(25, citations.length * 5)),
+const REFERENCE_HEADING =
+  /^\s*(?:#{1,6}\s+)?(?:\d+[.)、]\s*)?(?:参考文献|references|bibliography)\s*[:：]?\s*$/im;
+const REFERENCE_ENTRY = /^\s*(?:[-*]\s+)?\[(\d+)\]\s+(.+)$/gm;
+
+export function splitWritingReferences(draft: string) {
+  const heading = REFERENCE_HEADING.exec(draft);
+  if (!heading)
+    return { body: draft, bibliography: '', entries: [] as { number: number; text: string }[] };
+  const body = draft.slice(0, heading.index).trimEnd();
+  const entries = Array.from(
+    draft.slice(heading.index + heading[0].length).matchAll(REFERENCE_ENTRY),
+    (match) => ({ number: Number(match[1]), text: match[2]!.trim() }),
   );
+  return { body, bibliography: draft.slice(heading.index).trimStart(), entries };
+}
+
+export function auditWritingDraft(
+  draft: string,
+  knownTitles: readonly string[] = [],
+): WritingAuditResult {
+  const { body, entries } = splitWritingReferences(draft);
+  const headings = body
+    .split(/\r?\n/)
+    .filter((line) => /^\s*(?:#+\s+|\d+[.)、]\s*)/.test(line))
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^#+\s*/, '')
+        .replace(/^\d+[.)、]\s*/, ''),
+    );
+  const matchedSections = BLUEPRINT_SECTIONS.filter((section) =>
+    headings.some((line) => section.re.test(line)),
+  ).map((section) => section.name);
+  const missingSections = BLUEPRINT_SECTIONS.map((section) => section.name).filter(
+    (name) => !matchedSections.includes(name),
+  );
+  const numbers = Array.from(body.matchAll(/\[(\d+)\](?!\()/g), (match) => Number(match[1]));
+  const normalize = (text: string) =>
+    text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+  const titles = knownTitles.map(normalize).filter(Boolean);
+  const referenced = [...new Set(numbers)];
+  const unresolvedCitations = referenced.filter((number) => {
+    const candidates = entries.filter((entry) => entry.number === number);
+    return (
+      number <= 0 ||
+      candidates.length !== 1 ||
+      !titles.some((title) => {
+        const entry = normalize(candidates[0]!.text);
+        return (
+          entry === title ||
+          entry.startsWith(title + ' (') ||
+          entry.startsWith(title + '。') ||
+          entry.startsWith(title + '. ')
+        );
+      })
+    );
+  });
+  const validCitationCount = referenced.length - unresolvedCitations.length;
   return {
-    wordCount,
+    wordCount: body.replace(/\s+/g, '').length,
     matchedSections,
     missingSections,
-    citationCount: citations.length,
+    citationCount: numbers.length,
+    validCitationCount,
+    unresolvedCitations,
     aiDisclosureLine:
-      'AI Assistance Statement: Chart scripting and structural proofreading were assisted by ScholarWeave; all experimental data and scientific conclusions were verified by the authors.',
-    score,
+      'AI Assistance Statement: Disclose the ScholarWeave features used and describe the checks performed by the authors.',
+    score: Math.round(
+      (matchedSections.length / BLUEPRINT_SECTIONS.length) * 75 +
+        (referenced.length ? (25 * validCitationCount) / referenced.length : 0),
+    ),
   };
+}
+
+interface OutlinePaper {
+  id: string;
+  chunks: HierarchicalChunk[];
+}
+
+/** Build a research plan anchored to excerpts in the user's library. */
+export function buildGroundedWritingOutline<P extends OutlinePaper>(
+  idea: string,
+  papers: readonly P[],
+  formatReference: (paper: P) => string,
+): string | null {
+  if (!idea.trim()) return null;
+  const byId = new Map(papers.map((paper) => [paper.id, paper]));
+  const hits = searchChunks(
+    papers.flatMap((paper) => paper.chunks),
+    idea,
+    { topK: 30 },
+  );
+  const references: string[] = [];
+  const excerpts: string[] = [];
+  const used = new Set<string>();
+  for (const { chunk, matchedTerms } of hits) {
+    const paper = byId.get(chunk.paperId);
+    if (!paper || used.has(chunk.paperId) || !matchedTerms.length) continue;
+    const text = chunk.text
+      .replace(/\s+/g, ' ')
+      .replace(/\[(\d+)\]/g, '〔$1〕')
+      .trim();
+    if (!text) continue;
+    const normalized = text.toLowerCase();
+    const match =
+      matchedTerms
+        .map((term) => normalized.indexOf(term.toLowerCase()))
+        .find((index) => index >= 0) ?? 0;
+    const start = Math.max(0, match - 75);
+    const end = Math.min(text.length, start + 250);
+    used.add(chunk.paperId);
+    references.push(`[${references.length + 1}] ${formatReference(paper).replace(/\s+/g, ' ')}`);
+    excerpts.push(
+      `- [${references.length}] · 第 ${chunk.pageStart} 页${chunk.pageEnd > chunk.pageStart ? `–${chunk.pageEnd}` : ''} · “${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}”`,
+    );
+    if (references.length === 4) break;
+  }
+  if (!references.length) return null;
+  return [
+    '## 1. 引言',
+    `研究问题 · ${idea.trim().replace(/\s+/g, ' ')}`,
+    '文献原文摘录',
+    ...excerpts,
+    '',
+    '## 2. 方法',
+    '说明研究对象、变量、数据来源和拟采用的方法。逐条确认上述文献的适用条件与基线。',
+    '',
+    '## 3. 实验与结果',
+    '列出对照组、评价指标与可复现的实验步骤。实验结果与不确定性待实际测量后填写。',
+    '',
+    '## 4. 结论与展望',
+    '依据实验结果回答研究问题，说明限制，并提出可检验的后续假设。',
+    '',
+    '## 参考文献',
+    ...references,
+  ].join('\n');
 }
