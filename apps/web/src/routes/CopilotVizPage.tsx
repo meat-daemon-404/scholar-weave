@@ -15,7 +15,7 @@ import { useWorkspace, type WorkspacePaper } from '../lib/workspace-store';
 
 const DEFAULT_MERMAID_FLOW = `flowchart LR
   A[PDF多模态解析] --> B[双栏重排与OCR]
-  B --> C[分层向量索引]
+  B --> C[分层倒排索引]
   C --> D[免疫抗幻觉核验]
   D --> E[出版级图表与综述]`;
 
@@ -35,8 +35,11 @@ export function CopilotVizPage({
   attachedCsv?: AttachedCsv | null;
   onCsvChange?: (csv: AttachedCsv | null) => void;
 } = {}) {
-  const { papers, llmConfig, serverLlm } = useWorkspace();
-  const library = useMemo(() => papers.filter((paper) => paper.source !== 'demo'), [papers]);
+  const { papers, selectedPaperIds, llmConfig, serverLlm } = useWorkspace();
+  const library = useMemo(
+    () => papers.filter((paper) => paper.source !== 'demo' && selectedPaperIds.includes(paper.id)),
+    [papers, selectedPaperIds],
+  );
 
   const [mode, setMode] = useState<'chart' | 'mermaid'>('chart');
   const [localCsv, setLocalCsv] = useState<AttachedCsv | null>(null);
@@ -439,7 +442,7 @@ export function CopilotVizPage({
                   ))}
                 </select>
               ) : (
-                <span className="text-ink-3">导入论文后可生成有证据的提纲并插入引用。</span>
+                <span className="text-ink-3">导入并勾选论文后即可生成提纲和插入引用。</span>
               )}
             </div>
             <textarea

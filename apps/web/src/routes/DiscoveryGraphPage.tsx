@@ -111,7 +111,7 @@ export function DiscoveryGraphPage() {
               .match(/^\s*(?:title|标题)\s*[:：]\s*(.+)$/im)?.[1];
             const bibliographicTitle =
               explicitTitle ??
-              (p.source === 'upload' && p.arxivId
+              (p.source === 'upload' && /\n/.test(text)
                 ? extractPaperMetadata(text, p.title, p.arxivId).title
                 : undefined);
             return {

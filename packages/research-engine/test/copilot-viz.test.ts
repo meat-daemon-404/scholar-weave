@@ -71,6 +71,24 @@ describe('chart and writing copilot', () => {
     expect(renderMermaidFlowchartSvg('flowchart TD\nA -.-> B')).not.toContain('<marker');
   });
 
+  it('routes a direct jump and a self edge outside intermediate nodes', () => {
+    for (const dir of ['LR', 'TD']) {
+      const svg = renderMermaidFlowchartSvg('flowchart ' + dir + '\nA-->B\nB-->C\nA-->C\nA-->A');
+      expect(svg.match(/<path [^>]*marker-end=/g)).toHaveLength(2);
+    }
+  });
+
+  it('caps a nearly complete bibliography with an unresolved entry', () => {
+    const titles = Array.from({ length: 50 }, (_, i) => 'Orchard ' + i);
+    const refs = titles.map((_, i) => '[' + (i + 1) + ']');
+    const draft =
+      scoredDraft +
+      refs.join(' ') +
+      ' [999]\n## References\n' +
+      titles.map((t, i) => refs[i] + ' ' + t).join('\n');
+    expect(auditWritingDraft(draft, titles).score).toBeLessThan(100);
+  });
+
   it('resolves bibliography entries against the real library without crediting repeated placeholders', () => {
     const fake = auditWritingDraft(
       scoredDraft + '[999] [999] [999] [999] [999]\n## References\n[999] Placeholder',
@@ -120,6 +138,7 @@ describe('chart and writing copilot', () => {
         },
       ],
     }));
+    expect(buildGroundedWritingOutline('Results', papers, (p) => p.title)).toBeNull();
     const outline = buildGroundedWritingOutline(
       'orchard irrigation',
       papers,

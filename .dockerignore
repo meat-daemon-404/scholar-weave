@@ -1,0 +1,12 @@
+**/node_modules
+**/.wrangler
+**/dist
+**/.env*
+**/.dev.vars*
+.git
+.superpowers
+*.zip
+*.mp4
+docs
+test-results
+playwright-report

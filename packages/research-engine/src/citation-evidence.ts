@@ -124,14 +124,25 @@ function splitPaper(text: string): { entries: BibliographyEntry[]; body: PaperSt
   return { entries, body };
 }
 
-function titleMatcher(title: string): RegExp | null {
-  const words = normalize(title).match(/[\p{L}\p{N}]+/gu) ?? [];
-  if (words.join('').length < 4) return null;
-  // Require both field boundaries. A word hit or a title embedded in a longer title is insufficient.
-  const separator = String.raw`[\s\p{P}\p{S}]+`;
-  const begin = String.raw`(?:^|[.,，。”’"“‘«《\]\)])\s*["“‘«《]?`;
-  const end = String.raw`(?=\s*(?:$|[.,;，。；"”’»》\[(（]|[–—]\s*(?:18|19|20)\d\d))`;
-  return new RegExp(`${begin}${words.join(separator)}${end}`, 'u');
+function titleKey(title: string): string {
+  return (normalize(title).match(/[\p{L}\p{N}]+/gu) ?? []).join(' ');
+}
+
+// Only use the title field. The conference, publisher or journal can itself
+// be a title in the library. Do not scan those fields for a fallback match.
+function referenceTitle(reference: string) {
+  const quoted = reference.match(/["“«《]([^"”»》]+)["”»》]/u);
+  if (quoted?.[1]) return titleKey(quoted[1]);
+  const afterAuthors = reference
+    .replace(/^.{1,180}?\((?:18|19|20)\d{2}[a-z]?\)\.\s*/u, '')
+    .replace(
+      /^(?:\p{Lu}\.\s*)+\p{L}[\p{L}’'-]*(?:,? (?:and )?(?:\p{Lu}\.\s*)+\p{L}[\p{L}’'-]*)*[.,]\s+/u,
+      '',
+    )
+    .replace(/^\p{Lu}[\p{L}’'-]+,\s*(?:\p{Lu}\.\s*)+/u, '');
+  return titleKey(
+    afterAuthors.split(/(?:\.\s|[。；;]|\s*\[[A-Z]\]|\s+\((?:18|19|20)\d{2}\))/u)[0] ?? '',
+  );
 }
 
 function identity(paper: EvidencePaper): { doi: string; arxiv: string } {
@@ -155,7 +166,7 @@ export function matchCitationEvidence(papers: EvidencePaper[]) {
   const identities = papers.map((paper) => ({
     id: paper.id,
     ...identity(paper),
-    title: titleMatcher(paper.bibliographicTitle || paper.title),
+    title: titleKey(paper.bibliographicTitle || paper.title),
   }));
   const citations = new Map<string, Map<string, CitationEvidence>>();
   for (const [source, { entries }] of parsed) {
@@ -181,15 +192,13 @@ export function matchCitationEvidence(papers: EvidencePaper[]) {
           ? byDoi.filter((candidate) => arxivMatches.includes(candidate))
           : [...byDoi, ...arxivMatches];
       const hasIdentifierMatch = byDoi.length > 0 || arxivMatches.length > 0;
-      const reference = normalize(entry.snippet.replace(NUMBERED_ENTRY, ''));
-      const candidates = hasIdentifierMatch
-        ? byId
-        : identities.filter(
-            (candidate) =>
-              (!candidate.doi || !doi || candidate.doi === doi) &&
-              (!candidate.arxiv || !arxiv || arxivMatches.includes(candidate)) &&
-              candidate.title?.test(reference),
-          );
+      const title = referenceTitle(entry.snippet.replace(NUMBERED_ENTRY, ''));
+      const candidates = (hasIdentifierMatch ? byId : identities).filter(
+        (candidate) =>
+          (!candidate.doi || !doi || candidate.doi === doi) &&
+          (!candidate.arxiv || !arxiv || arxivMatches.includes(candidate)) &&
+          (hasIdentifierMatch || (title.length >= 4 && candidate.title === title)),
+      );
       const target = candidates.length === 1 ? candidates[0]?.id : undefined;
       if (!target || target === source || matches.has(target)) continue;
       matches.set(target, {

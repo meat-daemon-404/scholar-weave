@@ -166,6 +166,15 @@ export function parseReferences(fullText: string): ReferenceEntry[] {
   return [...entries.values()];
 }
 
+/** Preserve original offsets while ignoring code, math and array indices. */
+export function inlineCitationMatches(text: string) {
+  const masked = text.replace(
+    /~~~[\s\S]*?~~~|\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]+\x60|\$\$[\s\S]*?\$\$|\$[^$\n]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|[a-zA-Z_]\w*\[\d+(?:[:,-]\d+)?\]/g,
+    (s) => ' '.repeat(s.length),
+  );
+  return masked.matchAll(INLINE_CITATION_PATTERN);
+}
+
 /** 构建正文 [n] 与实际参考文献的双向索引。 */
 export function buildBidirectionalIndex(fullText: string): BidirectionalRefIndex {
   const references = parseReferences(fullText);
@@ -174,9 +183,9 @@ export function buildBidirectionalIndex(fullText: string): BidirectionalRefIndex
   const byRefNum: Record<number, InlineCitationOccurrence[]> = {};
   const unresolved = new Set<number>();
   for (const block of readerParagraphs(fullText)) {
-    if (block.bibliography) continue;
+    if (block.bibliography || /^\s*(?:\x60{3}|~~~)/.test(block.text)) continue;
     for (const sentence of block.text.split(/(?<=[.!?。！？])\s+/)) {
-      for (const match of sentence.matchAll(INLINE_CITATION_PATTERN)) {
+      for (const match of inlineCitationMatches(sentence)) {
         for (const num of citationNumbers(match[1] ?? '')) {
           const occurrence = {
             id: 'occ-' + block.page + '-' + block.index + '-' + num + '-' + occurrences.length,

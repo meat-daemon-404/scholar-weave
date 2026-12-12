@@ -12,6 +12,20 @@ function paper(id: string, title: string, text = '', year = 2020): GraphPaperNod
 }
 
 describe('workspace citation evidence', () => {
+  it('does not turn venues or conflicting identifiers into edges', () => {
+    expect(
+      buildCitationGraph([
+        paper(
+          'source',
+          'Field study',
+          'References\n[1] J. Doe. Different article. Orchard Proceedings. 2019.\n[2] doi:10.5555/sample arXiv:2211.99999',
+        ),
+        paper('venue', 'Orchard Proceedings'),
+        { ...paper('conflict', 'Other work'), doi: '10.5555/sample', arxivId: '2111.00001' },
+      ]).edges,
+    ).toEqual([]);
+  });
+
   it('links a 20-paper chain from bibliography entries, preserving page and direction', () => {
     const title = (index: number) => `Orchard Study ${String(index).padStart(2, '0')}`;
     const papers = Array.from({ length: 20 }, (_, index) =>

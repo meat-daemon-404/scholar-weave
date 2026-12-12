@@ -2,10 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import {
   extractPaperMetadata,
   formatAcademicCitation,
-  parseArxivId,
   type DuplicateMatch,
 } from '@scholarweave/research-engine';
-import { parsePdfInWorker } from '../lib/research-worker-client';
+import { importLocalPaper } from '../lib/import-local-paper';
 import { useLibrary, useStudioUi } from '../lib/workspace-store';
 import { fetchAndParseArxivPdf } from './arxiv-pdf-loader';
 
@@ -23,9 +22,12 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
     setActivePaperId,
     addPaper,
     removePaper,
+    archivedPapers,
+    restorePaper,
   } = useLibrary();
-  const { setStudioTab } = useStudioUi();
+  const { setStudioTab, setComparison } = useStudioUi();
 
+  const [importing, setImporting] = useState(false);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [lastDup, setLastDup] = useState<{
@@ -51,10 +53,7 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
     text?: string;
   }) {
     const meta = extractPaperMetadata(paper.text ?? '', paper.title, paper.arxivId);
-    const bib = formatAcademicCitation(
-      { ...meta, year: paper.year ?? meta.year },
-      'bibtex',
-    );
+    const bib = formatAcademicCitation({ ...meta, year: paper.year ?? meta.year }, 'bibtex');
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(bib).catch(() => {});
     }
@@ -66,6 +65,19 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
   }
 
   async function handleFileUpload(fileList: FileList | null) {
+    if (importing || !fileList?.length) return;
+    const files = Array.from(fileList);
+    setImporting(true);
+    try {
+      await importFiles(files);
+    } catch (e) {
+      setBusyMsg(e instanceof Error ? e.message : '读取文件失败，请重试');
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  async function importFiles(fileList: File[]) {
     if (!fileList || fileList.length === 0) return;
     setLastDup(null);
     for (const file of Array.from(fileList)) {
@@ -73,46 +85,20 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
         const content = await file.text();
         onAttachCsv?.({ name: file.name, content });
         setBusyMsg(`已挂载实验 CSV：${file.name}`);
-        setTimeout(() => setBusyMsg(null), 2600);
         continue;
       }
       if (file.name.toLowerCase().endsWith('.pdf')) {
         setBusyMsg(`正在解析 ${file.name}…`);
         try {
-          const rawBuf = await file.arrayBuffer();
-          const parsed = await parsePdfInWorker(rawBuf, {
-            label: file.name,
-            maxPages: 600,
-            enableOcr: true,
-            onProgress: (m) => setBusyMsg(m),
-          });
-          const cleanTitle = file.name.replace(/\.pdf$/i, '');
-          const arxiv = parseArxivId(file.name) ?? parseArxivId(parsed.fullText.slice(0, 600));
-          const { paper, duplicate } = await addPaper(
-            {
-              id: `upload-${cleanTitle.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5.-]+/gi, '-')}-${Date.now().toString(36).slice(-4)}`,
-              title: cleanTitle,
-              arxivId: arxiv
-                ? arxiv.version !== undefined
-                  ? `${arxiv.base}v${arxiv.version}`
-                  : arxiv.base
-                : undefined,
-              year: new Date().getFullYear(),
-              pageCount: parsed.numPages,
-              text: parsed.fullText,
-              pages: parsed.pages,
-              mathLines: parsed.mathLines,
-              ocrPagesRun: parsed.ocrPagesRun,
-              hasBinary: true,
-              source: 'upload',
-            },
-            parsed.storageBuf,
+          const { paper, duplicate, parsed, notice } = await importLocalPaper(
+            file,
+            addPaper,
+            setBusyMsg,
           );
           if (duplicate) {
             setLastDup({ newPaperId: paper.id, newPaperTitle: paper.title, match: duplicate });
           }
-          setBusyMsg(`已入库「${paper.title}」(${parsed.numPages} 页)`);
-          setTimeout(() => setBusyMsg(null), 3200);
+          setBusyMsg(`已入库「${paper.title}」(${parsed.numPages} 页)${notice}`);
         } catch (err) {
           setBusyMsg(`解析失败：${err instanceof Error ? err.message : String(err)}`);
         }
@@ -121,6 +107,8 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
   }
 
   async function handleQuickArxiv(arxivId: string, title: string) {
+    if (importing) return;
+    setImporting(true);
     setLastDup(null);
     setBusyMsg(`正在拉取 arXiv:${arxivId}…`);
     try {
@@ -135,22 +123,33 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
       setBusyMsg(`已载入 ${loaded.numPages} 页真实原件`);
       setStudioTab('reader');
       onCloseMobile?.();
-      setTimeout(() => setBusyMsg(null), 2800);
     } catch (err) {
       setBusyMsg(`载入失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setImporting(false);
     }
   }
 
   async function handleKeepRecommended() {
     if (!lastDup) return;
     const keepId = lastDup.match.diff.recommendedKeepId;
-    const dropId =
-      keepId === lastDup.newPaperId ? lastDup.match.existingId : lastDup.newPaperId;
+    const dropId = keepId === lastDup.newPaperId ? lastDup.match.existingId : lastDup.newPaperId;
+    const keep = papers.find((p) => p.id === keepId);
+    const drop = papers.find((p) => p.id === dropId);
+    if (!keep || !drop || keepId === dropId) {
+      setLastDup(null);
+      return;
+    }
+    if (
+      !window.confirm(
+        `保留《${keep.title}》(${keep.pageCount} 页)\n移至回收站《${drop.title}》(${drop.pageCount} 页)\n取消可保留两份。`,
+      )
+    )
+      return;
     await removePaper(dropId);
     setActivePaperId(keepId);
     setLastDup(null);
     setBusyMsg('已合并去重，保留推荐版本');
-    setTimeout(() => setBusyMsg(null), 2400);
   }
 
   return (
@@ -174,6 +173,7 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
       <div className="flex flex-col gap-1.5">
         <button
           type="button"
+          disabled={importing}
           onClick={() => fileInputRef.current?.click()}
           className="flex w-full items-center justify-center gap-1.5 rounded-full bg-card px-3 py-2 text-xs font-medium text-ink shadow-card transition-colors hover:bg-surface-hover"
         >
@@ -192,12 +192,9 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
         />
         <button
           type="button"
-          disabled={Boolean(busyMsg)}
+          disabled={importing}
           onClick={() =>
-            void handleQuickArxiv(
-              '1706.03762v7',
-              'Attention Is All You Need (1706.03762v7)',
-            )
+            void handleQuickArxiv('1706.03762v7', 'Attention Is All You Need (1706.03762v7)')
           }
           className="w-full rounded-xl bg-accent-soft px-3 py-2 text-left text-[11.5px] font-medium text-accent transition-opacity hover:opacity-90 disabled:opacity-50"
         >
@@ -205,12 +202,9 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
         </button>
         <button
           type="button"
-          disabled={Boolean(busyMsg)}
+          disabled={importing}
           onClick={() =>
-            void handleQuickArxiv(
-              '1706.03762v1',
-              'Attention Is All You Need (1706.03762v1)',
-            )
+            void handleQuickArxiv('1706.03762v1', 'Attention Is All You Need (1706.03762v1)')
           }
           className="w-full rounded-xl bg-surface-2 px-3 py-1.5 text-left text-[11px] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-50"
         >
@@ -219,8 +213,21 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
       </div>
 
       {busyMsg && (
-        <div className="rounded-xl bg-card px-3 py-2 text-[11px] text-accent shadow-card">
+        <div
+          role="status"
+          className="rounded-xl bg-card px-3 py-2 text-[11px] text-accent shadow-card"
+        >
           {busyMsg}
+          {!importing && (
+            <button
+              className="ml-1"
+              type="button"
+              aria-label="关闭导入提示"
+              onClick={() => setBusyMsg(null)}
+            >
+              ×
+            </button>
+          )}
         </div>
       )}
 
@@ -233,6 +240,7 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
             <button
               type="button"
               onClick={() => {
+                setComparison([lastDup.match.existingId, lastDup.newPaperId]);
                 setStudioTab('dedup');
                 onCloseMobile?.();
               }}
@@ -251,6 +259,27 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
         </div>
       )}
 
+      {archivedPapers.length > 0 && (
+        <details className="max-h-36 overflow-auto rounded-lg bg-card px-3 py-2 text-xs">
+          <summary className="cursor-pointer">回收站 ({archivedPapers.length})</summary>
+          {archivedPapers.map((p) => (
+            <button
+              type="button"
+              key={p.id}
+              className="block break-all py-1 text-accent"
+              onClick={() => void restorePaper(p.id)}
+            >
+              恢复 {p.title}
+            </button>
+          ))}
+        </details>
+      )}
+      {papers[0]?.source === 'demo' && (
+        <p className="m-0 text-xs text-ink-3">示例仅供熟悉操作。导入原件后将切换到你的文献库。</p>
+      )}
+      {!selectedPaperIds.length && (
+        <p className="m-0 text-xs text-warn">未勾选文献。本轮不检索或发送文献内容。</p>
+      )}
       {/* NotebookLM 文献勾选列表 */}
       <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5">
         {papers.map((p) => {
@@ -287,6 +316,10 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
                     <span>{p.pageCount}p</span>
                     <span>·</span>
                     <span>{p.chunks.length} 切片</span>
+                    {p.ocrPagesRun > 0 && <span>OCR {p.ocrPagesRun} 页</span>}
+                    {p.pages?.some((pg) => pg.ocrStatus === 'failed') && (
+                      <span className="text-danger">OCR 部分失败，可在去重面板重试</span>
+                    )}
                     {p.hasBinary && (
                       <span className="rounded-full bg-ok-wash px-1.5 py-0.2 text-[9.5px] font-medium text-ok-ink">
                         PDF 原件
@@ -306,7 +339,10 @@ export function SourcesRail({ onAttachCsv, onCloseMobile }: SourcesRailProps) {
                 {papers.length > 1 && (
                   <button
                     type="button"
-                    onClick={() => void removePaper(p.id)}
+                    onClick={() => {
+                      if (p.source === 'demo' || window.confirm(`将《${p.title}》移至回收站？`))
+                        void removePaper(p.id);
+                    }}
                     className="rounded-full bg-surface-2 px-2 py-0.5 text-[10px] text-ink-3 hover:text-danger"
                   >
                     移除

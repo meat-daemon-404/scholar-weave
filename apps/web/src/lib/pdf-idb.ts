@@ -219,10 +219,7 @@ export async function savePaperColdHot<T extends { id: string }>(
   paper: T,
   binary?: ArrayBuffer,
 ): Promise<void> {
-  const { meta, cold } = splitColdHotRecord(
-    paper.id,
-    paper as unknown as Record<string, unknown>,
-  );
+  const { meta, cold } = splitColdHotRecord(paper.id, paper as unknown as Record<string, unknown>);
   touchPagesLru(paper.id, cold);
 
   if (!hasIndexedDb()) {
@@ -236,7 +233,9 @@ export async function savePaperColdHot<T extends { id: string }>(
 
   try {
     const db = await openDb();
-    const storeNames = binary ? [META_STORE, PAGES_STORE, BINARIES_STORE] : [META_STORE, PAGES_STORE];
+    const storeNames = binary
+      ? [META_STORE, PAGES_STORE, BINARIES_STORE]
+      : [META_STORE, PAGES_STORE];
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(storeNames, 'readwrite');
       tx.objectStore(META_STORE).put(meta, paper.id);
@@ -248,8 +247,30 @@ export async function savePaperColdHot<T extends { id: string }>(
       tx.onerror = () => reject(tx.error ?? new Error('IndexedDB cold/hot put failed'));
     });
   } catch {
-    // Ignore quota errors without leaking unbounded fallback Maps
+    pagesLruCache.delete(paper.id);
+    throw new Error('无法保存文献，请检查浏览器存储空间与站点权限后重试。');
   }
+}
+
+/** Archive only the catalog entry. The original and its page map stay recoverable. */
+export async function setArchived(id: string, archived: boolean): Promise<void> {
+  if (!hasIndexedDb()) {
+    const meta = metaMemoryFallback.get(id);
+    if (meta) Object.assign(meta, { archived });
+    return;
+  }
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(META_STORE, 'readwrite');
+    const store = tx.objectStore(META_STORE);
+    const req = store.get(id);
+    req.onsuccess = () => {
+      if (req.result) store.put({ ...req.result, archived }, id);
+      else tx.abort();
+    };
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error ?? new Error('文献状态更新失败'));
+  });
 }
 
 /** 冷启动毫秒级加载：仅读取全部文献的轻量元数据、指纹、目录与切片（不加载百万字全文与行坐标） */

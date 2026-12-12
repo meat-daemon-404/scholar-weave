@@ -13,6 +13,7 @@ export default defineConfig({
   reporter: 'list',
   use: {
     baseURL,
+    channel: process.env.E2E_CHANNEL,
     proxy: proxyServer ? { server: proxyServer } : undefined,
     trace: 'on-first-retry',
   },
@@ -29,8 +30,8 @@ export default defineConfig({
   webServer: process.env.E2E_BASE_URL
     ? undefined
     : {
-        command: `pnpm build && pnpm --filter @zhicheng/api exec wrangler dev --ip 127.0.0.1 --port ${e2ePort}`,
-        url: `http://127.0.0.1:${e2ePort}/api/health`,
+        command: `pnpm build && cd apps/web && pnpm exec wrangler pages dev dist --ip 127.0.0.1 --port ${e2ePort}`,
+        url: `http://127.0.0.1:${e2ePort}/api/research/health`,
         reuseExistingServer: false,
         timeout: 120_000,
       },

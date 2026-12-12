@@ -8,9 +8,10 @@
     "node": ">=22.18.0"
   },
   "scripts": {
-    "dev:pages": "wrangler pages dev apps/web/dist --port 8788",
+    "dev:pages": "cd apps/web && wrangler pages dev dist --ip 127.0.0.1 --port 8788",
     "dev:web": "pnpm --filter @zhicheng/web dev",
-    "build": "pnpm --filter @zhicheng/web build",
+    "build": "pnpm --filter @zhicheng/web build && node scripts/gen-build-info.mjs",
+    "verify:pages": "node scripts/verify-preview-health.mjs",
     "typecheck": "pnpm -r --if-present typecheck",
     "lint": "eslint .",
     "format": "prettier --write .",
@@ -19,7 +20,7 @@
     "bench": "pnpm --filter @scholarweave/research-engine exec vitest run test/benchmark.test.ts",
     "check": "pnpm typecheck && pnpm lint && pnpm test",
     "e2e": "playwright test",
-    "deploy:pages": "pnpm check && pnpm build && wrangler pages deploy apps/web/dist --project-name scholar-weave --branch main"
+    "deploy:pages": "pnpm check && pnpm build && pnpm e2e && cd apps/web && wrangler pages deploy dist --project-name scholar-weave --branch main"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

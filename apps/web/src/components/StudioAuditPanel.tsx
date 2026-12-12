@@ -18,7 +18,7 @@ const BYOK_PRESETS: ByokPreset[] = [
     vendor: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
     model: 'deepseek-flash',
-    hint: '1M 上下文 · 极速多模态',
+    hint: '至多 32 段候选证据 · 极速多模态',
   },
   {
     id: 'deepseek-v4-pro',
@@ -260,7 +260,7 @@ export function StudioAuditPanel() {
               exportedAt: new Date().toISOString(),
               papersCount: papers.length,
               antibodiesCount: antibodies.length,
-              records: auditLogs,
+              records: auditLogs.map((rec) => ({ ...rec, isolatedDraft: undefined })),
             },
             null,
             2,
@@ -276,7 +276,8 @@ export function StudioAuditPanel() {
             ...auditLogs.flatMap((rec, i) => [
               `## ${i + 1}. ${rec.goal}`,
               `- 时间：${rec.timestamp} · 模式：\`${rec.mode}\` · 模型：\`${rec.modelUsed}\` · 耗时：${rec.latencyMs}ms`,
-              `- 事实落地分：${(rec.groundednessScore * 100).toFixed(0)}% · 拦截未证实数字：${rec.unverifiedNumbersBlocked.length ? rec.unverifiedNumbersBlocked.join(', ') : '无'} · 拦截虚假引用：${rec.unverifiedCitationsBlocked?.length ? rec.unverifiedCitationsBlocked.join(', ') : '无'}`,
+              `- 文本匹配参考值：${(rec.groundednessScore * 100).toFixed(0)}% · 拦截未证实数字：${rec.unverifiedNumbersBlocked.length ? rec.unverifiedNumbersBlocked.join(', ') : '无'} · 拦截虚假引用：${rec.unverifiedCitationsBlocked?.length ? rec.unverifiedCitationsBlocked.join(', ') : '无'}`,
+              `- 本轮状态：${rec.evidenceStatus ?? '未记录'} · 记忆${rec.memoryEnabled === false ? '关' : '开'}`,
               `- 工具链：${rec.plannedTools.join(' → ')}`,
               ...(rec.reasoningText
                 ? ['', '### 深度思考过程', '```text', rec.reasoningText, '```']
@@ -392,7 +393,7 @@ export function StudioAuditPanel() {
                   </div>
                   <div className="flex flex-wrap gap-1.5 tabular-nums">
                     <span className="rounded-full bg-ok-wash px-2.5 py-0.5 text-[11px] font-medium text-ok-ink">
-                      事实落地分 {(activeAudit.groundednessScore * 100).toFixed(0)}%
+                      文本匹配参考值 {(activeAudit.groundednessScore * 100).toFixed(0)}%
                     </span>
                     <span className="rounded-full bg-gold-wash px-2.5 py-0.5 text-[11px] font-medium text-gold-ink">
                       唤醒免疫 {activeAudit.recalledAntibodies.length} 条
@@ -409,6 +410,19 @@ export function StudioAuditPanel() {
                         </span>
                       )}
                   </div>
+                  <p className="text-xs text-ink-2">
+                    {activeAudit.evidenceStatus} · 历史记忆
+                    {activeAudit.memoryEnabled === false ? '关' : '开'} ·
+                    分值只衡量文本匹配，不代表准确率。
+                  </p>
+                  {activeAudit.isolatedDraft && (
+                    <details className="rounded-xl bg-gold-wash p-3 text-xs">
+                      <summary>未核实草稿 · 仅供审计</summary>
+                      <div className="mt-2 whitespace-pre-wrap break-words">
+                        {activeAudit.isolatedDraft}
+                      </div>
+                    </details>
+                  )}
                   <div className="sw-code-frame">
                     <div className="sw-code-frame-bar">
                       <div className="flex items-center gap-2">
@@ -446,7 +460,8 @@ export function StudioAuditPanel() {
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-ink-2">
-              拦截未证实数字或虚假引用后自动蒸馏因果规则，并在后续推理前注入 <code>&lt;immune_memory&gt;</code>。
+              拦截未证实数字或虚假引用后自动蒸馏因果规则，并在后续推理前注入{' '}
+              <code>&lt;immune_memory&gt;</code>。
             </span>
             <button
               type="button"
@@ -523,324 +538,335 @@ export function StudioAuditPanel() {
         </div>
       )}
 
-      {tab === 'llm' && (() => {
-        const tempValue = llmConfig.temperature ?? 0.2;
-        const tempLabel =
-          tempValue <= 0.25 ? '严谨溯源' : tempValue <= 0.55 ? '均衡推理' : '发散探索';
-        const reactEnabled = llmConfig.enableReAct !== false;
-        const filteredModels = discoveredModels.filter((m) =>
-          modelFilter.trim() ? m.toLowerCase().includes(modelFilter.trim().toLowerCase()) : true,
-        );
+      {tab === 'llm' &&
+        (() => {
+          const tempValue = llmConfig.temperature ?? 0.2;
+          const tempLabel =
+            tempValue <= 0.25 ? '严谨溯源' : tempValue <= 0.55 ? '均衡推理' : '发散探索';
+          const reactEnabled = llmConfig.enableReAct !== false;
+          const filteredModels = discoveredModels.filter((m) =>
+            modelFilter.trim() ? m.toLowerCase().includes(modelFilter.trim().toLowerCase()) : true,
+          );
 
-        return (
-          <div className="flex flex-col gap-3.5">
-            {/* 1. 三态互斥引擎选择器（消除模式歧义） */}
-            <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-surface-1 p-1.5">
-              {[
-                {
-                  id: 'auto' as const,
-                  title: '内置云端',
-                  sub: serverLlm.ready ? serverLlm.model : '默认通道',
-                },
-                {
-                  id: 'byok' as const,
-                  title: '自定义 BYOK',
-                  sub: 'OpenAI 兼容',
-                },
-                {
-                  id: 'deterministic' as const,
-                  title: '纯离线内核',
-                  sub: '零成本防幻觉',
-                },
-              ].map((opt) => {
-                const active = llmConfig.mode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => {
-                      setLlmConfig({ ...llmConfig, mode: opt.id });
-                      setProbeFeedback({ state: 'idle', message: '' });
-                    }}
-                    className={`flex flex-col items-start rounded-xl px-3 py-2 text-left transition-all ${
-                      active
-                        ? 'bg-card text-ink shadow-card'
-                        : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                    }`}
-                  >
-                    <span className="text-xs font-semibold">{opt.title}</span>
-                    <span className="mt-0.5 max-w-full truncate font-mono text-[10px] text-ink-3">
-                      {opt.sub}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* 2A. 内置云端通道详情卡 */}
-            {llmConfig.mode === 'auto' && (
-              <div className="flex flex-col gap-3 rounded-2xl bg-surface-1 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span
-                      aria-hidden="true"
-                      className={`h-2 w-2 rounded-full ${serverLlm.ready ? 'bg-ok-ink' : 'bg-ink-3'}`}
-                    />
-                    <strong className="text-sm text-ink">
-                      {serverLlm.ready ? serverLlm.model : '云端通道未配置'}
-                    </strong>
-                    {serverLlm.ready && (
-                      <span className="rounded-full bg-ok-wash px-2 py-0.5 text-[10px] font-medium text-ok-ink">
-                        免填 Key · 已就绪
+          return (
+            <div className="flex flex-col gap-3.5">
+              {/* 1. 三态互斥引擎选择器（消除模式歧义） */}
+              <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-surface-1 p-1.5">
+                {[
+                  {
+                    id: 'auto' as const,
+                    title: '内置云端',
+                    sub: serverLlm.ready ? serverLlm.model : '默认通道',
+                  },
+                  {
+                    id: 'byok' as const,
+                    title: '自定义 BYOK',
+                    sub: 'OpenAI 兼容',
+                  },
+                  {
+                    id: 'deterministic' as const,
+                    title: '纯离线内核',
+                    sub: '零成本防幻觉',
+                  },
+                ].map((opt) => {
+                  const active = llmConfig.mode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        setLlmConfig({ ...llmConfig, mode: opt.id });
+                        setProbeFeedback({ state: 'idle', message: '' });
+                      }}
+                      className={`flex flex-col items-start rounded-xl px-3 py-2 text-left transition-all ${
+                        active
+                          ? 'bg-card text-ink shadow-card'
+                          : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
+                      }`}
+                    >
+                      <span className="text-xs font-semibold">{opt.title}</span>
+                      <span className="mt-0.5 max-w-full truncate font-mono text-[10px] text-ink-3">
+                        {opt.sub}
                       </span>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!serverLlm.ready || probeFeedback.state === 'testing'}
-                    onClick={() => void handleTestConnectivity('cloud')}
-                    className="rounded-full bg-card px-3 py-1 text-[11px] font-medium text-ink transition-colors hover:bg-surface-hover disabled:opacity-40"
-                  >
-                    {probeFeedback.state === 'testing' ? '探测中...' : '测试云端连通性'}
-                  </button>
-                </div>
-
-                <p className="text-[11.5px] leading-relaxed text-ink-2">
-                  {serverLlm.ready
-                    ? '由 Cloudflare Pages Edge 加密密钥托管直连，开箱即用。支持 1M 上下文、流式深度思考链与 arXiv ReAct 实时工具调用。'
-                    : '当前环境未检测到服务端密钥，提问时将自动无缝降级为本地零幻觉确定性引擎；您也可以切换到「自定义 BYOK」接入自有模型。'}
-                </p>
-
-                <div className="flex flex-wrap gap-1.5 text-[10.5px] text-ink-2">
-                  <span className="rounded-full bg-card px-2.5 py-0.5">1M 上下文</span>
-                  <span className="rounded-full bg-card px-2.5 py-0.5">流式深度思考</span>
-                  <span className="rounded-full bg-card px-2.5 py-0.5">ReAct 联网工具</span>
-                  <span className="rounded-full bg-card px-2.5 py-0.5">数值/引用防幻觉核验</span>
-                </div>
+                    </button>
+                  );
+                })}
               </div>
-            )}
 
-            {/* 2B. 自定义 BYOK（2026 旗舰模型预设 + 服务端 /models 拉取 + 连通性测试） */}
-            {llmConfig.mode === 'byok' && (
-              <div className="flex flex-col gap-3 rounded-2xl bg-surface-1 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-ink">主流模型一键预设（2026 现役）</span>
-                  <span className="text-[10.5px] text-ink-3">API Key 仅存当前浏览器 localStorage</span>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {BYOK_PRESETS.map((preset) => {
-                    const selected =
-                      llmConfig.baseUrl.replace(/\/+$/, '') === preset.baseUrl &&
-                      llmConfig.model === preset.model;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        title={`${preset.vendor} · ${preset.hint}`}
-                        onClick={() => {
-                          setLlmConfig({
-                            ...llmConfig,
-                            mode: 'byok',
-                            baseUrl: preset.baseUrl,
-                            model: preset.model,
-                          });
-                          setDiscoveredModels([]);
-                          setProbeFeedback({ state: 'idle', message: '' });
-                        }}
-                        className={`rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
-                          selected
-                            ? 'bg-accent-soft font-semibold text-accent'
-                            : 'bg-card text-ink-2 hover:bg-surface-hover hover:text-ink'
-                        }`}
-                      >
-                        {preset.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <label className="flex flex-col gap-1 text-ink-2 sm:col-span-2">
-                    <span className="font-medium text-ink">API Base URL（OpenAI 兼容 HTTPS 端点）</span>
-                    <input
-                      value={llmConfig.baseUrl}
-                      onChange={(e) => setLlmConfig({ ...llmConfig, baseUrl: e.target.value })}
-                      placeholder="https://api.deepseek.com/v1"
-                      className="rounded-xl bg-card px-3 py-2 font-mono text-xs text-ink outline-none"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1 text-ink-2 sm:col-span-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium text-ink">API Key</span>
-                      <button
-                        type="button"
-                        onClick={() => setShowApiKey((v) => !v)}
-                        className="text-[10.5px] text-accent hover:underline"
-                      >
-                        {showApiKey ? '隐藏密钥' : '显示密钥'}
-                      </button>
-                    </div>
-                    <input
-                      type={showApiKey ? 'text' : 'password'}
-                      value={llmConfig.apiKey}
-                      onChange={(e) => setLlmConfig({ ...llmConfig, apiKey: e.target.value })}
-                      placeholder="sk-..."
-                      autoComplete="off"
-                      className="rounded-xl bg-card px-3 py-2 font-mono text-xs text-ink outline-none"
-                    />
-                  </label>
-
-                  <label className="flex flex-col gap-1 text-ink-2 sm:col-span-2">
-                    <span className="font-medium text-ink">模型名称（Model ID）</span>
-                    <div className="flex flex-wrap gap-1.5">
-                      <input
-                        value={llmConfig.model}
-                        onChange={(e) => setLlmConfig({ ...llmConfig, model: e.target.value })}
-                        placeholder="deepseek-flash"
-                        className="min-w-[160px] flex-1 rounded-xl bg-card px-3 py-2 font-mono text-xs text-ink outline-none"
+              {/* 2A. 内置云端通道详情卡 */}
+              {llmConfig.mode === 'auto' && (
+                <div className="flex flex-col gap-3 rounded-2xl bg-surface-1 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className={`h-2 w-2 rounded-full ${serverLlm.ready ? 'bg-ok-ink' : 'bg-ink-3'}`}
                       />
-                      <button
-                        type="button"
-                        disabled={fetchingModels || !llmConfig.apiKey.trim()}
-                        onClick={() => void handleFetchModels()}
-                        className="shrink-0 rounded-xl bg-card px-3 py-2 text-[11px] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-40"
-                      >
-                        {fetchingModels ? '拉取中...' : '拉取模型列表'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={probeFeedback.state === 'testing' || !llmConfig.apiKey.trim()}
-                        onClick={() => void handleTestConnectivity('byok')}
-                        className="shrink-0 rounded-xl bg-cta px-3.5 py-2 text-[11px] font-semibold text-cta-ink transition-colors hover:bg-cta-hover disabled:opacity-40"
-                      >
-                        {probeFeedback.state === 'testing' ? '测试中...' : '测试连通性'}
-                      </button>
-                    </div>
-                  </label>
-                </div>
-
-                {discoveredModels.length > 0 && (
-                  <div className="flex flex-col gap-2 rounded-xl bg-card p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-ink">
-                        已发现模型（{filteredModels.length}/{discoveredModels.length}）
-                      </span>
-                      {discoveredModels.length > 10 && (
-                        <input
-                          value={modelFilter}
-                          onChange={(e) => setModelFilter(e.target.value)}
-                          placeholder="筛选模型 ID..."
-                          className="w-36 rounded-lg bg-surface-1 px-2 py-1 font-mono text-[10.5px] text-ink outline-none"
-                        />
+                      <strong className="text-sm text-ink">
+                        {serverLlm.ready ? serverLlm.model : '云端通道未配置'}
+                      </strong>
+                      {serverLlm.ready && (
+                        <span className="rounded-full bg-ok-wash px-2 py-0.5 text-[10px] font-medium text-ok-ink">
+                          免填 Key · 已就绪
+                        </span>
                       )}
                     </div>
-                    <div className="flex max-h-28 flex-wrap gap-1 overflow-y-auto">
-                      {filteredModels.map((modelId) => (
-                        <button
-                          key={modelId}
-                          type="button"
-                          onClick={() => setLlmConfig({ ...llmConfig, model: modelId })}
-                          className={`rounded-full px-2.5 py-0.5 font-mono text-[10.5px] transition-colors ${
-                            llmConfig.model === modelId
-                              ? 'bg-accent-soft font-semibold text-accent'
-                              : 'bg-surface-1 text-ink-2 hover:bg-surface-hover hover:text-ink'
-                          }`}
-                        >
-                          {modelId}
-                        </button>
-                      ))}
-                    </div>
+                    <button
+                      type="button"
+                      disabled={!serverLlm.ready || probeFeedback.state === 'testing'}
+                      onClick={() => void handleTestConnectivity('cloud')}
+                      className="rounded-full bg-card px-3 py-1 text-[11px] font-medium text-ink transition-colors hover:bg-surface-hover disabled:opacity-40"
+                    >
+                      {probeFeedback.state === 'testing' ? '探测中...' : '测试云端连通性'}
+                    </button>
                   </div>
-                )}
-              </div>
-            )}
 
-            {/* 2C. 纯离线确定性内核 */}
-            {llmConfig.mode === 'deterministic' && (
-              <div className="flex flex-col gap-2 rounded-2xl bg-surface-1 p-4">
-                <strong className="text-sm text-ink">本地零幻觉确定性科研内核</strong>
-                <p className="text-[11.5px] leading-relaxed text-ink-2">
-                  不发起任何大模型网络请求、零 Token 消耗。直接基于浏览器 IndexedDB 中的全文分块执行 BM25/层级检索、因果免疫规则回忆与边界精确数值/引用核验，毫秒级返回可点击溯源答案。
-                </p>
-              </div>
-            )}
+                  <p className="text-[11.5px] leading-relaxed text-ink-2">
+                    {serverLlm.ready
+                      ? '通过 Pages Functions 请求当前配置的模型。联网问答会发送问题、研究方向及勾选文献的候选片段，翻译会发送选中的原文。'
+                      : '当前环境未检测到服务端密钥，提问时将自动无缝降级为本地检索与证据核对引擎；您也可以切换到「自定义 BYOK」接入自有模型。'}
+                  </p>
 
-            {/* 连通性探测结果条 */}
-            {probeFeedback.state !== 'idle' && (
-              <div
-                role="status"
-                className={`flex items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-[11.5px] ${
-                  probeFeedback.state === 'ok'
-                    ? 'bg-ok-wash text-ok-ink'
-                    : probeFeedback.state === 'error'
-                      ? 'bg-danger-wash text-danger'
-                      : 'bg-surface-1 text-ink-2'
-                }`}
-              >
-                <span className="truncate font-medium">
-                  {probeFeedback.state === 'ok' ? '✓ ' : probeFeedback.state === 'error' ? '✕ ' : ''}
-                  {probeFeedback.message}
-                </span>
-                {typeof probeFeedback.latencyMs === 'number' && probeFeedback.latencyMs > 0 && (
-                  <span className="shrink-0 font-mono text-[11px] tabular-nums">
-                    {probeFeedback.latencyMs}ms
-                  </span>
-                )}
-              </div>
-            )}
+                  <div className="flex flex-wrap gap-1.5 text-[10.5px] text-ink-2">
+                    <span className="rounded-full bg-card px-2.5 py-0.5">1M 上下文</span>
+                    <span className="rounded-full bg-card px-2.5 py-0.5">流式深度思考</span>
+                    <span className="rounded-full bg-card px-2.5 py-0.5">ReAct 联网工具</span>
+                    <span className="rounded-full bg-card px-2.5 py-0.5">数值/引用防幻觉核验</span>
+                  </div>
+                </div>
+              )}
 
-            {/* 3. 推理参数微调（云端 & BYOK 模式可见） */}
-            {llmConfig.mode !== 'deterministic' && (
-              <div className="grid grid-cols-1 gap-3 rounded-2xl bg-surface-1 p-4 sm:grid-cols-2">
-                <label className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium text-ink">采样温度 (Temperature)</span>
-                    <span className="font-mono text-[11px] text-accent tabular-nums">
-                      {tempValue.toFixed(2)} · {tempLabel}
+              {/* 2B. 自定义 BYOK（2026 旗舰模型预设 + 服务端 /models 拉取 + 连通性测试） */}
+              {llmConfig.mode === 'byok' && (
+                <div className="flex flex-col gap-3 rounded-2xl bg-surface-1 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-ink">主流模型一键预设（2026 现役）</span>
+                    <span className="text-[10.5px] text-ink-3">
+                      API Key 仅存当前浏览器 localStorage
                     </span>
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={0.8}
-                    step={0.05}
-                    value={tempValue}
-                    onChange={(e) =>
-                      setLlmConfig({ ...llmConfig, temperature: Number(e.target.value) })
-                    }
-                    className="accent-accent"
-                  />
-                </label>
 
-                <div className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2">
-                  <div className="min-w-0">
-                    <div className="font-medium text-ink">ReAct 联网工具调用</div>
-                    <div className="truncate text-[10.5px] text-ink-3">
-                      自动检索 arXiv 与核验引用声明
-                    </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {BYOK_PRESETS.map((preset) => {
+                      const selected =
+                        llmConfig.baseUrl.replace(/\/+$/, '') === preset.baseUrl &&
+                        llmConfig.model === preset.model;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          title={`${preset.vendor} · ${preset.hint}`}
+                          onClick={() => {
+                            setLlmConfig({
+                              ...llmConfig,
+                              mode: 'byok',
+                              baseUrl: preset.baseUrl,
+                              model: preset.model,
+                            });
+                            setDiscoveredModels([]);
+                            setProbeFeedback({ state: 'idle', message: '' });
+                          }}
+                          className={`rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
+                            selected
+                              ? 'bg-accent-soft font-semibold text-accent'
+                              : 'bg-card text-ink-2 hover:bg-surface-hover hover:text-ink'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={reactEnabled}
-                    onClick={() => setLlmConfig({ ...llmConfig, enableReAct: !reactEnabled })}
-                    className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition-colors ${
-                      reactEnabled
-                        ? 'bg-accent-soft text-accent'
-                        : 'bg-surface-1 text-ink-3 hover:text-ink'
-                    }`}
-                  >
-                    {reactEnabled ? '已开启' : '已关闭'}
-                  </button>
+
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <label className="flex flex-col gap-1 text-ink-2 sm:col-span-2">
+                      <span className="font-medium text-ink">
+                        API Base URL（OpenAI 兼容 HTTPS 端点）
+                      </span>
+                      <input
+                        value={llmConfig.baseUrl}
+                        onChange={(e) => setLlmConfig({ ...llmConfig, baseUrl: e.target.value })}
+                        placeholder="https://api.deepseek.com/v1"
+                        className="rounded-xl bg-card px-3 py-2 font-mono text-xs text-ink outline-none"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1 text-ink-2 sm:col-span-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-medium text-ink">API Key</span>
+                        <button
+                          type="button"
+                          onClick={() => setShowApiKey((v) => !v)}
+                          className="text-[10.5px] text-accent hover:underline"
+                        >
+                          {showApiKey ? '隐藏密钥' : '显示密钥'}
+                        </button>
+                      </div>
+                      <input
+                        type={showApiKey ? 'text' : 'password'}
+                        value={llmConfig.apiKey}
+                        onChange={(e) => setLlmConfig({ ...llmConfig, apiKey: e.target.value })}
+                        placeholder="sk-..."
+                        autoComplete="off"
+                        className="rounded-xl bg-card px-3 py-2 font-mono text-xs text-ink outline-none"
+                      />
+                    </label>
+
+                    <label className="flex flex-col gap-1 text-ink-2 sm:col-span-2">
+                      <span className="font-medium text-ink">模型名称（Model ID）</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        <input
+                          value={llmConfig.model}
+                          onChange={(e) => setLlmConfig({ ...llmConfig, model: e.target.value })}
+                          placeholder="deepseek-flash"
+                          className="min-w-[160px] flex-1 rounded-xl bg-card px-3 py-2 font-mono text-xs text-ink outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={fetchingModels || !llmConfig.apiKey.trim()}
+                          onClick={() => void handleFetchModels()}
+                          className="shrink-0 rounded-xl bg-card px-3 py-2 text-[11px] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-40"
+                        >
+                          {fetchingModels ? '拉取中...' : '拉取模型列表'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={probeFeedback.state === 'testing' || !llmConfig.apiKey.trim()}
+                          onClick={() => void handleTestConnectivity('byok')}
+                          className="shrink-0 rounded-xl bg-cta px-3.5 py-2 text-[11px] font-semibold text-cta-ink transition-colors hover:bg-cta-hover disabled:opacity-40"
+                        >
+                          {probeFeedback.state === 'testing' ? '测试中...' : '测试连通性'}
+                        </button>
+                      </div>
+                    </label>
+                  </div>
+
+                  {discoveredModels.length > 0 && (
+                    <div className="flex flex-col gap-2 rounded-xl bg-card p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-ink">
+                          已发现模型（{filteredModels.length}/{discoveredModels.length}）
+                        </span>
+                        {discoveredModels.length > 10 && (
+                          <input
+                            value={modelFilter}
+                            onChange={(e) => setModelFilter(e.target.value)}
+                            placeholder="筛选模型 ID..."
+                            className="w-36 rounded-lg bg-surface-1 px-2 py-1 font-mono text-[10.5px] text-ink outline-none"
+                          />
+                        )}
+                      </div>
+                      <div className="flex max-h-28 flex-wrap gap-1 overflow-y-auto">
+                        {filteredModels.map((modelId) => (
+                          <button
+                            key={modelId}
+                            type="button"
+                            onClick={() => setLlmConfig({ ...llmConfig, model: modelId })}
+                            className={`rounded-full px-2.5 py-0.5 font-mono text-[10.5px] transition-colors ${
+                              llmConfig.model === modelId
+                                ? 'bg-accent-soft font-semibold text-accent'
+                                : 'bg-surface-1 text-ink-2 hover:bg-surface-hover hover:text-ink'
+                            }`}
+                          >
+                            {modelId}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </div>
-            )}
-          </div>
-        );
-      })()}
+              )}
+
+              {/* 2C. 纯离线确定性内核 */}
+              {llmConfig.mode === 'deterministic' && (
+                <div className="flex flex-col gap-2 rounded-2xl bg-surface-1 p-4">
+                  <strong className="text-sm text-ink">本地检索与证据核对</strong>
+                  <p className="text-[11.5px] leading-relaxed text-ink-2">
+                    不发起任何大模型网络请求、零 Token 消耗。直接基于浏览器 IndexedDB
+                    中的全文分块执行
+                    BM25/层级检索、因果免疫规则回忆与边界精确数值/引用核验，毫秒级返回可点击溯源答案。
+                  </p>
+                </div>
+              )}
+
+              {/* 连通性探测结果条 */}
+              {probeFeedback.state !== 'idle' && (
+                <div
+                  role="status"
+                  className={`flex items-center justify-between gap-2 rounded-xl px-3.5 py-2 text-[11.5px] ${
+                    probeFeedback.state === 'ok'
+                      ? 'bg-ok-wash text-ok-ink'
+                      : probeFeedback.state === 'error'
+                        ? 'bg-danger-wash text-danger'
+                        : 'bg-surface-1 text-ink-2'
+                  }`}
+                >
+                  <span className="truncate font-medium">
+                    {probeFeedback.state === 'ok'
+                      ? '✓ '
+                      : probeFeedback.state === 'error'
+                        ? '✕ '
+                        : ''}
+                    {probeFeedback.message}
+                  </span>
+                  {typeof probeFeedback.latencyMs === 'number' && probeFeedback.latencyMs > 0 && (
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                      {probeFeedback.latencyMs}ms
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* 3. 推理参数微调（云端 & BYOK 模式可见） */}
+              {llmConfig.mode !== 'deterministic' && (
+                <div className="grid grid-cols-1 gap-3 rounded-2xl bg-surface-1 p-4 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-ink">采样温度 (Temperature)</span>
+                      <span className="font-mono text-[11px] text-accent tabular-nums">
+                        {tempValue.toFixed(2)} · {tempLabel}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.8}
+                      step={0.05}
+                      value={tempValue}
+                      onChange={(e) =>
+                        setLlmConfig({ ...llmConfig, temperature: Number(e.target.value) })
+                      }
+                      className="accent-accent"
+                    />
+                  </label>
+
+                  <div className="flex items-center justify-between gap-2 rounded-xl bg-card px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="font-medium text-ink">ReAct 联网工具调用</div>
+                      <div className="truncate text-[10.5px] text-ink-3">
+                        自动检索 arXiv 与核验引用声明
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={reactEnabled}
+                      onClick={() => setLlmConfig({ ...llmConfig, enableReAct: !reactEnabled })}
+                      className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition-colors ${
+                        reactEnabled
+                          ? 'bg-accent-soft text-accent'
+                          : 'bg-surface-1 text-ink-3 hover:text-ink'
+                      }`}
+                    >
+                      {reactEnabled ? '已开启' : '已关闭'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
       {tab === 'profile' && (
         <div className="flex flex-col gap-4 rounded-2xl bg-surface-1 p-4">
@@ -855,9 +881,7 @@ export function StudioAuditPanel() {
               <input
                 type="text"
                 value={researchProfile.major}
-                onChange={(e) =>
-                  setResearchProfile({ ...researchProfile, major: e.target.value })
-                }
+                onChange={(e) => setResearchProfile({ ...researchProfile, major: e.target.value })}
                 className="rounded-xl bg-card px-3 py-2 text-xs text-ink outline-none"
               />
             </label>

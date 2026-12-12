@@ -1,52 +1,53 @@
-import { expect, test } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
-test('M0 smoke: health, register, home shell, logout, login, and no horizontal overflow', async ({
-  page,
-  request,
-}) => {
-  const healthRes = await request.get('/api/health');
-  expect(healthRes.ok()).toBe(true);
-  const healthJson = await healthRes.json();
-  expect(healthJson.ok).toBe(true);
-  expect(healthJson.rulesetEngine).toBe('kernel-v1.0.0');
+async function question(page: Page, text: string) {
+  await page.locator('textarea').first().fill(text);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+}
 
-  const uniqueUser = `opto_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-  const password = 'Password2025!';
+test('Pages serves the edge JSON response and the workspace', async ({ page, request }) => {
+  const r = await request.get('/api/research/health');
+  expect(r.ok()).toBeTruthy();
+  expect(r.headers()['content-type']).toContain('application/json');
+  expect(await r.json()).toMatchObject({ ok: true, service: 'scholar-weave-edge' });
+  await page.goto('/');
+  await expect(page.locator('textarea').first()).toBeVisible();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+  ).toBeTruthy();
+});
 
-  await page.goto('/login');
-  await page.getByRole('button', { name: '注册新账号' }).click();
-  await page.getByLabel(/^用户名/).fill(uniqueUser);
-  await page.getByLabel(/^密码/).fill(password);
-  await page.getByRole('button', { name: '创建账号并进入织程' }).click();
-
-  await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole('heading', { name: new RegExp(uniqueUser) })).toBeVisible();
-  await expect(page.getByText('已完成 2/8 学期')).toBeVisible();
-
-  // Check zero horizontal overflow at current viewport and at 320px narrow mobile width
-  const overflowCurrent = await page.evaluate(
-    () => document.documentElement.scrollWidth > window.innerWidth,
+test('a made-up claim stays out of the answer and clipboard', async ({ page }) => {
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'test' } }),
   );
-  expect(overflowCurrent).toBe(false);
+  await page.route('**/api/research/agent/stream', (r) =>
+    r.fulfill({
+      contentType: 'text/event-stream',
+      body: 'data: {"delta":"Invented measurement 9531 [999]."}\n\ndata: [DONE]\n\n',
+    }),
+  );
+  await page.goto('/');
+  await expect(page.getByText('test', { exact: true }).first()).toBeAttached();
+  await question(page, 'Transformer WMT BLEU');
+  await expect(page.getByText(/草稿已隔离/)).toBeVisible();
+  await expect(page.getByText(/Invented measurement/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '复制回答' })).toHaveCount(0);
+  await question(page, 'ZyxyxQuarkFooBar');
+  await expect(page.getByText('缺少本地证据', { exact: true })).toBeVisible();
+});
 
-  const viewport = page.viewportSize();
-  if (viewport && viewport.width < 500) {
-    await page.setViewportSize({ width: 320, height: 640 });
-    const overflow320 = await page.evaluate(
-      () => document.documentElement.scrollWidth > window.innerWidth,
-    );
-    expect(overflow320).toBe(false);
-    await page.setViewportSize(viewport);
-  }
-
-  // Logout & login again
-  const logoutBtn = page.getByRole('button', { name: /退出/ }).first();
-  await logoutBtn.click();
-  await expect(page).toHaveURL(/\/login$/);
-
-  await page.getByLabel(/^用户名/).fill(uniqueUser);
-  await page.getByLabel(/^密码/).fill(password);
-  await page.getByRole('button', { name: '登录织程' }).click();
-  await expect(page).toHaveURL(/\/$/);
-  await expect(page.getByRole('heading', { name: new RegExp(uniqueUser) })).toBeVisible();
+test('a CSV attachment gives a local calculation and a real table', async ({ page }) => {
+  await page.goto('/');
+  await page
+    .locator('input[type=file][accept*="csv"]')
+    .first()
+    .setInputFiles({
+      name: 'Latency.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('Method,Latency_ms\nFast,10\nSlow,90\n'),
+    });
+  await expect(page.getByText(/CSV: Latency/).first()).toBeVisible();
+  await question(page, '计算 CSV 平均延迟');
+  await expect(page.getByRole('cell', { name: '50', exact: true })).toBeVisible();
 });

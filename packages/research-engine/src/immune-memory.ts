@@ -9,6 +9,7 @@ import { tokenizeForSearch } from './rag-verify';
 export interface ResearchAntibody {
   id: string;
   triggers: string[];
+  scope?: string;
   avoid: string;
   prescription: string;
   hits: number;
@@ -21,7 +22,7 @@ export const SEED_RESEARCH_ANTIBODIES: ResearchAntibody[] = [
     id: 'imm-hallucination-num',
     triggers: ['99.7', 'bleu', 'tpu', '数字', '指标', '核验', '幻觉'],
     avoid: '直接输出或采信未在原文片段中出现过的实验数值',
-    prescription: '先调用 verify_claim 对照检索片段核验全部数字，未命中一律标红拦截',
+    prescription: '先调用 check_citation_claim 对照检索片段核验全部数字，未命中一律标红拦截',
     hits: 6,
     rubricScore: 95,
     source: 'seed',
@@ -39,7 +40,7 @@ export const SEED_RESEARCH_ANTIBODIES: ResearchAntibody[] = [
     id: 'imm-ocr-sparse-pages',
     triggers: ['ocr', '扫描', '图片', '页码'],
     avoid: '对已有完整文字层的 PDF 页面盲目执行全本 OCR，浪费本地算力',
-    prescription: '仅对首页与文字层不足 20 字符的贫瘠页启动本地 Tesseract OCR',
+    prescription: '仅对缺少可靠文字层的页面启动本地 Tesseract OCR',
     hits: 4,
     rubricScore: 91,
     source: 'seed',

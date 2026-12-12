@@ -54,6 +54,65 @@ describe('Production Edge Functions (apps/web/functions/api/research/*)', () => 
     vi.restoreAllMocks();
   });
 
+  it('allows a second tool decision, then synthesizes without tools and only cites selected snippets', async () => {
+    const turns: Array<{ tools?: unknown[]; messages: { role: string; content: string }[] }> = [];
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      turns.push(JSON.parse(String(init?.body)));
+      const name = turns.length === 1 ? 'search_selected_papers' : 'read_source_page';
+      const args = turns.length === 1 ? { query: 'Alpine' } : { paperId: 'pear', page: 8 };
+      const delta =
+        turns.length === 3
+          ? { content: 'Alpine [E1]' }
+          : {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'tool' + turns.length,
+                  type: 'function',
+                  function: { name, arguments: JSON.stringify(args) },
+                },
+              ],
+            };
+      return makeSseResponse([
+        'data: ' + JSON.stringify({ choices: [{ delta }] }) + '\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    }) as typeof fetch;
+    const request = new Request('https://example.test/api/research/agent/stream', {
+      method: 'POST',
+      body: JSON.stringify({
+        goal: 'Compare',
+        systemPrompt: 'unrelated material',
+        evidence: [
+          {
+            paperId: 'pear',
+            text: 'Alpine 76 fruits',
+            page: 8,
+            section: 'Harvest',
+            original: true,
+          },
+        ],
+      }),
+    });
+    const res = await streamPost({
+      request,
+      env: {
+        LLM_API_KEY: 'fixture-local',
+        LLM_MODEL: 'local-test',
+        LLM_BASE_URL: 'https://chatapi.weixin.qq.com/openai/v1',
+      },
+    });
+    const stream = await res.text();
+    expect(stream).toContain('Alpine [E1]');
+    expect(turns.map((t) => t.tools?.length)).toEqual([5, 5, undefined]);
+    const observations = turns[2]?.messages.filter((m) => m.role === 'tool') ?? [];
+    expect(observations).toHaveLength(2);
+    for (const entry of observations) {
+      expect(entry.content).toContain('Alpine 76 fruits');
+      expect(entry.content).not.toContain('unrelated material');
+    }
+  });
+
   it('health.ts exposes edge-cache, stream-abort, and server LLM readiness', async () => {
     const res = healthGet({
       env: { LLM_API_KEY: 'sk-server-prod', LLM_MODEL: 'Deepseek-v4-flash' },

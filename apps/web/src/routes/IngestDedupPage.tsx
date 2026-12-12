@@ -3,16 +3,13 @@ import { useNavigate } from '@tanstack/react-router';
 import {
   DEMO_PAPER_V1,
   DEMO_PAPER_V7,
-  DEMO_SCANNED_PAGES,
-  DEMO_TEXTBOOK_EXCERPT,
   comparePaperVersions,
-  hierarchicalChunk,
-  parseArxivId,
-  planOcrPages,
   type DuplicateMatch,
 } from '@scholarweave/research-engine';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
-import { parsePdfInWorker } from '../lib/research-worker-client';
+import { importLocalPaper } from '../lib/import-local-paper';
+import { loadPdfBinary, loadPaperPages } from '../lib/pdf-idb';
+import { parsePdfBuffer } from '../lib/pdf-parser';
 import { useWorkspace } from '../lib/workspace-store';
 
 function buildBibtexEntry(paper: {
@@ -21,7 +18,8 @@ function buildBibtexEntry(paper: {
   arxivId?: string;
   year?: number;
 }): string {
-  const year = paper.year ?? new Date().getFullYear();
+  const year =
+    paper.year ?? paper.arxivId?.match(/^(\d\d)/)?.[1]?.replace(/^(\d\d)$/, '20$1') ?? '';
   const slug =
     paper.title
       .toLowerCase()
@@ -37,7 +35,7 @@ function buildBibtexEntry(paper: {
   const lines = [
     `@article{${citeKey},`,
     `  title = {${cleanTitle}},`,
-    `  year = {${year}},`,
+    ...(year ? [`  year = {${year}},`] : []),
   ];
   if (paper.arxivId) {
     lines.push(`  eprint = {${paper.arxivId}},`);
@@ -48,13 +46,37 @@ function buildBibtexEntry(paper: {
   return lines.join('\n');
 }
 
-export function IngestDedupPage() {
+export function IngestDedupPage({
+  onAsk,
+}: { onAsk?: (paperId: string, page: number, text: string) => void } = {}) {
   const navigate = useNavigate();
-  const { papers, activePaperId, setActivePaperId, addPaper, removePaper } = useWorkspace();
+  const {
+    papers,
+    activePaper,
+    comparison,
+    setComparison,
+    openCitationInReader,
+    selectedPaperIds,
+    activePaperId,
+    setActivePaperId,
+    addPaper,
+    removePaper,
+  } = useWorkspace();
 
-  const [activeTab, setActiveTab] = useState<'library' | 'dedup' | 'ocr' | 'textbook'>('library');
-  const [paperAId, setPaperAId] = useState<string>(DEMO_PAPER_V1.id);
-  const [paperBId, setPaperBId] = useState<string>(DEMO_PAPER_V7.id);
+  const [activeTab, setActiveTab] = useState<'library' | 'dedup' | 'ocr' | 'textbook' | 'extract'>(
+    comparison ? 'dedup' : 'library',
+  );
+  const [paperAId, setPaperAId] = useState<string>(comparison?.[0] ?? DEMO_PAPER_V1.id);
+  const [paperBId, setPaperBId] = useState<string>(comparison?.[1] ?? DEMO_PAPER_V7.id);
+  useEffect(() => {
+    if (!comparison) return;
+    queueMicrotask(() => {
+      setPaperAId(comparison[0]);
+      setPaperBId(comparison[1]);
+      setActiveTab('dedup');
+      setComparison(undefined);
+    });
+  }, [comparison, setComparison]);
   const [uploadStatus, setUploadStatus] = useState(
     '拖入或选择本地 PDF：自动执行双栏排序、公式识别、扫描页本地 OCR、目录提取与跨版本去重，解析后直接同步至问答与精读器。',
   );
@@ -105,20 +127,66 @@ export function IngestDedupPage() {
     [papers, paperBId],
   );
 
-  const dedup = useMemo(
-    () =>
-      comparePaperVersions(
-        { id: paperA.id, title: paperA.title, arxivId: paperA.arxivId, text: paperA.text },
-        { id: paperB.id, title: paperB.title, arxivId: paperB.arxivId, text: paperB.text },
-      ),
-    [paperA, paperB],
-  );
+  const [texts, setTexts] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (activeTab !== 'dedup') return;
+    let stale = false;
+    void Promise.all(
+      [paperA, paperB]
+        .filter((p) => !p.pages)
+        .map(async (p) => {
+          const doc = await loadPaperPages(p.id);
+          if (!stale && doc) setTexts((prev) => ({ ...prev, [p.id]: doc.text }));
+        }),
+    );
+    return () => {
+      stale = true;
+    };
+  }, [activeTab, paperA, paperB]);
 
-  const ocrPlan = useMemo(() => planOcrPages(DEMO_SCANNED_PAGES), []);
-  const textbookChunks = useMemo(
-    () => hierarchicalChunk('udl-541', DEMO_TEXTBOOK_EXCERPT, { maxChunkChars: 260 }),
-    [],
-  );
+  const dedup = useMemo(() => {
+    if (
+      activeTab !== 'dedup' ||
+      paperA.id === paperB.id ||
+      (!paperA.pages && !texts[paperA.id]) ||
+      (!paperB.pages && !texts[paperB.id])
+    )
+      return null;
+    return comparePaperVersions(
+      { ...paperA, text: paperA.pages ? paperA.text : texts[paperA.id]! },
+      { ...paperB, text: paperB.pages ? paperB.text : texts[paperB.id]! },
+    );
+  }, [activeTab, paperA, paperB, texts]);
+  const [chunkLimit, setChunkLimit] = useState(30);
+  const ocrPlan = (activePaper.pages ?? []).filter((p) => p.ocrStatus || p.text.trim().length < 20);
+  async function retryPage(page: number) {
+    if (isParsing || !activePaper.pages) return;
+    setIsParsing(true);
+    try {
+      const raw = await loadPdfBinary(activePaper.id);
+      if (!raw) throw new Error('请先导入 PDF 原件');
+      const result = await parsePdfBuffer(raw, {
+        retry: { page, previous: activePaper.pages },
+        onProgress: setUploadStatus,
+      });
+      if (result.pages[page - 1]?.ocrStatus !== 'recognized')
+        throw new Error('未识别到文字，保留原内容。请确认该页有字且语言包可用。');
+      await addPaper(
+        {
+          ...activePaper,
+          pages: result.pages,
+          text: result.fullText,
+          ocrPagesRun: result.ocrPagesRun,
+        },
+        result.storageBuf,
+      );
+      setUploadStatus(`已更新第 ${page} 页和检索索引`);
+    } catch (e) {
+      setUploadStatus(e instanceof Error ? e.message : '识别失败，请稍后重试');
+    } finally {
+      setIsParsing(false);
+    }
+  }
 
   async function handlePdfUpload(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
@@ -128,37 +196,10 @@ export function IngestDedupPage() {
     try {
       for (const file of Array.from(fileList)) {
         setUploadStatus(`正在读取 ${file.name}…`);
-        const rawBuf = await file.arrayBuffer();
-        const parsed = await parsePdfInWorker(rawBuf, {
-          label: file.name,
-          maxPages: 600,
-          enableOcr: true,
-          onProgress: (msg) => setUploadStatus(msg),
-        });
-
-        const arxivParsed = parseArxivId(file.name) ?? parseArxivId(parsed.fullText.slice(0, 600));
-        const cleanTitle = file.name.replace(/\.pdf$/i, '');
-        const paperId = `upload-${cleanTitle.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5.-]+/gi, '-')}-${Date.now().toString(36).slice(-4)}`;
-
-        const { paper, duplicate } = await addPaper(
-          {
-            id: paperId,
-            title: cleanTitle,
-            arxivId: arxivParsed
-              ? arxivParsed.version !== undefined
-                ? `${arxivParsed.base}v${arxivParsed.version}`
-                : arxivParsed.base
-              : undefined,
-            year: new Date().getFullYear(),
-            pageCount: parsed.numPages,
-            text: parsed.fullText,
-            pages: parsed.pages,
-            mathLines: parsed.mathLines,
-            ocrPagesRun: parsed.ocrPagesRun,
-            hasBinary: true,
-            source: 'upload',
-          },
-          parsed.storageBuf,
+        const { paper, duplicate, parsed, notice } = await importLocalPaper(
+          file,
+          addPaper,
+          setUploadStatus,
         );
 
         if (duplicate) {
@@ -187,7 +228,7 @@ export function IngestDedupPage() {
         });
 
         setUploadStatus(
-          `已入库「${paper.title}」：共 ${parsed.numPages} 页 · 分层切片 ${paper.chunks.length} 块 · 目录 ${paper.outline.length} 项 · 公式行 ${parsed.mathLines}${parsed.ocrPagesRun ? ` · 本地 OCR ${parsed.ocrPagesRun} 页` : ''}`,
+          `已入库「${paper.title}」：共 ${parsed.numPages} 页 · 分层切片 ${paper.chunks.length} 块 · 目录 ${paper.outline.length} 项 · 公式行 ${parsed.mathLines}${parsed.ocrPagesRun ? ` · 本地 OCR ${parsed.ocrPagesRun} 页` : ''}${notice}`,
         );
       }
     } catch (err) {
@@ -249,6 +290,18 @@ export function IngestDedupPage() {
       keepId === lastDuplicate.newPaperId
         ? lastDuplicate.match.existingId
         : lastDuplicate.newPaperId;
+    const keep = papers.find((p) => p.id === keepId);
+    const drop = papers.find((p) => p.id === dropId);
+    if (!keep || !drop || keepId === dropId) {
+      setLastDuplicate(null);
+      return;
+    }
+    if (
+      !window.confirm(
+        `保留《${keep.title}》(${keep.pageCount} 页)\n移至回收站《${drop.title}》(${drop.pageCount} 页)\n取消可保留两份。`,
+      )
+    )
+      return;
     await removePaper(dropId);
     setActivePaperId(keepId);
     setLastDuplicate(null);
@@ -266,6 +319,7 @@ export function IngestDedupPage() {
             { id: 'library', label: `文献库 (${papers.length})` },
             { id: 'dedup', label: '跨版本对比' },
             { id: 'ocr', label: '扫描件 OCR' },
+            { id: 'extract', label: '表格与公式' },
             { id: 'textbook', label: '长教材切分' },
           ].map((tab) => (
             <button
@@ -291,7 +345,10 @@ export function IngestDedupPage() {
                   type="button"
                   disabled={isParsing}
                   onClick={() =>
-                    void handleLoadRealArxivPdf('1706.03762v7', 'Attention Is All You Need (1706.03762v7 · 真实原件)')
+                    void handleLoadRealArxivPdf(
+                      '1706.03762v7',
+                      'Attention Is All You Need (1706.03762v7 · 真实原件)',
+                    )
                   }
                   className="rounded-lg bg-cta px-3 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-50"
                 >
@@ -301,7 +358,10 @@ export function IngestDedupPage() {
                   type="button"
                   disabled={isParsing}
                   onClick={() =>
-                    void handleLoadRealArxivPdf('1706.03762v1', 'Attention Is All You Need (1706.03762v1 · 旧版原件)')
+                    void handleLoadRealArxivPdf(
+                      '1706.03762v1',
+                      'Attention Is All You Need (1706.03762v1 · 旧版原件)',
+                    )
                   }
                   className="rounded-lg border border-line-field bg-bg-soft px-3 py-1.5 text-xs font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface-hover active:scale-[0.985] disabled:opacity-50"
                 >
@@ -328,7 +388,8 @@ export function IngestDedupPage() {
               <div className="rounded-xl border border-warn/40 bg-warn/10 p-3.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <strong className="text-warn">
-                    检测到语义重复 / 版本演进（相似度 {(lastDuplicate.match.diff.textSimilarity * 100).toFixed(1)}%）
+                    检测到语义重复 / 版本演进（相似度{' '}
+                    {(lastDuplicate.match.diff.textSimilarity * 100).toFixed(1)}%）
                   </strong>
                   <div className="flex items-center gap-2">
                     <button
@@ -348,7 +409,8 @@ export function IngestDedupPage() {
                   </div>
                 </div>
                 <p className="mt-1.5 mb-0 text-ink-2">
-                  新上传「{lastDuplicate.newPaperTitle}」与库内「{lastDuplicate.match.existingTitle}」属于同一研究工作（原因：
+                  新上传「{lastDuplicate.newPaperTitle}」与库内「{lastDuplicate.match.existingTitle}
+                  」属于同一研究工作（原因：
                   {lastDuplicate.match.diff.reason === 'arxiv_base_match'
                     ? 'arXiv 同源版本演进'
                     : lastDuplicate.match.diff.reason === 'title_similarity'
@@ -363,11 +425,13 @@ export function IngestDedupPage() {
             {parsedPreview && (
               <div className="rounded-xl border border-line bg-bg-soft p-3 text-xs">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-ink">最新解析结果：{parsedPreview.title}</span>
+                  <span className="font-semibold text-ink">
+                    最新解析结果：{parsedPreview.title}
+                  </span>
                   <div className="flex items-center gap-2">
                     <span className="text-ink-3">
-                      {parsedPreview.pageCount} 页 · {parsedPreview.chunksCount} 切片 · {parsedPreview.outlineCount} 目录 ·{' '}
-                      {parsedPreview.captionsCount} 图表
+                      {parsedPreview.pageCount} 页 · {parsedPreview.chunksCount} 切片 ·{' '}
+                      {parsedPreview.outlineCount} 目录 · {parsedPreview.captionsCount} 图表
                     </span>
                     <button
                       type="button"
@@ -397,7 +461,9 @@ export function IngestDedupPage() {
                   <div
                     key={p.id}
                     className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 text-xs transition ${
-                      isActive ? 'border-line-strong bg-bg-soft shadow-card' : 'border-line bg-bg-soft/60 hover:border-line-field'
+                      isActive
+                        ? 'border-line-strong bg-bg-soft shadow-card'
+                        : 'border-line bg-bg-soft/60 hover:border-line-field'
                     }`}
                   >
                     <div className="min-w-0 flex-1">
@@ -419,7 +485,9 @@ export function IngestDedupPage() {
                           </span>
                         )}
                         {p.source === 'arxiv' && (
-                          <span className="rounded bg-card px-1.5 py-0.5 text-[10px] text-ink-2">arXiv 导入</span>
+                          <span className="rounded bg-card px-1.5 py-0.5 text-[10px] text-ink-2">
+                            arXiv 导入
+                          </span>
                         )}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-3 tabular-nums">
@@ -469,7 +537,13 @@ export function IngestDedupPage() {
                       {papers.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => void removePaper(p.id)}
+                          onClick={() => {
+                            if (
+                              p.source === 'demo' ||
+                              window.confirm(`将《${p.title}》移至回收站？`)
+                            )
+                              void removePaper(p.id);
+                          }}
                           className="rounded-lg border border-line bg-card px-2 py-1 text-[11px] text-ink-3 hover:border-danger/40 hover:text-danger"
                         >
                           移除
@@ -519,22 +593,43 @@ export function IngestDedupPage() {
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-bg-soft px-3 py-2.5 text-xs text-ink-2">
             <span>
-              判定：<strong className="text-ink">{dedup.isSameWork ? '同源/语义重复文献' : '不同文献'}</strong>
-              {dedup.baseArxivId ? ` · arXiv ${dedup.baseArxivId}` : ''} · 文本相似度{' '}
-              {(dedup.textSimilarity * 100).toFixed(1)}% · 建议保留{' '}
-              <strong className="text-teal">
-                {papers.find((p) => p.id === dedup.recommendedKeepId)?.title ?? dedup.recommendedKeepId}
-              </strong>
+              {!dedup ? (
+                paperA.id === paperB.id ? (
+                  '请先导入或选择两个不同版本。'
+                ) : (
+                  '正在读取原件…'
+                )
+              ) : (
+                <>
+                  判定：
+                  <strong className="text-ink">
+                    {dedup.isSameWork ? '同源/语义重复文献' : '不同文献'}
+                  </strong>
+                  {dedup.baseArxivId ? ` · arXiv ${dedup.baseArxivId}` : ''} · 文本相似度{' '}
+                  {(dedup.textSimilarity * 100).toFixed(1)}% · 建议保留{' '}
+                  <strong className="text-teal">
+                    {papers.find((p) => p.id === dedup.recommendedKeepId)?.title ??
+                      dedup.recommendedKeepId}
+                  </strong>
+                </>
+              )}
             </span>
             <span>
-              新增 {dedup.summary.addedParagraphs} · 修订 {dedup.summary.modifiedParagraphs} · 删除{' '}
-              {dedup.summary.removedParagraphs} · 一致 {dedup.summary.unchangedParagraphs}
+              {dedup && (
+                <>
+                  新增 {dedup.summary.addedParagraphs} · 修订 {dedup.summary.modifiedParagraphs} ·
+                  删除 {dedup.summary.removedParagraphs} · 一致 {dedup.summary.unchangedParagraphs}
+                </>
+              )}
             </span>
           </div>
 
           <div className="flex flex-col gap-2">
-            {dedup.hunks.slice(0, 30).map((h, i) => (
-              <div key={i} className="rounded-xl border border-line bg-bg-soft p-3 text-xs leading-relaxed">
+            {dedup?.hunks.slice(0, 30).map((h, i) => (
+              <div
+                key={i}
+                className="rounded-xl border border-line bg-bg-soft p-3 text-xs leading-relaxed"
+              >
                 <div className="mb-1 flex items-center justify-between font-semibold">
                   <span className="text-ink">{h.section}</span>
                   <span
@@ -573,31 +668,125 @@ export function IngestDedupPage() {
 
       {activeTab === 'ocr' && (
         <section className="zhicheng-card flex flex-col gap-3">
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <p>
+            {activePaper.title} · 已识别 {activePaper.ocrPagesRun} 页
+          </p>
+          <p role="status">{uploadStatus}</p>
+          {ocrPlan.length === 0 && <p>没有待识别的稀疏页。请先在文献库选择扫描件。</p>}
+          <div className="grid gap-2 sm:grid-cols-3">
             {ocrPlan.map((p) => (
-              <div key={p.page} className="rounded-xl border border-line bg-bg-soft p-3 text-xs">
-                <div className="font-bold text-ink">第 {p.page} 页</div>
-                <div className="mt-1 text-ink-2">{p.reason}</div>
+              <div key={p.num} className="rounded-xl border border-line p-3 text-xs">
+                第 {p.num} 页 ·{' '}
+                {p.ocrStatus === 'recognized'
+                  ? '已识别'
+                  : p.ocrStatus === 'empty'
+                    ? '未检测到文字'
+                    : p.ocrStatus === 'failed'
+                      ? '识别失败'
+                      : '未识别'}
+                <p className="line-clamp-3">{p.text.slice(0, 180)}</p>
+                {activePaper.hasBinary && (
+                  <button
+                    className="text-accent"
+                    type="button"
+                    disabled={isParsing}
+                    onClick={() => void retryPage(p.num)}
+                  >
+                    重新识别此页
+                  </button>
+                )}
               </div>
             ))}
           </div>
         </section>
       )}
 
+      {activeTab === 'extract' && (
+        <section className="zhicheng-card flex min-w-0 flex-col gap-3">
+          <strong>{activePaper.title} · 表格行与公式候选</strong>
+          <p className="text-xs text-ink-2">
+            按原始 PDF 坐标与数学符号提取。边界、单位及跨行公式请核对原页。扫描件保留 OCR
+            文本，未推断单元格。
+          </p>
+          {!selectedPaperIds.includes(activePaper.id) && <p>勾选此文献后可以把原句带入提问框。</p>}
+          {(activePaper.pages ?? [])
+            .flatMap((p) => [
+              ...(p.tableRows ?? []).map((cells) => ({ cells, page: p.num, kind: '表格候选' })),
+              ...p.lines
+                .filter((l) => l.isMath)
+                .map((l) => ({ cells: [l.str], page: p.num, kind: '公式候选' })),
+            ])
+            .slice(0, chunkLimit)
+            .map(({ cells, page, kind }, i) => (
+              <article key={i} className="min-w-0 rounded-xl border border-line p-3 text-xs">
+                <div className="mb-2 flex flex-wrap items-center gap-3">
+                  {kind}
+                  <button
+                    className="text-accent"
+                    type="button"
+                    onClick={() =>
+                      openCitationInReader({
+                        paperId: activePaper.id,
+                        page,
+                        snippet: cells.join(' '),
+                      })
+                    }
+                  >
+                    {activePaper.hasBinary ? '原页' : '片段'} {page} ↗
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!selectedPaperIds.includes(activePaper.id)}
+                    className="text-accent disabled:opacity-40"
+                    onClick={() => onAsk?.(activePaper.id, page, cells.join(' '))}
+                  >
+                    带入提问
+                  </button>
+                </div>
+                <div className="flex overflow-auto font-mono">
+                  {cells.map((c, j) => (
+                    <span key={j} className="shrink-0 border border-line px-2 py-1">
+                      {c}
+                    </span>
+                  ))}
+                </div>
+              </article>
+            ))}
+          {!activePaper.pages?.some(
+            (p) => p.tableRows?.length || p.lines.some((l) => l.isMath),
+          ) && <p>当前文档没有可展示的候选。请在精读中查看原页。</p>}
+          {(activePaper.pages ?? []).reduce(
+            (n, p) => n + (p.tableRows?.length ?? 0) + p.lines.filter((l) => l.isMath).length,
+            0,
+          ) > chunkLimit && <button onClick={() => setChunkLimit((n) => n + 40)}>继续显示</button>}
+        </section>
+      )}
       {activeTab === 'textbook' && (
         <section className="zhicheng-card flex flex-col gap-2.5">
-          {textbookChunks.map((c) => (
+          <p>
+            {activePaper.title} · 共 {activePaper.chunks.length} 个切片
+          </p>
+          {activePaper.chunks.slice(0, chunkLimit).map((c) => (
             <div key={c.id} className="rounded-xl border border-line bg-bg-soft p-3 text-xs">
               <div className="flex flex-wrap items-center gap-2 font-semibold text-ink">
                 <span>{c.chapter}</span>
                 <span className="text-ink-3">·</span>
                 <span>{c.section}</span>
                 <span className="text-teal">P.{c.pageStart}</span>
-                {c.hasMath && <span className="rounded bg-card px-1.5 py-0.5 text-[10px] text-ink-2">含公式</span>}
+                {c.hasMath && (
+                  <span className="rounded bg-card px-1.5 py-0.5 text-[10px] text-ink-2">
+                    含公式
+                  </span>
+                )}
               </div>
               <p className="mt-1 mb-0 text-ink-2">{c.text}</p>
             </div>
           ))}
+          {chunkLimit < activePaper.chunks.length && (
+            <button type="button" onClick={() => setChunkLimit((limit) => limit + 30)}>
+              显示更多切片
+            </button>
+          )}
         </section>
       )}
     </div>

@@ -682,26 +682,41 @@ export function renderMermaidFlowchartSvg(source: string, theme: FigureTheme = '
   const boxH = 48;
   const gap = 36;
   const padX = 24;
+  const order = new Map(nodeIds.map((id, i) => [id, i]));
+  const routed = edges.filter(({ from, to }) => order.get(to)! - order.get(from)! !== 1);
+  const gutter = routed.length ? 48 + 14 * routed.length : 0;
   const width = vertical
-    ? 400
+    ? 400 + gutter
     : Math.max(600, padX * 2 + nodeIds.length * boxW + (nodeIds.length - 1) * gap);
-  const height = vertical ? 80 + nodeIds.length * (boxH + gap) : 160;
+  const height = vertical ? 80 + nodeIds.length * (boxH + gap) : 160 + gutter;
   const pos = new Map<string, { x: number; y: number }>();
 
   nodeIds.forEach((id, idx) => {
     pos.set(
       id,
       vertical
-        ? { x: (width - boxW) / 2, y: 56 + idx * (boxH + gap) }
+        ? { x: (width - gutter - boxW) / 2, y: 56 + idx * (boxH + gap) }
         : { x: padX + idx * (boxW + gap), y: 56 },
     );
   });
 
+  let lane = 0;
   const edgeSvg = edges
     .map((e) => {
       const a = pos.get(e.from);
       const b = pos.get(e.to);
       if (!a || !b) return '';
+      if (order.get(e.to)! - order.get(e.from)! !== 1) {
+        const offset = 32 + lane++ * 14;
+        const srcX = vertical ? a.x + boxW : a.x + boxW * 0.65;
+        const srcY = vertical ? a.y + boxH * 0.7 : a.y + boxH;
+        const dstX = vertical ? b.x + boxW : b.x + boxW * 0.35;
+        const dstY = vertical ? b.y + boxH * 0.3 : b.y + boxH;
+        const path = vertical
+          ? `M ${srcX} ${srcY} h ${offset} V ${dstY} H ${dstX}`
+          : `M ${srcX} ${srcY} v ${offset} H ${dstX} V ${dstY}`;
+        return `<path d="${path}" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#mm-arrow)" />`;
+      }
       const forward = vertical ? b.y >= a.y : b.x >= a.x;
       const x1 = a.x + (vertical ? boxW / 2 : forward ? boxW : 0);
       const y1 = a.y + (vertical ? (forward ? boxH : 0) : boxH / 2);
@@ -898,15 +913,19 @@ export function auditWritingDraft(
     unresolvedCitations,
     aiDisclosureLine:
       'AI Assistance Statement: Disclose the ScholarWeave features used and describe the checks performed by the authors.',
-    score: Math.round(
-      (matchedSections.length / BLUEPRINT_SECTIONS.length) * 75 +
-        (referenced.length ? (25 * validCitationCount) / referenced.length : 0),
+    score: Math.min(
+      unresolvedCitations.length ? 99 : 100,
+      Math.round(
+        (matchedSections.length / BLUEPRINT_SECTIONS.length) * 75 +
+          (referenced.length ? (25 * validCitationCount) / referenced.length : 0),
+      ),
     ),
   };
 }
 
 interface OutlinePaper {
   id: string;
+  hasBinary?: boolean;
   chunks: HierarchicalChunk[];
 }
 
@@ -935,16 +954,16 @@ export function buildGroundedWritingOutline<P extends OutlinePaper>(
       .trim();
     if (!text) continue;
     const normalized = text.toLowerCase();
-    const match =
-      matchedTerms
-        .map((term) => normalized.indexOf(term.toLowerCase()))
-        .find((index) => index >= 0) ?? 0;
+    const match = matchedTerms
+      .map((term) => normalized.indexOf(term.toLowerCase()))
+      .find((index) => index >= 0);
+    if (match === undefined) continue;
     const start = Math.max(0, match - 75);
     const end = Math.min(text.length, start + 250);
     used.add(chunk.paperId);
     references.push(`[${references.length + 1}] ${formatReference(paper).replace(/\s+/g, ' ')}`);
     excerpts.push(
-      `- [${references.length}] · 第 ${chunk.pageStart} 页${chunk.pageEnd > chunk.pageStart ? `–${chunk.pageEnd}` : ''} · “${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}”`,
+      `- [${references.length}] · ${paper.hasBinary === false ? '摘要' : `第 ${chunk.pageStart} 页${chunk.pageEnd > chunk.pageStart ? `–${chunk.pageEnd}` : ''}`} · “${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}”`,
     );
     if (references.length === 4) break;
   }

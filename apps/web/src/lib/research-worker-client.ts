@@ -112,7 +112,7 @@ function dispatchWorkerJob<T>(
 }
 
 function analyzePaperSync(
-  paper: { id: string; title: string; arxivId?: string; text: string },
+  paper: { id: string; title: string; arxivId?: string; hasBinary?: boolean; text: string },
   existingPapers: PaperInput[],
 ): AnalyzePaperWorkerResult {
   const fingerprint = computePaperFingerprint(paper.title, paper.text, paper.arxivId);
@@ -124,6 +124,7 @@ function analyzePaperSync(
       id: paper.id,
       title: paper.title,
       arxivId: paper.arxivId,
+      hasBinary: paper.hasBinary,
       text: paper.text,
       fingerprint,
     },
@@ -157,12 +158,14 @@ export async function parsePdfInWorker(
     );
 
     if (opts.enableOcr !== false && typeof document !== 'undefined') {
-      const sparseTargets = planOcrPages(parsed.pages, { maxPages: 3 }).filter((t) => {
-        const pg = parsed.pages.find((p) => p.num === t.page);
-        return pg && pg.text.trim().length < 20;
-      });
+      const sparseTargets = planOcrPages(parsed.pages, { maxPages: parsed.pages.length }).filter(
+        (t) => {
+          const pg = parsed.pages.find((p) => p.num === t.page);
+          return pg && pg.text.trim().length < 20;
+        },
+      );
       if (sparseTargets.length > 0 && parsed.storageBuf.byteLength > 0) {
-        return parsePdfBuffer(parsed.storageBuf, opts);
+        return parsePdfBuffer(parsed.storageBuf, { ...opts, parsedPages: parsed.pages });
       }
     }
     return parsed;
@@ -193,7 +196,7 @@ export async function findDuplicateInWorker(
 
 /** 离屏一站式执行切片、目录/图表提取、64-bit 指纹计算与全库去重 */
 export async function analyzePaperInWorker(
-  paper: { id: string; title: string; arxivId?: string; text: string },
+  paper: { id: string; title: string; arxivId?: string; hasBinary?: boolean; text: string },
   existingPapers: PaperInput[] = [],
 ): Promise<AnalyzePaperWorkerResult> {
   if (!canUseWebWorker()) {

@@ -2,6 +2,7 @@ import {
   detectMath,
   orderLines,
   planOcrPages,
+  extractTableRows,
   type PdfPage,
   type PdfTextLine,
 } from '@scholarweave/research-engine';
@@ -19,6 +20,8 @@ export interface ParsePdfOptions {
   label?: string;
   maxPages?: number;
   enableOcr?: boolean;
+  retry?: { page: number; previous: PdfPage[] };
+  parsedPages?: PdfPage[];
   /** 若调用方无需保留返回后的 storageBuf（或自行持有原件），设为 false 可彻底省去 1 次缓冲区克隆 */
   retainStorageBuffer?: boolean;
   onProgress?: (msg: string) => void;
@@ -51,6 +54,12 @@ export async function parsePdfBuffer(
     let mathLines = 0;
 
     for (let p = 1; p <= maxPages; p++) {
+      const previous = (opts.retry?.previous ?? opts.parsedPages)?.[p - 1];
+      if (previous) {
+        parsedPages.push({ ...previous });
+        mathLines += previous.lines.filter((line) => line.isMath).length;
+        continue;
+      }
       if (p === 1 || p % 15 === 0 || p === maxPages) {
         opts.onProgress?.(`正在解析 ${label} · 第 ${p} / ${doc.numPages} 页…`);
         await new Promise((r) => setTimeout(r, 0));
@@ -93,55 +102,70 @@ export async function parsePdfBuffer(
         num: p,
         text: ordered.map((l) => l.str).join('\n'),
         lines: ordered,
+        tableRows: extractTableRows(lines),
       });
     }
 
-    let ocrPagesRun = 0;
+    const retry = opts.retry;
     if (enableOcr && typeof document !== 'undefined') {
-      const ocrTargets = planOcrPages(parsedPages, { maxPages: 3 }).filter((t) => {
-        const pg = parsedPages.find((r) => r.num === t.page);
-        return pg && pg.text.trim().length < 20;
-      });
+      const ocrTargets = retry
+        ? [{ page: retry.page }]
+        : planOcrPages(parsedPages, { maxPages: parsedPages.length }).filter((t) => {
+            const pg = parsedPages.find((r) => r.num === t.page);
+            return pg && pg.text.trim().length < 20;
+          });
 
       if (ocrTargets.length > 0) {
         opts.onProgress?.(`检测到 ${ocrTargets.length} 个扫描页，启动本地 Tesseract OCR…`);
         const { createWorker } = await import('tesseract.js');
-        const worker = await createWorker('eng');
+        const worker = await createWorker('eng').catch(() => null);
+        let completed = 0;
         try {
           for (const target of ocrTargets) {
-            const page = await doc.getPage(target.page);
-            const viewport = page.getViewport({ scale: 1.5 });
-            const canvas = document.createElement('canvas');
-            canvas.width = viewport.width;
-            canvas.height = viewport.height;
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-              await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-              const ocrRes = await worker.recognize(canvas);
-              const idx = parsedPages.findIndex((r) => r.num === target.page);
-              const recognized = ocrRes.data.text.trim();
-              if (idx !== -1 && recognized) {
-                parsedPages[idx] = {
-                  num: target.page,
-                  text: recognized,
-                  lines: recognized
-                    .split(/\r?\n/)
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-                    .map((str, i) => ({
-                      str,
-                      x: 40,
-                      y: Math.max(20, 760 - i * 18),
-                      w: 480,
-                      h: 14,
-                    })),
-                };
-                ocrPagesRun += 1;
+            const original = parsedPages[target.page - 1];
+            if (!original) continue;
+            opts.onProgress?.(`OCR ${++completed} / ${ocrTargets.length} · 第 ${target.page} 页`);
+            original.ocrStatus = 'failed';
+            if (!worker) continue;
+            try {
+              const page = await doc.getPage(target.page);
+              const viewport = page.getViewport({ scale: 1.5 });
+              const canvas = document.createElement('canvas');
+              canvas.width = viewport.width;
+              canvas.height = viewport.height;
+              const ctx = canvas.getContext('2d');
+              if (ctx) {
+                await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+                const ocrRes = await worker.recognize(canvas);
+                const idx = parsedPages.findIndex((r) => r.num === target.page);
+                const recognized = ocrRes.data.text.trim();
+                if (!recognized) original.ocrStatus = 'empty';
+                if (idx !== -1 && recognized) {
+                  parsedPages[idx] = {
+                    num: target.page,
+                    ocrStatus: 'recognized',
+                    text: recognized,
+                    lines: recognized
+                      .split(/\r?\n/)
+                      .map((s) => s.trim())
+                      .filter(Boolean)
+                      .map((str, i) => ({
+                        str,
+                        x: 40,
+                        y: Math.max(20, 760 - i * 18),
+                        w: 480,
+                        h: 14,
+                      })),
+                  };
+                }
               }
+            } catch {
+              // A corrupt page must not discard the text already read from other pages.
+              original.ocrStatus = 'failed';
             }
           }
         } finally {
-          await worker.terminate();
+          await worker?.terminate();
         }
       }
     }
@@ -151,7 +175,7 @@ export async function parsePdfBuffer(
       pages: parsedPages,
       fullText: parsedPages.map((p) => p.text).join('\f'),
       mathLines,
-      ocrPagesRun,
+      ocrPagesRun: parsedPages.filter((p) => p.ocrStatus === 'recognized').length,
       storageBuf,
     };
   } finally {

@@ -60,9 +60,39 @@ export interface GroundedAnswer {
 }
 
 const STOPWORDS = new Set([
-  'the', 'and', 'for', 'are', 'with', 'that', 'this', 'from', 'was', 'were',
-  'have', 'has', 'had', 'not', 'but', 'can', 'into', 'our', 'their', 'which',
-  '的', '了', '在', '是', '和', '与', '对', '中', '及', '为', '什么', '怎么', '如何',
+  'the',
+  'and',
+  'for',
+  'are',
+  'with',
+  'that',
+  'this',
+  'from',
+  'was',
+  'were',
+  'have',
+  'has',
+  'had',
+  'not',
+  'but',
+  'can',
+  'into',
+  'our',
+  'their',
+  'which',
+  '的',
+  '了',
+  '在',
+  '是',
+  '和',
+  '与',
+  '对',
+  '中',
+  '及',
+  '为',
+  '什么',
+  '怎么',
+  '如何',
 ]);
 
 export function tokenizeForSearch(text: string): string[] {
@@ -86,6 +116,42 @@ export function tokenizeForSearch(text: string): string[] {
   return tokens;
 }
 
+// Query expansion only. Never append synonyms or expected answer values to evidence.
+const RESEARCH_TERMS: [RegExp, string][] = [
+  [/显卡|图形处理器|硬件|加速卡|训练设备|计算设备|算力|显存/, 'gpu gpus hardware training'],
+  [/优化器|动量|衰减系数|优化算法|二阶矩/, 'optimizer adam beta'],
+  [/预热|热身|升温|暖启动/, 'warmup_steps warmup schedule'],
+  [/学习率|步长/, 'learning rate schedule'],
+  [/训练集|语料|数据集/, 'training dataset data'],
+  [/平行句|句对|对句|句子对|样本数/, 'sentence pairs'],
+  [/英德|德语|德文|英译德|英语到德/, 'english-german english german'],
+  [/英法|法语|法文|英译法|英语到法/, 'english-to-french english french'],
+  [/翻译|译文/, 'translation'],
+  [/分数|得分|评分/, 'score scores'],
+  [/训练|训了/, 'training trained'],
+  [/大模型|大型|大号|大版本|大规模模型/, 'big models'],
+  [/多少天|几天|多久|耗时|时长|用时|训练时间|多长时间/, 'training days hours schedule'],
+  [/图卷积/, 'graph convolutional networks'],
+  [/自注意力/, 'self-attention'],
+  [/多头/, 'multi-head heads'],
+  [/位置编码/, 'positional encoding'],
+  [/正则化|丢弃率|失活/, 'regularization dropout'],
+  [/消融/, 'ablation variations'],
+  [/批量|批次/, 'batch size'],
+  [/激活函数/, 'activation function'],
+  [/损失函数/, 'loss function'],
+  [/准确率|精度/, 'accuracy'],
+  [/局限|不足|未来工作/, 'limitations future work'],
+  [/复杂度|并行性/, 'complexity parallelization'],
+  [/延迟|时延/, 'latency'],
+  [/水果|果实/, 'fruits'],
+];
+
+export function expandResearchQuery(query: string): string[] {
+  const terms = RESEARCH_TERMS.filter(([re]) => re.test(query)).map(([, words]) => words);
+  return Array.from(new Set(tokenizeForSearch([query, ...terms].join(' '))));
+}
+
 /** 混合检索（支持按 paperId / chapter 过滤，自动返回页码与章节锚点） */
 export function searchChunks(
   chunks: HierarchicalChunk[],
@@ -93,7 +159,7 @@ export function searchChunks(
   opts: { topK?: number; paperId?: string; chapterPrefix?: string } = {},
 ): RagSearchHit[] {
   const topK = opts.topK ?? 5;
-  const qTokens = Array.from(new Set(tokenizeForSearch(query)));
+  const qTokens = expandResearchQuery(query);
   if (!qTokens.length || !chunks.length) return [];
 
   const filtered = chunks.filter((c) => {
@@ -114,8 +180,7 @@ export function searchChunks(
     return toks;
   });
 
-  const avgLen =
-    docTokens.reduce((acc, t) => acc + t.length, 0) / Math.max(1, docTokens.length);
+  const avgLen = docTokens.reduce((acc, t) => acc + t.length, 0) / Math.max(1, docTokens.length);
   const N = filtered.length;
   const k1 = 1.2;
   const b = 0.75;
@@ -149,6 +214,14 @@ export function searchChunks(
   }
 
   scored.sort((a, bHit) => bHit.score - a.score);
+  if (topK > 1 && /对比|比较|版本|变化|versions?|compare|versus/i.test(query)) {
+    const firstByPaper = new Map<string, RagSearchHit>();
+    for (const item of scored) {
+      if (!firstByPaper.has(item.chunk.paperId)) firstByPaper.set(item.chunk.paperId, item);
+      if (firstByPaper.size >= Math.ceil(topK / 2)) break;
+    }
+    return [...new Set([...firstByPaper.values(), ...scored])].slice(0, topK);
+  }
   return scored.slice(0, topK);
 }
 
@@ -205,7 +278,7 @@ export function searchChunksIndexed(
 ): RagSearchHit[] {
   const opts = typeof topKOrOpts === 'number' ? { topK: topKOrOpts } : topKOrOpts;
   const topK = opts.topK ?? 5;
-  const qTokens = Array.from(new Set(tokenizeForSearch(query)));
+  const qTokens = expandResearchQuery(query);
   const N = index.chunks.length;
   if (!qTokens.length || N === 0) return [];
 
@@ -303,7 +376,11 @@ function buildLocateNeedles(snippet: string): string[] {
   return needles;
 }
 
-function searchPagesSubset(subset: PdfPage[], needles: string[]): LineLocateResult | null {
+function searchPagesSubset(
+  subset: PdfPage[],
+  needles: string[],
+  exactOnly = false,
+): LineLocateResult | null {
   const primaryNeedle = needles[0];
   if (!primaryNeedle) return null;
 
@@ -325,6 +402,7 @@ function searchPagesSubset(subset: PdfPage[], needles: string[]): LineLocateResu
     }
   }
 
+  if (exactOnly) return null;
   const lowerNeedles = needles.map((n) => n.toLowerCase());
   let best: LineLocateResult | null = null;
   for (const p of subset) {
@@ -375,9 +453,9 @@ export function locateLine(
 
     if (priorityPages.length > 0) {
       const localHit = searchPagesSubset(priorityPages, needles);
-      if (localHit) return localHit;
+      if (localHit?.matchType === 'exact') return localHit;
       const remainingPages = pages.filter((p) => !seenPages.has(p.num));
-      return remainingPages.length > 0 ? searchPagesSubset(remainingPages, needles) : null;
+      return searchPagesSubset(remainingPages, needles, true) ?? localHit;
     }
   }
 
@@ -385,7 +463,9 @@ export function locateLine(
 }
 
 function normalizeThousands(text: string): string {
-  return text.replace(/\b\d{1,3}(?:,\d{3})+\b/g, (m) => m.replace(/,/g, ''));
+  return text
+    .replace(/(\d)\.\s+(?=\d)/g, '$1.')
+    .replace(/\b\d{1,3}(?:,\d{3})+\b/g, (m) => m.replace(/,/g, ''));
 }
 
 function extractSignificantNumbers(text: string): string[] {
@@ -424,7 +504,10 @@ function hasNumericToken(
     }
   }
 
-  if (!normalizedNum.endsWith('%') && (sciMatch || /\d+(?:\.\d+)?e[+-]?\d+/i.test(normalizedSourceText))) {
+  if (
+    !normalizedNum.endsWith('%') &&
+    (sciMatch || /\d+(?:\.\d+)?e[+-]?\d+/i.test(normalizedSourceText))
+  ) {
     const targetVal = Number(normalizedNum);
     if (Number.isFinite(targetVal)) {
       const sourceNums = extractSignificantNumbers(normalizedSourceText);
@@ -462,9 +545,7 @@ function extractCitationBracketNumbers(text: string): number[] {
   const nums: number[] = [];
   const seen = new Set<number>();
   const str = String(text || '');
-  const matches = str.matchAll(
-    /\[(\s*\d{1,3}(?:\s*[,，]\s*\d{1,3}|\s*[-–]\s*\d{1,3})*\s*)\]/g,
-  );
+  const matches = str.matchAll(/\[(\s*\d{1,3}(?:\s*[,，]\s*\d{1,3}|\s*[-–]\s*\d{1,3})*\s*)\]/g);
   for (const match of matches) {
     const inner = match[1];
     if (!inner) continue;
@@ -518,22 +599,160 @@ function extractCitationBracketNumbers(text: string): number[] {
 }
 
 /** 抗幻觉核验：检查生成回答中的每句话、关键数值与引用编号 [n] 是否在检索片段中有真实依据 */
+/** Keep an assignment within a single evidence span. A number somewhere else in
+ * a second group, paper or page is not support for this one. Deliberately
+ * conservative: these are consistency checks, never semantic entailment. */
+function factClauses(text: string) {
+  return normalizeThousands(text.replace(/\*\*/g, '')).split(
+    /(?<!\d)[,，;；。!?]|,(?!\d)|[，;；。!?]|\.(?=\s)|\s+(?:and|while|but|versus|vs\.?)\s+|以及|而|分别为|\n+/i,
+  );
+}
+
+const UNIT_NAMES: Record<string, string> = {
+  毫秒: 'ms',
+  秒: 's',
+  分钟: 'min',
+  天: 'days',
+  小时: 'hours',
+  千克: 'kg',
+  公斤: 'kg',
+  day: 'days',
+  hour: 'hours',
+  seconds: 's',
+  milliseconds: 'ms',
+  个果实: 'fruits',
+  枚果实: 'fruits',
+};
+function unitAfter(text: string, num: string): string {
+  const match = new RegExp(
+    '(?<![0-9.])' +
+      escapeRegExp(num) +
+      String.raw`\s*(毫秒|秒|分钟|小时|天|千克|公斤|个果实|枚果实|(?:milliseconds|seconds|ms|min|s|kg|mg|km|cm|mm|g|m|gb|mb|days?|hours?|fruits?|gpu[s]?|tpu[s]?|bleu)\b|%)`,
+    'i',
+  ).exec(text);
+  const unit = match?.[1]?.toLowerCase() ?? '';
+  return UNIT_NAMES[unit] ?? unit;
+}
+
+function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: number[]) {
+  const unsupported = new Set<string>();
+  const badRefs = new Set<string>();
+  for (const m of text.matchAll(/\[(\d{4,})\]/g)) {
+    if (!/^(?:19|20)\d\d$/.test(m[1] ?? '') && !hits.some((h) => h.chunk.text.includes(m[0])))
+      badRefs.add(m[0]);
+  }
+  const lines = text.split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/);
+  const sources = hits.map(({ chunk }) => normalizeThousands(chunk.section + ' ' + chunk.text));
+  const clauses = sources.map((s) =>
+    factClauses(
+      s.replace(
+        /(\b(?:in |of )?(?:group|arm|cohort|class)|[a-z]+[,]?)\s*\n+\s*(?=[A-Za-z]+[.,]|[a-z])/g,
+        '$1 ',
+      ),
+    ),
+  );
+  const evidence = sources.join(' ').toLowerCase();
+  for (const line of lines) {
+    let eligible = hits.map((_, i) => i);
+    const ids = Array.from(line.matchAll(/\[E(\d+)\b[^\]]*\]/gi));
+    const pages = Array.from(line.matchAll(/\bP\.\s*(\d+)|第\s*(\d+)\s*页/gi));
+    if (ids.length) {
+      eligible = [];
+      for (const m of ids) {
+        const idx = evidenceIds ? evidenceIds.indexOf(Number(m[1])) : Number(m[1]) - 1;
+        if (hits[idx]) eligible.push(idx);
+        else badRefs.add(m[0]);
+      }
+    }
+    if (pages.length) {
+      const pageNums = pages.map((m) => Number(m[1] ?? m[2]));
+      for (const m of pages) {
+        if (!eligible.some((i) => hits[i]?.chunk.pageStart === Number(m[1] ?? m[2])))
+          badRefs.add(m[0]);
+      }
+      eligible = eligible.filter((i) => pageNums.includes(hits[i]?.chunk.pageStart ?? -1));
+    }
+    const plain = line.replace(/\[(?:E\d+|P\.)[^\]]*\]|第\s*\d+\s*页|^\s*\d+[.)]\s+/gi, '');
+    for (const clause of factClauses(plain)) {
+      const literal = normalizeThousands(clause).trim().replace(/\s+/g, ' ').toLowerCase();
+      if (
+        literal.length >= 6 &&
+        eligible.some((i) => sources[i]?.toLowerCase().replace(/\s+/g, ' ').includes(literal))
+      )
+        continue;
+      const version = clause.match(/\bv(\d+)\b/i)?.[1];
+      const anchors = [
+        ...new Set(
+          clause.match(
+            /\b[A-Z][a-zA-Z_-]{2,}\b|[甲乙丙丁ABCD]组|(?:精确率|召回率|准确率|延迟|吞吐量)|\b(?:precision|recall|latency|accuracy|throughput)\b/g,
+          ) ?? [],
+        ),
+      ].filter(
+        (s) =>
+          !/^(?:The|Our|This|That|For|BLEU|WMT|Transformer|These|With|And|Table|Figure|GPU|TPU)$/i.test(
+            s,
+          ) && evidence.includes(s.toLowerCase()),
+      );
+      const nums = extractSignificantNumbers(clause);
+      for (const m of clause.matchAll(/(?<![a-z0-9.[-])\d(?![.\d\]])/gi)) {
+        if (anchors.length || unitAfter(clause, m[0])) nums.push(m[0]);
+      }
+      for (const n of nums) {
+        const num = normalizeThousands(n);
+        const unit = unitAfter(clause, num);
+        const matched = eligible.some((i) => {
+          const src = sources[i] ?? '';
+          const id = hits[i]?.chunk.paperId ?? '';
+          if (version && /v\d+\b/i.test(id) && !new RegExp('v' + version + '\\b', 'i').test(id))
+            return false;
+          if (!hasNumericToken(src.toLowerCase(), src.toLowerCase(), num)) return false;
+          if (!anchors.length && !unit) return true;
+          return clauses[i]?.some((part) => {
+            const lower = part.toLowerCase();
+            if (!hasNumericToken(lower, lower, num)) return false;
+            const actualUnit = unitAfter(part, num);
+            if (unit && unit !== actualUnit && !(unit === 'bleu' && /\bbleu\b/i.test(src)))
+              return false;
+            return anchors.every((a) => lower.includes(a.toLowerCase()));
+          });
+        });
+        if (!matched) unsupported.add(num);
+      }
+    }
+  }
+  return { unsupported, badRefs };
+}
+
 export function verifyClaimAgainstSources(
   answerText: string,
   hits: RagSearchHit[],
-  opts?: { maxKnownRef?: number },
+  opts?: { maxKnownRef?: number; evidenceIds?: number[] },
 ): HallucinationCheckResult {
   const trimmedAnswer = String(answerText ?? '');
 
-  const sourceConcat = hits.map((h) => `${h.chunk.chapter} ${h.chunk.section} ${h.chunk.text}`).join('\n');
+  const sourceConcat = hits
+    .map((h) => `${h.chunk.chapter} ${h.chunk.section} ${h.chunk.text}`)
+    .join('\n');
   const sourceLower = sourceConcat.toLowerCase();
   const normalizedSourceLower = normalizeThousands(sourceLower);
-  const answerNums = extractSignificantNumbers(trimmedAnswer);
+  const facts = trimmedAnswer.replace(/\[证据\s+\d+\s*·[^\]]*\]|\[P\.\d+\s*·[^\]]*\]/g, '');
+  const { unsupported, badRefs } = checkBoundFacts(facts, hits, opts?.evidenceIds);
+  const answerNums = Array.from(
+    new Set([
+      ...extractSignificantNumbers(
+        normalizeThousands(
+          facts.replace(/\[(?:E\d+|P\.)[^\]]*\]|第\s*\d+\s*页|^\s*\d+[.)]\s+/gim, ''),
+        ),
+      ),
+      ...unsupported,
+    ]),
+  );
   const verifiedNumbers: string[] = [];
   const unverifiedNumbers: string[] = [];
 
   for (const num of answerNums) {
-    if (hasNumericToken(normalizedSourceLower, sourceLower, num)) verifiedNumbers.push(num);
+    if (!unsupported.has(num) && hasNumericToken(normalizedSourceLower, sourceLower, num))
+      verifiedNumbers.push(num);
     else unverifiedNumbers.push(num);
   }
 
@@ -544,7 +763,7 @@ export function verifyClaimAgainstSources(
       ? opts.maxKnownRef
       : maxSourceRef;
   const answerCitationNums = extractCitationBracketNumbers(trimmedAnswer);
-  const unverifiedCitations: string[] = [];
+  const unverifiedCitations: string[] = [...badRefs];
 
   for (const refNum of answerCitationNums) {
     const exceedsMax = maxKnownRef > 0 && refNum > maxKnownRef;
@@ -596,9 +815,7 @@ export function verifyClaimAgainstSources(
   }
 
   const sentRatio = sentences.length ? supportedCount / sentences.length : 0;
-  const numRatio = answerNums.length
-    ? verifiedNumbers.length / answerNums.length
-    : 1;
+  const numRatio = answerNums.length ? verifiedNumbers.length / answerNums.length : 1;
   const citeRatio = answerCitationNums.length
     ? (answerCitationNums.length - unverifiedCitations.length) / answerCitationNums.length
     : 1;
@@ -612,7 +829,14 @@ export function verifyClaimAgainstSources(
       : answerCitationNums.length > 0
         ? Math.max(0, 0.55 * sentRatio + 0.25 * numRatio + 0.2 * citeRatio - citePenalty)
         : 0.65 * sentRatio + 0.35 * numRatio;
-  const groundednessScore = Number(rawScore.toFixed(3));
+  const groundednessScore = !hits.length
+    ? 0
+    : Number(
+        Math.max(
+          0,
+          unsupported.size || unverifiedCitations.length ? Math.min(0.39, rawScore) : rawScore,
+        ).toFixed(3),
+      );
 
   let verdict: HallucinationCheckResult['verdict'] = 'unverified';
   if (
@@ -672,7 +896,7 @@ export function answerQuestionFromCorpus(
     const preview = truncateAtWordBoundary(h.chunk.text, 220);
     return `[证据 ${idx + 1} · P.${h.chunk.pageStart} · ${h.chunk.section}] ${preview}`;
   });
-  const answer = `基于已检索的 ${hits.length} 条原文片段（已通过行级溯源校验）：\n${lines.join('\n')}`;
+  const answer = `基于已检索的 ${hits.length} 条原文片段（可点击核对原文）：\n${lines.join('\n')}`;
   const audit = verifyClaimAgainstSources(answer, hits);
 
   return {

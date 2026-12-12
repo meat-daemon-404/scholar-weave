@@ -14,6 +14,7 @@ import {
   DEMO_TEXTBOOK_EXCERPT,
   SEED_RESEARCH_ANTIBODIES,
   buildChunkSearchIndex,
+  compareFingerprints,
   computePaperFingerprint,
   extractFiguresAndTables,
   extractOutlineTree,
@@ -28,12 +29,7 @@ import {
   type PdfPage,
   type ResearchAntibody,
 } from '@scholarweave/research-engine';
-import {
-  deletePaperAll,
-  loadPaperMetaList,
-  loadPaperPages,
-  savePaperColdHot,
-} from './pdf-idb';
+import { setArchived, loadPaperMetaList, loadPaperPages, savePaperColdHot } from './pdf-idb';
 import { analyzePaperInWorker } from './research-worker-client';
 
 export interface WorkspacePaper {
@@ -53,6 +49,8 @@ export interface WorkspacePaper {
   hasBinary: boolean;
   source: 'demo' | 'upload' | 'arxiv';
   addedAt: string;
+  archived?: boolean;
+  sha256?: string;
 }
 
 export interface LlmConfig {
@@ -96,12 +94,16 @@ export interface PromptAuditRecord {
   plannedTools: string[];
   toolTrace: Array<{ phase: string; title: string; detail: string; passed?: boolean }>;
   groundednessScore: number;
+  isolatedDraft?: string;
+  memoryEnabled?: boolean;
+  evidenceStatus?: string;
   unverifiedNumbersBlocked: string[];
   unverifiedCitationsBlocked?: string[];
   latencyMs: number;
 }
 
 const STORAGE_KEYS = {
+  selection: 'sw_selected_sources_v1',
   manifest: 'sw_workspace_manifest_v3',
   antibodies: 'sw_immune_antibodies_v2',
   llm: 'sw_llm_config_v2',
@@ -218,18 +220,16 @@ function makeSeedPaper(
 }
 
 const SEED_PAPERS: WorkspacePaper[] = [
-  makeSeedPaper(DEMO_PAPER_V7.id, 'Attention Is All You Need (v7)', DEMO_PAPER_V7.text, {
+  makeSeedPaper(DEMO_PAPER_V7.id, '示例节选 · Attention Is All You Need (v7)', DEMO_PAPER_V7.text, {
     arxivId: '1706.03762v7',
     year: 2017,
   }),
-  makeSeedPaper(DEMO_PAPER_V1.id, 'Attention Is All You Need (v1)', DEMO_PAPER_V1.text, {
+  makeSeedPaper(DEMO_PAPER_V1.id, '示例节选 · Attention Is All You Need (v1)', DEMO_PAPER_V1.text, {
     arxivId: '1706.03762v1',
     year: 2017,
   }),
   makeSeedPaper('udl-541', 'Understanding Deep Learning (541p 教材节选)', DEMO_TEXTBOOK_EXCERPT, {
-    arxivId: '2312.00001',
     year: 2023,
-    pageCount: 541,
   }),
 ];
 
@@ -269,12 +269,16 @@ export interface LibraryContextValue {
     binary?: ArrayBuffer,
   ) => Promise<{ paper: WorkspacePaper; duplicate: DuplicateMatch | null }>;
   removePaper: (id: string) => Promise<void>;
+  archivedPapers: WorkspacePaper[];
+  restorePaper: (id: string) => Promise<void>;
 }
 
 export interface StudioUiContextValue {
   activeCitationTarget: CitationTarget | null;
   setActiveCitationTarget: (target: CitationTarget | null) => void;
   openCitationInReader: (target: CitationTarget) => void;
+  comparison?: [string, string];
+  setComparison: (pair: [string, string] | undefined) => void;
   studioTab: StudioTab | null;
   setStudioTab: (tab: StudioTab | null) => void;
   auditSubTab: AuditSubTab;
@@ -308,12 +312,17 @@ const StudioUiContext = createContext<StudioUiContextValue | null>(null);
 const RuntimeContext = createContext<RuntimeContextValue | null>(null);
 
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
+  const [archivedPapers, setArchivedPapers] = useState<WorkspacePaper[]>([]);
   const [papers, setPapers] = useState<WorkspacePaper[]>(SEED_PAPERS);
   const [selectedPaperIds, setSelectedPaperIds] = useState<string[]>(() =>
-    SEED_PAPERS.map((p) => p.id),
+    safeReadJson<string[]>(
+      STORAGE_KEYS.selection,
+      SEED_PAPERS.map((p) => p.id),
+    ).filter((id) => SEED_PAPERS.some((p) => p.id === id)),
   );
   const [activePaperId, setActivePaperId] = useState<string>(DEMO_PAPER_V7.id);
   const [activeCitationTarget, setActiveCitationTarget] = useState<CitationTarget | null>(null);
+  const [comparison, setComparison] = useState<[string, string]>();
   const [studioTab, setStudioTab] = useState<StudioTab | null>(null);
   const [auditSubTab, setAuditSubTab] = useState<AuditSubTab>('audit');
   const [studioExpanded, setStudioExpanded] = useState(false);
@@ -339,7 +348,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           ? saved.direction.trim()
           : DEFAULT_RESEARCH_PROFILE.direction,
       courseTopics: Array.isArray(saved.courseTopics)
-        ? saved.courseTopics.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        ? saved.courseTopics.filter(
+            (t): t is string => typeof t === 'string' && t.trim().length > 0,
+          )
         : DEFAULT_RESEARCH_PROFILE.courseTopics,
     };
   });
@@ -354,12 +365,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       try {
         const stored = await loadPaperMetaList<WorkspacePaper>();
         if (cancelled) return;
-        if (stored.length > 0) {
-          const sorted = stored
+        const live = stored.filter((p) => !p.archived && p.source !== 'demo');
+        setArchivedPapers(stored.filter((p) => p.archived));
+        if (live.length > 0) {
+          const sorted = live
             .slice()
             .sort((a, b) => (b.addedAt || '').localeCompare(a.addedAt || ''));
           setPapers(sorted);
-          setSelectedPaperIds(sorted.map((p) => p.id));
+          const saved = safeReadJson<string[] | null>(STORAGE_KEYS.selection, null);
+          setSelectedPaperIds(
+            sorted.map((p) => p.id).filter((id) => saved === null || saved.includes(id)),
+          );
           setActivePaperId(sorted[0]?.id ?? DEMO_PAPER_V7.id);
         }
       } finally {
@@ -400,6 +416,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (hydratedRef.current) safeWriteJson(STORAGE_KEYS.selection, selectedPaperIds);
+  }, [selectedPaperIds]);
 
   // Only write lightweight manifest (<5 KB) to localStorage after hydration barrier
   useEffect(() => {
@@ -446,9 +466,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     void loadPaperPages(activePaper.id).then((cold) => {
       if (cancelled || !cold) return;
       setPapers((prev) =>
-        prev.map((p) =>
-          p.id === cold.id ? { ...p, text: cold.text, pages: cold.pages } : p,
-        ),
+        prev.map((p) => (p.id === cold.id ? { ...p, text: cold.text, pages: cold.pages } : p)),
       );
     });
     return () => {
@@ -463,15 +481,17 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const selectedChunks = useMemo(() => {
     const selectedSet = new Set(selectedPaperIds);
     const scoped = papers.filter((p) => selectedSet.has(p.id));
-    return (scoped.length > 0 ? scoped : papers).flatMap((p) => p.chunks);
+    return scoped.flatMap((p) => p.chunks);
   }, [papers, selectedPaperIds]);
 
   const searchSelectedChunks = useCallback(
     (query: string, topK = 5) =>
-      searchChunksIndexed(chunkIndex, query, {
-        topK,
-        paperIds: selectedPaperIds.length > 0 ? selectedPaperIds : undefined,
-      }),
+      selectedPaperIds.length === 0
+        ? []
+        : searchChunksIndexed(chunkIndex, query, {
+            topK,
+            paperIds: selectedPaperIds,
+          }),
     [chunkIndex, selectedPaperIds],
   );
 
@@ -497,19 +517,62 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       input: Omit<WorkspacePaper, 'outline' | 'captions' | 'chunks' | 'addedAt'>,
       binary?: ArrayBuffer,
     ): Promise<{ paper: WorkspacePaper; duplicate: DuplicateMatch | null }> => {
-      const analyzed = await analyzePaperInWorker(
-        { id: input.id, title: input.title, arxivId: input.arxivId, text: input.text },
-        papersRef.current.map((p) => ({
-          id: p.id,
-          title: p.title,
-          arxivId: p.arxivId,
-          text: p.text,
-          fingerprint: p.fingerprint,
-        })),
+      const sha256 =
+        binary && globalThis.crypto?.subtle
+          ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', binary)), (v) =>
+              v.toString(16).padStart(2, '0'),
+            ).join('')
+          : undefined;
+      const updating = papersRef.current.some((p) => p.id === input.id && p.source !== 'demo');
+      const library = papersRef.current.filter((p) => p.source !== 'demo' && p.id !== input.id);
+      const fp = computePaperFingerprint(input.title, input.text, input.arxivId);
+      const existing = await Promise.all(
+        library.map(async (p) => {
+          let text = p.text;
+          if (!p.pages && p.fingerprint) {
+            const match = compareFingerprints(fp, p.fingerprint);
+            const sameBase = fp.arxivBase && fp.arxivBase === p.fingerprint.arxivBase;
+            if (
+              (sha256 && sha256 === p.sha256) ||
+              sameBase ||
+              match.sketchJaccard >= 0.25 ||
+              match.simhashSim >= 0.72 ||
+              fp.titleNorm === p.fingerprint.titleNorm ||
+              fp.textLength <= 3000
+            ) {
+              text = (await loadPaperPages(p.id))?.text ?? text;
+            }
+          }
+          return {
+            id: p.id,
+            title: p.title,
+            arxivId: p.arxivId,
+            text,
+            fingerprint: p.fingerprint,
+            hasBinary: p.hasBinary,
+          };
+        }),
       );
-
+      const analyzed = await analyzePaperInWorker(
+        {
+          id: input.id,
+          title: input.title,
+          arxivId: input.arxivId,
+          text: input.text,
+          hasBinary: input.hasBinary,
+        },
+        existing,
+      );
+      if (
+        analyzed.duplicate &&
+        input.hasBinary &&
+        !library.find((p) => p.id === analyzed.duplicate?.existingId)?.hasBinary
+      ) {
+        analyzed.duplicate.diff.recommendedKeepId = input.id;
+      }
       const fullPaper: WorkspacePaper = {
         ...input,
+        sha256,
         pages: input.pages ?? buildPagesFromText(input.text),
         outline: analyzed.outline,
         captions: analyzed.captions,
@@ -521,9 +584,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       await savePaperColdHot(fullPaper, binary);
 
       hydratedRef.current = true;
-      setPapers((prev) => [fullPaper, ...prev.filter((p) => p.id !== fullPaper.id)]);
+      const merge = (prev: WorkspacePaper[]) => [
+        fullPaper,
+        ...prev.filter((p) => p.source !== 'demo' && p.id !== fullPaper.id),
+      ];
+      papersRef.current = merge(papersRef.current);
+      setPapers(merge);
+      setArchivedPapers((prev) => prev.filter((p) => p.id !== fullPaper.id));
       setSelectedPaperIds((prev) =>
-        prev.includes(fullPaper.id) ? prev : [fullPaper.id, ...prev],
+        updating
+          ? prev
+          : [
+              fullPaper.id,
+              ...prev.filter((id) => id !== fullPaper.id && !SEED_PAPERS.some((p) => p.id === id)),
+            ],
       );
       setActivePaperId(fullPaper.id);
       return { paper: fullPaper, duplicate: analyzed.duplicate };
@@ -532,13 +606,37 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
 
   const removePaper = useCallback(async (id: string): Promise<void> => {
-    await deletePaperAll(id);
+    const removed = papersRef.current.find((p) => p.id === id);
+    if (!removed) return;
+    if (removed.source !== 'demo') {
+      await setArchived(id, true);
+      setArchivedPapers((items) => [
+        { ...removed, pages: undefined, text: removed.text.slice(0, 600), archived: true },
+        ...items,
+      ]);
+    }
     setPapers((prev) => {
       const next = prev.filter((p) => p.id !== id);
       return next.length > 0 ? next : SEED_PAPERS;
     });
     setSelectedPaperIds((prev) => prev.filter((item) => item !== id));
   }, []);
+
+  const restorePaper = useCallback(
+    async (id: string) => {
+      const paper = archivedPapers.find((p) => p.id === id);
+      if (!paper) return;
+      await setArchived(id, false);
+      setPapers((prev) => [
+        { ...paper, archived: false },
+        ...prev.filter((p) => p.source !== 'demo' && p.id !== id),
+      ]);
+      setArchivedPapers((prev) => prev.filter((p) => p.id !== id));
+      setSelectedPaperIds((prev) => prev.filter((item) => !SEED_PAPERS.some((p) => p.id === item)));
+      setActivePaperId(id);
+    },
+    [archivedPapers],
+  );
 
   const addAntibody = useCallback((ab: ResearchAntibody) => {
     setAntibodies((prev) => [ab, ...prev.filter((item) => item.id !== ab.id)]);
@@ -587,6 +685,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setActivePaperId,
       addPaper,
       removePaper,
+      archivedPapers,
+      restorePaper,
     }),
     [
       papers,
@@ -599,6 +699,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       togglePaperSelection,
       addPaper,
       removePaper,
+      archivedPapers,
+      restorePaper,
     ],
   );
 
@@ -607,6 +709,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       activeCitationTarget,
       setActiveCitationTarget,
       openCitationInReader,
+      comparison,
+      setComparison,
       studioTab,
       setStudioTab,
       auditSubTab,
@@ -618,6 +722,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [
       activeCitationTarget,
       openCitationInReader,
+      comparison,
       studioTab,
       auditSubTab,
       openModelSettings,
@@ -691,8 +796,5 @@ export function useWorkspace(): WorkspaceContextValue {
   const library = useLibrary();
   const studioUi = useStudioUi();
   const runtime = useRuntime();
-  return useMemo(
-    () => ({ ...library, ...studioUi, ...runtime }),
-    [library, studioUi, runtime],
-  );
+  return useMemo(() => ({ ...library, ...studioUi, ...runtime }), [library, studioUi, runtime]);
 }

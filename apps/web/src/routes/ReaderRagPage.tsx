@@ -8,7 +8,7 @@
   useState,
 } from 'react';
 import {
-  INLINE_CITATION_PATTERN,
+  inlineCitationMatches,
   answerQuestionFromCorpus,
   buildBidirectionalIndex,
   citationNumbers,
@@ -380,7 +380,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     if (block.bibliography || /^\s*(?:\x60{3}|~~~)/.test(block.text)) return text;
     const pieces = [];
     let start = 0;
-    for (const match of text.matchAll(INLINE_CITATION_PATTERN)) {
+    for (const match of inlineCitationMatches(text)) {
       const numbers = citationNumbers(match[1] ?? '');
       if (!numbers.some((number) => linkedNumbers.has(number))) continue;
       pieces.push(
@@ -1004,7 +1004,9 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
             <span className="text-xs text-ink-2">
               {hallucinationAudit.unverifiedNumbers.length
                 ? '未证实的数字：' + hallucinationAudit.unverifiedNumbers.join('、')
-                : '所检索的片段未发现可疑数字。'}
+                : hallucinationAudit.unverifiedCitations.length
+                  ? '未找到的引用：' + hallucinationAudit.unverifiedCitations.join('、')
+                  : '未发现数值或引用冲突，仍需复核语义。'}
             </span>
           )}
         </section>

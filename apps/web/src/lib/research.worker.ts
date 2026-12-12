@@ -36,7 +36,7 @@ export type WorkerRequestMessage =
   | {
       id: number;
       kind: 'analyze_paper';
-      paper: { id: string; title: string; arxivId?: string; text: string };
+      paper: { id: string; title: string; arxivId?: string; hasBinary?: boolean; text: string };
       existingPapers: PaperInput[];
     };
 
@@ -50,7 +50,11 @@ export interface AnalyzePaperWorkerResult {
 
 export type WorkerResponseMessage =
   | { id: number; kind: 'progress'; message: string }
-  | { id: number; kind: 'ok'; result: ParsedPdfDocument | DuplicateMatch | AnalyzePaperWorkerResult | null }
+  | {
+      id: number;
+      kind: 'ok';
+      result: ParsedPdfDocument | DuplicateMatch | AnalyzePaperWorkerResult | null;
+    }
   | { id: number; kind: 'error'; error: string };
 
 interface DedicatedWorkerBridge {
@@ -99,6 +103,7 @@ workerScope.onmessage = (event: MessageEvent<WorkerRequestMessage>) => {
             id: paper.id,
             title: paper.title,
             arxivId: paper.arxivId,
+            hasBinary: paper.hasBinary,
             text: paper.text,
             fingerprint,
           },

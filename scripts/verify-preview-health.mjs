@@ -1,26 +1,26 @@
-import { execSync } from 'node:child_process';
-
-const urlArg = process.argv[2] ?? process.env.PREVIEW_URL ?? 'https://preview.zhicheng.app';
-
-const expectedCommit = execSync('git rev-parse --short HEAD', {
-  stdio: ['ignore', 'pipe', 'ignore'],
-})
-  .toString()
-  .trim();
-
-const healthUrl = `${urlArg.replace(/\/+$/, '')}/api/health`;
-const response = await fetch(healthUrl);
-if (!response.ok) {
-  throw new Error(`Health check failed: ${response.status} ${response.statusText}`);
+const site = (process.argv[2] ?? process.env.PREVIEW_URL ?? 'http://127.0.0.1:8788').replace(
+  /\/+$/,
+  '',
+);
+async function readJson(path) {
+  const r = await fetch(site + path, { signal: AbortSignal.timeout(15000) });
+  if (!r.ok || !r.headers.get('content-type')?.includes('application/json')) {
+    throw new Error(path + ' did not return JSON. Run Pages from apps/web.');
+  }
+  return r.json();
 }
-
-const data = await response.json();
-console.log('Remote /api/health:', data);
-
-if (!data.ok) {
-  throw new Error('Health response ok !== true');
-}
-if (data.commit !== expectedCommit) {
-  throw new Error(`Commit mismatch: expected ${expectedCommit}, got ${data.commit}`);
-}
-console.log(`Verified preview health commit=${data.commit}`);
+const info = await readJson('/api/research/health');
+if (
+  info.ok !== true ||
+  info.service !== 'scholar-weave-edge' ||
+  !info.features?.includes('agent-stream')
+)
+  throw new Error('Unexpected service');
+const build = await readJson('/build-info.json');
+if (!build.commit || (process.argv[3] && !build.commit.startsWith(process.argv[3])))
+  throw new Error('Unexpected build');
+console.log(
+  info.service,
+  build.commit,
+  info.defaultLlmConfigured ? 'model ready' : 'local retrieval',
+);

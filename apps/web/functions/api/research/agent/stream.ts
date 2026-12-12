@@ -5,6 +5,7 @@
  * 256KB 包体上限、能力微熔断缓存、request.signal/cancel 断连联动、滑动空闲超时与 15s SSE 心跳。
  */
 
+import { evidenceToolSchema, prepareEvidence, runEvidenceTool } from './evidence-tools';
 import {
   checkEdgeRateLimit,
   coalesceInFlight,
@@ -30,7 +31,7 @@ interface StreamBody {
   enableThinking?: boolean;
   temperature?: number;
   toolObservations?: string[];
-  evidenceContext?: string;
+  evidence?: unknown;
   maxKnownRef?: number;
   llmConfig?: {
     baseUrl?: string;
@@ -80,6 +81,7 @@ const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const RATE_LIMIT_MAX_REQUESTS = 25;
 
 const REACT_TOOLS_SCHEMA = [
+  ...evidenceToolSchema,
   {
     type: 'function',
     function: {
@@ -128,15 +130,6 @@ const REACT_TOOLS_SCHEMA = [
 
 export function onRequestOptions(): Response {
   return optionsResponse();
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function hasNumericToken(corpusText: string, num: string): boolean {
-  const boundaryRe = new RegExp(`(?<![0-9.])${escapeRegExp(num)}(?![0-9.])`);
-  return boundaryRe.test(corpusText);
 }
 
 async function runArxivSearchTool(
@@ -204,56 +197,13 @@ async function runArxivSearchTool(
   });
 }
 
-function runCheckCitationClaimTool(
-  claim: string,
-  corpusText: string,
-  maxKnownRef?: number,
-): string {
-  const nums = Array.from(new Set(claim.match(/\b\d+(?:\.\d+)?%?\b/g) ?? [])).filter(
-    (n) => !/^(?:19|20)\d{2}$/.test(n),
-  );
-  const matchedNumbers: string[] = [];
-  const unverifiedNumbers: string[] = [];
-  for (const num of nums) {
-    if (hasNumericToken(corpusText, num)) {
-      matchedNumbers.push(num);
-    } else {
-      unverifiedNumbers.push(num);
-    }
-  }
-
-  const citeNums = Array.from(
-    new Set(Array.from(claim.matchAll(/\[(\d{1,3})\]/g)).map((m) => m[1] ?? '')),
-  ).filter(Boolean);
-  const unverifiedCitations = citeNums
-    .filter((numStr) => {
-      const refNum = Number(numStr);
-      if (typeof maxKnownRef === 'number' && Number.isFinite(maxKnownRef) && refNum > maxKnownRef) {
-        return true;
-      }
-      return !corpusText.includes(`[${numStr}]`);
-    })
-    .map((numStr) => `[${numStr}]`);
-
-  const verified = unverifiedNumbers.length === 0 && unverifiedCitations.length === 0;
-  return JSON.stringify({
-    verified,
-    matchedNumbers,
-    unverifiedNumbers,
-    unverifiedCitations,
-    note: verified
-      ? 'All checked numeric claims and citations appear in the workspace evidence.'
-      : 'Some numbers or citations were not found in the local workspace evidence; state clearly if drawing from general knowledge.',
-  });
-}
-
 async function executeReActTool(
   name: string,
   rawArgs: string,
-  corpusText: string,
+  fragments: ReturnType<typeof prepareEvidence>,
   defaultMaxKnownRef?: number,
   waitUntil?: (p: Promise<unknown>) => void,
-): Promise<{ parsedArgs: Record<string, unknown>; observation: string }> {
+): Promise<{ parsedArgs: Record<string, unknown>; observation: string; ids?: number[] }> {
   let parsedArgs: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(rawArgs || '{}');
@@ -271,17 +221,7 @@ async function executeReActTool(
     return { parsedArgs, observation };
   }
 
-  if (name === 'check_citation_claim') {
-    const claim = String(parsedArgs.claim ?? '');
-    const argMaxRef =
-      typeof parsedArgs.max_known_ref === 'number' && Number.isFinite(parsedArgs.max_known_ref)
-        ? parsedArgs.max_known_ref
-        : defaultMaxKnownRef;
-    const observation = runCheckCitationClaimTool(claim, corpusText, argMaxRef);
-    return { parsedArgs, observation };
-  }
-
-  return { parsedArgs, observation: `Unknown tool: ${name}` };
+  return { parsedArgs, ...runEvidenceTool(name, parsedArgs, fragments, defaultMaxKnownRef) };
 }
 
 function streamDeterministicText(text: string, modelLabel: string): Response {
@@ -656,9 +596,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
     typeof body.maxKnownRef === 'number' && Number.isFinite(body.maxKnownRef)
       ? body.maxKnownRef
       : undefined;
-  const corpusForVerification = [effectiveSystemPrompt, String(body.evidenceContext ?? '')].join(
-    '\n',
-  );
+  const fragments = prepareEvidence(body.evidence);
 
   const streamAbort = new AbortController();
   const reqSignal = context.request.signal;
@@ -750,7 +688,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
             ),
           );
 
-          const turn1 = await pumpUpstreamSse(
+          let current = await pumpUpstreamSse(
             turn1Body,
             controller,
             encoder,
@@ -759,23 +697,25 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
             () => cancelled || streamAbort.signal.aborted,
           );
 
-          if (turn1.toolCalls.length > 0 && !cancelled && !streamAbort.signal.aborted) {
+          const history = [...baseMessages];
+          for (
+            let round = 0;
+            round < 2 && current.toolCalls.length && !cancelled && !streamAbort.signal.aborted;
+            round++
+          ) {
             controller.enqueue(
               encoder.encode(
                 `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed: true, thinkingEnabled: enableThinking } })}\n\n`,
               ),
             );
 
-            const toolMessages: ChatMessage[] = [
-              ...baseMessages,
-              {
-                role: 'assistant',
-                content: turn1.content || null,
-                tool_calls: turn1.toolCalls,
-              },
-            ];
+            history.push({
+              role: 'assistant',
+              content: current.content || null,
+              tool_calls: current.toolCalls,
+            });
 
-            for (const call of turn1.toolCalls) {
+            for (const call of current.toolCalls) {
               if (cancelled || streamAbort.signal.aborted) break;
               resetIdleTimer();
               const toolName = call.function.name || 'unknown';
@@ -797,10 +737,10 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                 ),
               );
 
-              const { observation } = await executeReActTool(
+              const { observation, ids } = await executeReActTool(
                 toolName,
                 call.function.arguments || '{}',
-                corpusForVerification,
+                fragments,
                 defaultMaxKnownRef,
                 context.waitUntil,
               );
@@ -814,6 +754,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                         name: toolName,
                         args: parsedPreview,
                         status: 'done',
+                        ids,
                         observation: observation.slice(0, 420),
                       },
                     })}\n\n`,
@@ -821,7 +762,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                 );
               }
 
-              toolMessages.push({
+              history.push({
                 role: 'tool',
                 tool_call_id: call.id,
                 name: toolName,
@@ -840,9 +781,9 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                   stream: true,
                   temperature,
                   max_tokens: MAX_TOKENS_STREAM,
-                  messages: toolMessages,
+                  messages: history,
                 },
-                { enableThinking, includeTools: false },
+                { enableThinking, includeTools: round === 0 && enableReAct },
                 streamAbort.signal,
               );
 
@@ -856,8 +797,10 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                     })}\n\n`,
                   ),
                 );
+                break;
               } else {
-                await pumpUpstreamSse(
+                controller.enqueue(encoder.encode('data: {"replace_draft":true}\n\n'));
+                current = await pumpUpstreamSse(
                   turn2Resp.body,
                   controller,
                   encoder,

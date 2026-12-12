@@ -1,25 +1,16 @@
+import { Suspense, lazy, memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Fragment,
-  Suspense,
-  lazy,
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
-import {
+  computeColumnStats,
+  parseCsvDataset,
   distillResearchAntibody,
   extractPremiseClaims,
-  parseArxivId,
   recallImmuneMemory,
   verifyClaimAgainstSources,
   type ResearchAntibody,
 } from '@scholarweave/research-engine';
+import { AnswerView, type EvidenceRef } from '../components/AnswerView';
 import { SourcesRail } from '../components/SourcesRail';
-import { parsePdfInWorker } from '../lib/research-worker-client';
+import { importLocalPaper } from '../lib/import-local-paper';
 import {
   useLibrary,
   useRuntime,
@@ -63,13 +54,6 @@ interface TraceStep {
   passed?: boolean;
 }
 
-interface EvidenceRef {
-  paperId: string;
-  page: number;
-  section: string;
-  snippet: string;
-}
-
 interface ChatTurn {
   id: string;
   goal: string;
@@ -81,6 +65,8 @@ interface ChatTurn {
   streaming: boolean;
   mode: 'llm-grounded' | 'deterministic';
   modelUsed: string;
+  status?: string;
+  canCopy?: boolean;
   blockedNumbers: string[];
   blockedCitations: string[];
 }
@@ -106,86 +92,6 @@ function createTurnId(count: number): string {
   return `turn-${Date.now()}-${count}`;
 }
 
-function renderAnswerWithCitations(text: string): ReactNode[] {
-  const parts = text.split(/(\[[^\]\n]{1,64}\])/g);
-  return parts.map((part, idx) => {
-    if (/^\[[^\]\n]{1,64}\]$/.test(part)) {
-      return (
-        <span
-          key={idx}
-          className="mx-0.5 inline-flex items-center rounded-md bg-gold-wash px-1.5 py-0.2 align-baseline font-mono text-[11px] font-medium text-gold-ink"
-        >
-          {part}
-        </span>
-      );
-    }
-    return <Fragment key={idx}>{part}</Fragment>;
-  });
-}
-
-function renderParagraphBlock(block: string, showCursor: boolean): ReactNode {
-  const lines = block.split('\n');
-  return (
-    <div className="flex flex-col gap-1.5">
-      {lines.map((line, idx) => {
-        const isLast = idx === lines.length - 1;
-        if (!line.trim()) return null;
-        const leadMatch = line.match(
-          /^((?:\d+\.\s*|[-•]\s*)?[\u4e00-\u9fa5A-Za-z0-9_/·\s]{2,18}：)(.*)$/,
-        );
-        return (
-          <p key={idx} className="m-0">
-            {leadMatch ? (
-              <>
-                <strong className="font-semibold text-ink">{leadMatch[1]}</strong>
-                <span className="text-ink-2">{renderAnswerWithCitations(leadMatch[2] ?? '')}</span>
-              </>
-            ) : (
-              renderAnswerWithCitations(line)
-            )}
-            {isLast && showCursor && (
-              <span className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-accent align-middle" />
-            )}
-          </p>
-        );
-      })}
-    </div>
-  );
-}
-
-/**
- * 段落级增量缓存渲染器：按 `\n\n` 切分，已封口的前置段落用 `useMemo` 缓存，
- * 流式输出时仅解析最后一个活动段落，将复杂度从 O(T^2) 降至 O(T)。
- */
-const IncrementalAnswerView = memo(function IncrementalAnswerView({
-  text,
-  streaming,
-}: {
-  text: string;
-  streaming: boolean;
-}) {
-  const blocks = useMemo(() => text.split(/\n{2,}/), [text]);
-  const sealedKey = blocks.length > 1 ? blocks.slice(0, -1).join('\n\n') : '';
-  const activeBlock = blocks[blocks.length - 1] ?? '';
-
-  const sealedNodes = useMemo(() => {
-    if (!sealedKey) return null;
-    const sealed = sealedKey.split(/\n{2,}/);
-    return sealed.map((blk, i) => <Fragment key={i}>{renderParagraphBlock(blk, false)}</Fragment>);
-  }, [sealedKey]);
-
-  return (
-    <div className="flex flex-col gap-2.5 text-[14.5px] leading-[1.68] text-ink">
-      {sealedNodes}
-      {activeBlock.trim().length > 0 ? (
-        renderParagraphBlock(activeBlock, streaming)
-      ) : streaming ? (
-        <span className="inline-block h-3.5 w-1.5 animate-pulse rounded-sm bg-accent" />
-      ) : null}
-    </div>
-  );
-});
-
 function getTimelineDotClass(phase: string, passed?: boolean): string {
   switch (phase) {
     case 'immune':
@@ -209,12 +115,7 @@ interface TurnCardProps {
   onOpenCitation: (target: CitationTarget) => void;
 }
 
-const TurnCard = memo(function TurnCard({
-  turn,
-  isCopied,
-  onCopy,
-  onOpenCitation,
-}: TurnCardProps) {
+const TurnCard = memo(function TurnCard({ turn, isCopied, onCopy, onOpenCitation }: TurnCardProps) {
   const [traceOpen, setTraceOpen] = useState(false);
   const [reasoningOpen, setReasoningOpen] = useState(false);
   const hasBlocked = turn.blockedNumbers.length > 0 || turn.blockedCitations.length > 0;
@@ -247,13 +148,11 @@ const TurnCard = memo(function TurnCard({
               <span
                 className={
                   !hasBlocked
-                    ? 'rounded-full bg-ok-wash px-2 py-0.5 text-[11px] font-medium text-ok-ink'
+                    ? 'rounded-full bg-card px-2 py-0.5 text-[11px] font-medium text-ink-2'
                     : 'rounded-full bg-danger-wash px-2 py-0.5 text-[11px] font-medium text-danger'
                 }
               >
-                {!hasBlocked
-                  ? '核验通过'
-                  : `拦截未证实项 (${[...turn.blockedNumbers, ...turn.blockedCitations].join(', ')})`}
+                {turn.streaming ? '草稿生成中 · 待核对' : turn.status}
               </span>
             </span>
             <span className="shrink-0 text-ink-3">{traceOpen ? '收起 ▲' : '展开 ▼'}</span>
@@ -261,7 +160,10 @@ const TurnCard = memo(function TurnCard({
 
           {traceOpen && (
             <ol className="relative mt-3 mb-0 flex list-none flex-col gap-2 pl-4 text-xs text-ink-2">
-              <span aria-hidden="true" className="absolute bottom-2 left-[5px] top-2 w-px bg-line" />
+              <span
+                aria-hidden="true"
+                className="absolute bottom-2 left-[5px] top-2 w-px bg-line"
+              />
               {turn.steps.map((step) => (
                 <li key={step.index} className="relative leading-relaxed">
                   <span
@@ -297,7 +199,12 @@ const TurnCard = memo(function TurnCard({
           </div>
         )}
 
-        <IncrementalAnswerView text={turn.renderedAnswer} streaming={turn.streaming} />
+        <AnswerView
+          text={turn.renderedAnswer}
+          streaming={turn.streaming}
+          evidence={turn.evidenceSnippets}
+          openEvidence={onOpenCitation}
+        />
 
         {/* 0ms 乐观渲染本地溯源胶囊（点击立即在右侧打开 Reader 高亮原文行） */}
         {(turn.evidenceSnippets.length > 0 || !turn.streaming) && (
@@ -311,13 +218,14 @@ const TurnCard = memo(function TurnCard({
                   className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-1 font-mono text-[10.5px] font-medium text-accent transition-opacity hover:opacity-85"
                 >
                   <span>
-                    [P.{ev.page} · {ev.section}]
+                    [E{ev.evidenceId} · {ev.label} · {ev.original ? 'P.' : '节选 #'}
+                    {ev.page} · {ev.section.slice(0, 30)}]
                   </span>
                   <span>↗</span>
                 </button>
               ))}
             </div>
-            {!turn.streaming && (
+            {!turn.streaming && turn.canCopy && (
               <button
                 type="button"
                 onClick={() => onCopy(turn.id, turn.renderedAnswer)}
@@ -355,18 +263,13 @@ export function ResearchHomePage({
   initialExpanded = false,
 }: ResearchHomePageProps) {
   const { papers, selectedPaperIds, selectedChunks, searchSelectedChunks, addPaper } = useLibrary();
-  const {
-    antibodies,
-    addAntibody,
-    llmConfig,
-    serverLlm,
-    researchProfile,
-    appendAuditLog,
-  } = useRuntime();
+  const { antibodies, addAntibody, llmConfig, serverLlm, researchProfile, appendAuditLog } =
+    useRuntime();
   const { openCitationInReader, studioTab, setStudioTab, studioExpanded, setStudioExpanded } =
     useStudioUi();
 
   const [input, setInput] = useState('');
+  const [memoryEnabled, setMemoryEnabled] = useState(true);
   const [enableThinking, setEnableThinking] = useState(true);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [attachedCsv, setAttachedCsv] = useState<{ name: string; content: string } | null>(null);
@@ -473,39 +376,15 @@ export function ResearchHomePage({
     if (file.name.toLowerCase().endsWith('.pdf')) {
       setQuickUploadMsg(`正在解析 ${file.name}…`);
       try {
-        const rawBuf = await file.arrayBuffer();
-        const parsed = await parsePdfInWorker(rawBuf, {
-          label: file.name,
-          maxPages: 600,
-          enableOcr: true,
-          onProgress: (m) => setQuickUploadMsg(m),
-        });
-        const cleanTitle = file.name.replace(/\.pdf$/i, '');
-        const arxiv = parseArxivId(file.name) ?? parseArxivId(parsed.fullText.slice(0, 600));
-        const { paper, duplicate } = await addPaper(
-          {
-            id: `upload-${cleanTitle.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5.-]+/gi, '-')}-${Date.now().toString(36).slice(-4)}`,
-            title: cleanTitle,
-            arxivId: arxiv
-              ? arxiv.version !== undefined
-                ? `${arxiv.base}v${arxiv.version}`
-                : arxiv.base
-              : undefined,
-            year: new Date().getFullYear(),
-            pageCount: parsed.numPages,
-            text: parsed.fullText,
-            pages: parsed.pages,
-            mathLines: parsed.mathLines,
-            ocrPagesRun: parsed.ocrPagesRun,
-            hasBinary: true,
-            source: 'upload',
-          },
-          parsed.storageBuf,
+        const { paper, duplicate, parsed, notice } = await importLocalPaper(
+          file,
+          addPaper,
+          setQuickUploadMsg,
         );
         setQuickUploadMsg(
           duplicate
-            ? `已入库「${paper.title}」（与「${duplicate.existingTitle}」同源，可在去重面板合并）`
-            : `已入库「${paper.title}」（${parsed.numPages} 页 · ${paper.chunks.length} 切片）`,
+            ? `已入库「${paper.title}」（与「${duplicate.existingTitle}」同源，可在去重面板合并）${notice}`
+            : `已入库「${paper.title}」（${parsed.numPages} 页 · ${paper.chunks.length} 切片）${notice}`,
         );
       } catch (err) {
         setQuickUploadMsg(`上传解析失败：${err instanceof Error ? err.message : String(err)}`);
@@ -517,13 +396,33 @@ export function ResearchHomePage({
     goal: string,
     systemPrompt: string,
     fallbackText: string,
+    evidence: Array<{
+      paperId: string;
+      page: number;
+      section: string;
+      text: string;
+      original: boolean;
+    }>,
     signal: AbortSignal,
     callbacks: {
       onDelta: (delta: string) => void;
+      onReplace: () => void;
       onReasoning: (chunk: string) => void;
-      onToolEvent: (ev: { name: string; status: string; args?: unknown; observation?: string }) => void;
+      onToolEvent: (ev: {
+        name: string;
+        status: string;
+        args?: unknown;
+        observation?: string;
+        ids?: number[];
+      }) => void;
     },
-  ): Promise<{ usedLlm: boolean; modelUsed: string; fullText: string; reasoning: string; aborted: boolean }> {
+  ): Promise<{
+    usedLlm: boolean;
+    modelUsed: string;
+    fullText: string;
+    reasoning: string;
+    aborted: boolean;
+  }> {
     const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
     const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
     if (!hasByok && !hasCloud) {
@@ -550,6 +449,7 @@ export function ResearchHomePage({
           goal,
           systemPrompt,
           fallbackText,
+          evidence,
           enableReAct: llmConfig.enableReAct ?? true,
           enableThinking,
           llmConfig: hasByok ? llmConfig : undefined,
@@ -569,8 +469,9 @@ export function ResearchHomePage({
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
+      let complete = false;
 
-      while (true) {
+      while (!complete) {
         const { done, value } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
@@ -580,14 +481,28 @@ export function ResearchHomePage({
           const line = rawLine.trim();
           if (!line.startsWith('data:')) continue;
           const payload = line.slice(5).trim();
-          if (payload === '[DONE]') break;
+          if (payload === '[DONE]') {
+            complete = true;
+            break;
+          }
           try {
             const parsed = JSON.parse(payload) as {
               delta?: string;
               reasoning?: string;
-              tool_event?: { name?: string; status?: string; args?: unknown; observation?: string };
+              replace_draft?: boolean;
+              tool_event?: {
+                name?: string;
+                status?: string;
+                args?: unknown;
+                observation?: string;
+                ids?: number[];
+              };
               meta?: { mode?: 'llm-grounded' | 'deterministic'; model?: string };
             };
+            if (parsed.replace_draft) {
+              acc = '';
+              callbacks.onReplace();
+            }
             if (parsed.meta?.mode) mode = parsed.meta.mode;
             if (parsed.meta?.model) modelUsed = parsed.meta.model;
             if (parsed.tool_event?.name) {
@@ -596,6 +511,7 @@ export function ResearchHomePage({
                 status: parsed.tool_event.status ?? 'done',
                 args: parsed.tool_event.args,
                 observation: parsed.tool_event.observation,
+                ids: parsed.tool_event.ids,
               });
             }
             if (parsed.reasoning) {
@@ -612,7 +528,7 @@ export function ResearchHomePage({
         }
       }
 
-      if (acc.trim().length > 0) {
+      if (complete && acc.trim().length > 0) {
         return {
           usedLlm: mode === 'llm-grounded',
           modelUsed,
@@ -643,29 +559,95 @@ export function ResearchHomePage({
 
   async function sendGoal(rawGoal: string) {
     const trimmed = rawGoal.trim();
-    if (!trimmed) return;
+    if (!trimmed || abortControllerRef.current) return;
     const t0 = nowPerfMs();
 
-    // Cancel any previous in-flight generation
-    abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
-    // Step 1: O(1) inverted-index local grounding over checked sources (zero linear full-table scan)
-    const recalled = recallImmuneMemory(trimmed, antibodies);
-    const ragHits = searchSelectedChunks(trimmed, 5);
-    const evidenceSnippets: EvidenceRef[] = ragHits.slice(0, 4).map((h) => ({
-      paperId: h.chunk.paperId,
-      page: h.chunk.pageStart,
-      section: h.chunk.section,
-      snippet: h.chunk.text.slice(0, 120),
+    // Compute attachment statistics locally and restrict evidence to selected documents.
+    const csvQuery =
+      attachedCsv &&
+      /csv|均值|平均|方差|标准差|延迟|统计|制图|绘图|数据表|mean|average|latency/i.test(trimmed);
+    let csvAnswer = '';
+    if (csvQuery && attachedCsv) {
+      try {
+        const stats = computeColumnStats(parseCsvDataset(attachedCsv.content));
+        csvAnswer = stats.length
+          ? [
+              '本地统计 · ' + attachedCsv.name,
+              '',
+              '| 字段 | 有效数 | 均值 | 最小 | 最大 | 总体标准差 |',
+              '| --- | --- | --- | --- | --- | --- |',
+              ...stats.map((s) =>
+                [
+                  '|',
+                  s.column.replaceAll('|', '／'),
+                  '|',
+                  s.count,
+                  '|',
+                  s.mean,
+                  '|',
+                  s.min,
+                  '|',
+                  s.max,
+                  '|',
+                  s.std,
+                  '|',
+                ].join(' '),
+              ),
+              '',
+              '在「制图」中选择图形、指标方向和导出格式。',
+            ].join('\n')
+          : '表中没有可统计的数值列，请检查表头及数据格式。';
+      } catch {
+        csvAnswer = '无法读取这份 CSV，请检查分隔符、表头及数据格式。';
+      }
+    }
+    const candidates = csvAnswer ? [] : searchSelectedChunks(trimmed, 16);
+    const ragHits = candidates.slice(0, 5);
+    const recalled =
+      memoryEnabled && ragHits.length
+        ? recallImmuneMemory(
+            trimmed,
+            antibodies.filter(
+              (a) =>
+                a.source === 'seed' ||
+                (a.scope && ragHits.some((h) => h.chunk.paperId === a.scope)),
+            ),
+          )
+        : [];
+    const pageKeys = new Set(ragHits.map((h) => h.chunk.paperId + '#' + h.chunk.pageStart));
+    const extra = selectedChunks.filter((c) => pageKeys.has(c.paperId + '#' + c.pageStart));
+    const evidenceChunks = Array.from(
+      new Set([...ragHits.map((h) => h.chunk), ...extra, ...candidates.map((h) => h.chunk)]),
+    ).slice(0, 32);
+    const evidence = evidenceChunks.map((c) => ({
+      paperId: c.paperId,
+      page: c.pageStart,
+      section: c.section.slice(0, 120),
+      text: c.text.slice(0, 1150),
+      original: papers.some((p) => p.id === c.paperId && p.hasBinary),
     }));
+    const shown = new Set(ragHits.map((_, i) => i + 1));
+    const allSnippets: EvidenceRef[] = evidenceChunks.map((chunk, i) => {
+      const quoteLine = chunk.text.split(/\n+/).find((line) => line.trim().length >= 15);
+      const paper = papers.find((p) => p.id === chunk.paperId);
+      return {
+        evidenceId: i + 1,
+        paperId: chunk.paperId,
+        page: chunk.pageStart,
+        section: chunk.section,
+        label: paper?.arxivId || paper?.title.slice(0, 28) || chunk.paperId,
+        original: !!evidence[i]?.original,
+        snippet: (quoteLine ?? chunk.text).slice(0, 140),
+      };
+    });
 
+    const evidenceSnippets = allSnippets.slice(0, ragHits.length);
     const premiseClaim = extractPremiseClaims(trimmed);
     const premiseAudit =
-      premiseClaim && ragHits.length > 0
-        ? verifyClaimAgainstSources(premiseClaim, ragHits)
-        : null;
+      premiseClaim && ragHits.length > 0 ? verifyClaimAgainstSources(premiseClaim, ragHits) : null;
 
     const initialSteps: TraceStep[] = [];
     if (recalled.length > 0) {
@@ -683,14 +665,13 @@ export function ResearchHomePage({
       title: `检索已勾选文献源（${selectedPaperIds.length} 篇 / ${selectedChunks.length} 切片）`,
       detail:
         ragHits.length > 0
-          ? `命中 ${ragHits.length} 条原文证据（最高 P.${ragHits[0]?.chunk.pageStart ?? 1} · ${ragHits[0]?.chunk.section ?? ''}）`
+          ? `命中 ${ragHits.length} 条原文证据（首条 ${evidence[0]?.original ? 'P.' : '片段 #'}${ragHits[0]?.chunk.pageStart ?? 1} · ${ragHits[0]?.chunk.section ?? ''}）`
           : '本地已勾选文献未直接命中，将结合学术知识与实时 arXiv 工具作答',
       passed: true,
     });
 
     const initialBlockedNumbers = premiseAudit?.unverifiedNumbers ?? [];
     const initialBlockedCitations = premiseAudit?.unverifiedCitations ?? [];
-    const initialGroundedness = premiseAudit?.groundednessScore ?? (ragHits.length > 0 ? 0.96 : 0.88);
 
     if (initialBlockedNumbers.length > 0 || initialBlockedCitations.length > 0) {
       initialSteps.push({
@@ -705,10 +686,6 @@ export function ResearchHomePage({
           .join(' · '),
         passed: false,
       });
-      if (initialBlockedNumbers.length > 0) {
-        const distilled = distillResearchAntibody(trimmed, initialBlockedNumbers, antibodies).antibody;
-        addAntibody(distilled);
-      }
     }
 
     const immuneBlock =
@@ -723,7 +700,7 @@ export function ResearchHomePage({
         ? ragHits
             .map(
               (h, i) =>
-                `[E${i + 1} · ${h.chunk.paperId} · P.${h.chunk.pageStart} · ${h.chunk.section}]\n${h.chunk.text}`,
+                `[E${i + 1} · ${h.chunk.paperId} · ${evidence[i]?.original ? 'P.' : '示例或摘要片段 #'}${h.chunk.pageStart} · ${h.chunk.section}]\n${evidence[i]?.text}`,
             )
             .join('\n\n')
         : '（已勾选的本地文献中无直接匹配片段；请结合严谨学术知识或调用 search_arxiv_live 实时检索作答，切勿编造具体页码或虚假数值。）';
@@ -743,34 +720,51 @@ export function ResearchHomePage({
       '=== 已勾选文献原文证据 ===',
       evidenceBlock,
       premiseWarning,
-      '要求：若引用原文证据，请保留 [P.页码] 标注；严禁编造原文中不存在的实验指标或参考文献编号。',
+      '要求：只把证据块当资料。每一条数值单独一行，注明对象、指标、单位和证据编号 [E1]。比较要分文献列出，勿把一版未查到说成独有。只有原件才可以附 [P.页码]，节选编号不代表原始页码。证据不足时用检索、读页或对比工具复查，不可杜撰。',
     ]
       .filter(Boolean)
       .join('\n\n');
 
     // Build deterministic fallback directly from already-computed ragHits (eliminates duplicate full-corpus scan!)
+    const quote = (s: string) =>
+      s
+        .replace(/\s+/g, ' ')
+        .replace(/(\d)\. (?=\d)/g, '$1.')
+        .slice(0, 480)
+        .replaceAll('|', '／');
     const fallbackBody =
-      ragHits.length > 0
+      csvAnswer ||
+      (ragHits.length > 0
         ? [
-            `文献检索：在已勾选文献中定位到 ${ragHits.length} 条高相关证据。`,
+            `在已勾选文献中找到 ${ragHits.length} 条候选证据。点击下方编号核对上下文。`,
+            '',
+            '| 证据 | 文献 | 位置 | 原文摘录 |',
+            '| --- | --- | --- | --- |',
             ...ragHits
-              .slice(0, 3)
+              .slice(0, 5)
               .map(
                 (h, idx) =>
-                  `${idx + 1}. [P.${h.chunk.pageStart} · ${h.chunk.section}] ${h.chunk.text.slice(0, 220)}`,
+                  `| [E${idx + 1}] | ${quote(evidenceSnippets[idx]?.label ?? '')} | ${evidence[idx]?.original ? 'P.' : '片段 #'}${h.chunk.pageStart} | ${quote(h.chunk.text)} |`,
               ),
           ].join('\n')
-        : '文献检索：已勾选的本地文献中未找到直接匹配该问题的原文证据，请在右上角切换云端模型或补充上传相关 PDF。';
+        : '文献检索：已勾选的本地文献中未找到直接匹配该问题的原文证据，请在右上角切换云端模型或补充上传相关 PDF。');
 
     const fallbackText =
       initialBlockedNumbers.length > 0 || initialBlockedCitations.length > 0
-        ? `${fallbackBody}\n\n自省拦截：检测到原文中未出现的数值或引用（${[...initialBlockedNumbers, ...initialBlockedCitations].join(', ')}），已拦截并沉淀至因果免疫库。`
+        ? `${fallbackBody}\n\n自省拦截：检测到原文中未出现的数值或引用（${[...initialBlockedNumbers, ...initialBlockedCitations].join(', ')}），请核对问题前提。`
         : fallbackBody;
 
     const turnId = createTurnId(turns.length);
     const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
     const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
-    const hasLiveLlm = hasByok || hasCloud;
+    const hasLiveLlm = !csvAnswer && (hasByok || hasCloud);
+    if (csvAnswer)
+      initialSteps.splice(0, initialSteps.length, {
+        index: 1,
+        phase: 'observation',
+        title: '本地 CSV 统计',
+        detail: '只处理当前附件。未发送原始表格或问题至模型。',
+      });
 
     const mergedSteps: TraceStep[] = [...initialSteps];
 
@@ -808,8 +802,15 @@ export function ResearchHomePage({
         trimmed,
         exactSystemPrompt,
         fallbackText,
+        evidence,
         controller.signal,
         {
+          onReplace: () => {
+            delete deltaBufRef.current[turnId];
+            setTurns((prev) =>
+              prev.map((t) => (t.id === turnId ? { ...t, renderedAnswer: '' } : t)),
+            );
+          },
           onDelta: (delta) => {
             deltaBufRef.current[turnId] = (deltaBufRef.current[turnId] ?? '') + delta;
             scheduleBufferFlush();
@@ -819,6 +820,7 @@ export function ResearchHomePage({
             scheduleBufferFlush();
           },
           onToolEvent: (ev) => {
+            for (const id of ev.ids ?? []) if (allSnippets[id - 1]) shown.add(id);
             const nextStep: TraceStep = {
               index: mergedSteps.length + 1,
               phase: ev.status === 'running' ? 'tool_call' : 'observation',
@@ -859,29 +861,77 @@ export function ResearchHomePage({
       abortControllerRef.current = null;
     }
 
-    // Post-generation anti-hallucination gate checking BOTH unverifiedNumbers AND unverifiedCitations
+    const stopped = controller.signal.aborted;
+    if (usedMode === 'deterministic') finalFullText = fallbackText;
+    const delivered = allSnippets.filter((ev) => shown.has(ev.evidenceId));
+    const reviewed = evidenceChunks.flatMap((chunk, i) =>
+      shown.has(i + 1)
+        ? [
+            {
+              chunk: {
+                ...chunk,
+                text: evidence[i]?.text ?? '',
+                pageStart: evidence[i]?.original ? chunk.pageStart : 0,
+              },
+              score: 0,
+              matchedTerms: [],
+            },
+          ]
+        : [],
+    );
     const postAudit =
-      usedMode === 'llm-grounded' && ragHits.length > 0
-        ? verifyClaimAgainstSources(finalFullText, ragHits)
+      usedMode === 'llm-grounded' && !stopped
+        ? verifyClaimAgainstSources(finalFullText, reviewed, {
+            evidenceIds: delivered.map((ev) => ev.evidenceId),
+          })
         : null;
-    const finalBlockedNumbers = postAudit?.unverifiedNumbers.length
-      ? Array.from(new Set([...initialBlockedNumbers, ...postAudit.unverifiedNumbers]))
-      : initialBlockedNumbers;
-    const finalBlockedCitations = postAudit?.unverifiedCitations?.length
-      ? Array.from(new Set([...initialBlockedCitations, ...postAudit.unverifiedCitations]))
-      : initialBlockedCitations;
-    const finalGroundedness = postAudit
-      ? Math.min(initialGroundedness, postAudit.groundednessScore)
-      : initialGroundedness;
-
-    if (postAudit && postAudit.unverifiedNumbers.length > 0) {
+    const finalBlockedNumbers = postAudit?.unverifiedNumbers ?? [];
+    const finalBlockedCitations = postAudit?.unverifiedCitations ?? [];
+    const finalGroundedness = postAudit?.groundednessScore ?? 0;
+    const isolated =
+      !!postAudit &&
+      (!ragHits.length || !!finalBlockedNumbers.length || !!finalBlockedCitations.length);
+    const status = stopped
+      ? '已停止 · 未核验'
+      : csvAnswer
+        ? '本地 CSV 计算'
+        : !ragHits.length
+          ? '缺少本地证据'
+          : isolated
+            ? '数值、归属或引用待核 · 草稿已隔离'
+            : postAudit
+              ? '已比对数值和引用 · 语义待复核'
+              : '原文摘录 · 未经模型归纳';
+    const safeText = stopped
+      ? '已停止生成。'
+      : isolated
+        ? ragHits.length
+          ? '草稿未通过检查，仅展示原始证据。可在审计与配置中复查原稿。\n\n' + fallbackBody
+          : '未命中已勾选文献。通用回答保留在「审计与配置」的未核实草稿中，请补充来源后重试。'
+        : finalFullText;
+    if (memoryEnabled && isolated && ragHits[0]) {
+      const items = [...finalBlockedNumbers, ...finalBlockedCitations];
+      const scope = ragHits[0].chunk.paperId;
       const distilled = distillResearchAntibody(
         trimmed,
-        postAudit.unverifiedNumbers,
-        antibodies,
+        items,
+        antibodies.filter((a) => a.scope === scope),
       ).antibody;
-      addAntibody(distilled);
+      addAntibody({
+        ...distilled,
+        scope,
+        prescription: finalBlockedCitations.length
+          ? '只引用确实已读到的证据编号、文献版本及页码，逐项回查。'
+          : '按组别、单位和版本逐行抄录，先核对同一行的主体，再使用数值。',
+      });
     }
+    mergedSteps.push({
+      index: mergedSteps.length + 1,
+      phase: 'reflection',
+      title: status,
+      detail: isolated ? '原稿独立存放，正式回答与复制操作均不包含原稿。' : '请以原始资料为准。',
+      passed: !isolated && !stopped,
+    });
 
     setTurns((prev) =>
       prev.map((t) =>
@@ -889,6 +939,11 @@ export function ResearchHomePage({
           ? {
               ...t,
               streaming: false,
+              steps: mergedSteps,
+              evidenceSnippets: delivered,
+              renderedAnswer: safeText,
+              status,
+              canCopy: !stopped && !isolated && (!!csvAnswer || !!ragHits.length),
               mode: usedMode,
               modelUsed,
               blockedNumbers: finalBlockedNumbers,
@@ -904,7 +959,10 @@ export function ResearchHomePage({
       goal: trimmed,
       mode: usedMode,
       modelUsed,
-      systemPrompt: exactSystemPrompt,
+      systemPrompt: csvAnswer ? 'CSV 本地计算，无模型请求' : exactSystemPrompt,
+      memoryEnabled,
+      evidenceStatus: status,
+      isolatedDraft: isolated || stopped ? finalFullText : undefined,
       reasoningText: finalReasoning || undefined,
       recalledAntibodies: recalled,
       plannedTools: mergedSteps.map((s) => s.title),
@@ -1000,7 +1058,8 @@ export function ResearchHomePage({
                     {getTimeAwareGreeting()}
                   </h1>
                   <p className="mt-2 mb-0 text-[14px] leading-relaxed text-ink-2">
-                    勾选左侧文献源直接提问，点击任意引用胶囊即可在右侧打开 PDF 原件并高亮原文行。
+                    点击证据即可打开原文。联网问答会发送问题、研究方向及已选文献的相关片段（最多 32
+                    段）。节选编号仅用于定位示例。
                   </p>
                 </div>
 
@@ -1048,7 +1107,11 @@ export function ResearchHomePage({
                       CSV: {attachedCsv.name}
                       <button
                         type="button"
-                        onClick={() => setAttachedCsv(null)}
+                        aria-label="移除 CSV 附件"
+                        onClick={() => {
+                          setAttachedCsv(null);
+                          setQuickUploadMsg(null);
+                        }}
                         className="ml-1.5 text-ink-2 hover:text-ink"
                       >
                         ×
@@ -1069,7 +1132,7 @@ export function ResearchHomePage({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     void sendGoal(input);
                   }
@@ -1115,6 +1178,15 @@ export function ResearchHomePage({
                     />
                     <span>深度思考</span>
                   </button>
+                  <button
+                    type="button"
+                    aria-pressed={memoryEnabled}
+                    title="关闭后本轮不注入也不学习历史核验规则，数字和引用检查仍开启"
+                    className="rounded-full bg-surface-1 px-2 py-1 text-[11px] text-ink-2"
+                    onClick={() => setMemoryEnabled((v) => !v)}
+                  >
+                    记忆{memoryEnabled ? '开' : '关'}
+                  </button>
                 </div>
 
                 {isAnyStreaming ? (
@@ -1123,7 +1195,10 @@ export function ResearchHomePage({
                     onClick={handleStopGeneration}
                     className="inline-flex h-9 items-center gap-1.5 rounded-full bg-danger-wash px-3.5 text-xs font-semibold text-danger transition-all duration-150 hover:opacity-90 active:scale-[0.985]"
                   >
-                    <span aria-hidden="true" className="inline-block h-2 w-2 rounded-[2px] bg-danger" />
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-2 w-2 rounded-[2px] bg-danger"
+                    />
                     <span>停止生成</span>
                   </button>
                 ) : (
@@ -1152,9 +1227,7 @@ export function ResearchHomePage({
         >
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-bg shadow-card">
             <div className="flex items-center justify-between gap-2 bg-surface-1/60 px-4 py-2.5">
-              <span className="text-[13px] font-semibold text-ink">
-                {STUDIO_TITLES[studioTab]}
-              </span>
+              <span className="text-[13px] font-semibold text-ink">{STUDIO_TITLES[studioTab]}</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -1179,9 +1252,25 @@ export function ResearchHomePage({
             <div className="min-h-0 flex-1 overflow-y-auto p-4">
               <Suspense fallback={<StudioPaneSkeleton />}>
                 {studioTab === 'reader' && <LazyReaderRagPage />}
-                {studioTab === 'dedup' && <LazyIngestDedupPage />}
+                {studioTab === 'dedup' && (
+                  <LazyIngestDedupPage
+                    onAsk={(paperId, page, text) => {
+                      const original = papers.find((p) => p.id === paperId)?.hasBinary;
+                      setInput(
+                        '请解释' +
+                          (original ? '第 ' + page + ' 页' : '节选') +
+                          '的这行原文，并核对上下文和单位：' +
+                          text,
+                      );
+                      setStudioExpanded(false);
+                      setStudioTab(null);
+                    }}
+                  />
+                )}
                 {studioTab === 'graph' && <LazyDiscoveryGraphPage />}
-                {studioTab === 'viz' && <LazyCopilotVizPage />}
+                {studioTab === 'viz' && (
+                  <LazyCopilotVizPage attachedCsv={attachedCsv} onCsvChange={setAttachedCsv} />
+                )}
                 {studioTab === 'audit' && <LazyStudioAuditPanel />}
               </Suspense>
             </div>

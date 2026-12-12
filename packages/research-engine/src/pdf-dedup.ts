@@ -18,9 +18,11 @@ export interface PdfTextLine {
 }
 
 export interface PdfPage {
+  tableRows?: string[][];
   num: number;
   text: string;
   lines: PdfTextLine[];
+  ocrStatus?: 'recognized' | 'empty' | 'failed';
 }
 
 export interface OcrPagePlan {
@@ -45,6 +47,7 @@ export interface PaperInput {
   arxivId?: string;
   text: string;
   pages?: PdfPage[];
+  hasBinary?: boolean;
   fingerprint?: PaperFingerprint;
 }
 
@@ -179,6 +182,36 @@ function mergeColumnLines(items: PdfTextLine[]): PdfTextLine[] {
   });
 }
 
+/** Reconstruct only rows with separated cell positions, before two-column
+ * reflow loses the alignment. Preserve original cell strings and omit guessed headers. */
+export function extractTableRows(lines: PdfTextLine[]): string[][] {
+  const bands: PdfTextLine[][] = [];
+  for (const item of [...lines].sort((a, b) => b.y - a.y)) {
+    const last = bands.at(-1);
+    if (last?.[0] && Math.abs(last[0].y - item.y) < 2.5) last.push(item);
+    else bands.push([item]);
+  }
+  const rows: string[][] = [];
+  for (const band of bands) {
+    const cells: string[] = [];
+    let end = -Infinity;
+    for (const part of band.sort((a, b) => a.x - b.x)) {
+      if (!cells.length || part.x - end >= Math.max(5, (part.h ?? 9) * 0.6))
+        cells.push(part.str.trim());
+      else cells[cells.length - 1] += ' ' + part.str.trim();
+      end = part.x + (part.w ?? 0);
+    }
+    if (
+      cells.length >= 2 &&
+      cells.some((c) => /[\p{L}]/u.test(c)) &&
+      cells.every((c) => c.length <= 85) &&
+      cells.slice(1).some((c) => /^-?\d+(?:\.\d+)?(?:%|[eE][-+]?\d+)?(?:\s|$)/.test(c))
+    )
+      rows.push(cells);
+  }
+  return rows;
+}
+
 /** 双栏阅读顺序重排：利用 x 中心直方图寻找栏间空隙，栏内按同行 y 聚类合并碎片，左栏接右栏 */
 export function orderLines(lines: PdfTextLine[]): PdfTextLine[] {
   if (lines.length === 0) return [];
@@ -237,9 +270,7 @@ export function detectMath(str: string): boolean {
   const mathSym = (str.match(/[∫∑∏√∂∞≈≠≤≥±×÷∈∉⊆∪∩∀∃→⇒⇔∼≡∇∆ℏ]/g) ?? []).length;
   if (mathSym >= 2) return true;
   const letters = (str.match(/[A-Za-zα-ωΑ-Ω]/g) ?? []).length;
-  const symbols = (
-    str.match(/[∫∑∏√∂∞≈≠≤≥±×÷∈∉⊆∪∩∀∃→⇒⇔∼≡∇∆ℏ()[\]{}=+\-*/^_]/g) ?? []
-  ).length;
+  const symbols = (str.match(/[∫∑∏√∂∞≈≠≤≥±×÷∈∉⊆∪∩∀∃→⇒⇔∼≡∇∆ℏ()[\]{}=+\-*/^_]/g) ?? []).length;
   return symbols > 0 && letters > 0 && symbols / (symbols + letters) > 0.45;
 }
 
@@ -330,7 +361,12 @@ function splitTaggedParagraphs(text: string): TaggedParagraph[] {
   const out: TaggedParagraph[] = [];
   for (const block of blocks) {
     const firstLine = (block.split('\n')[0] ?? '').trim();
-    if (/^(?:\d+(?:\.\d+)*\s+[A-Z\u4e00-\u9fa5]|#{1,4}\s+|Abstract|Introduction|Conclusion|References)/i.test(firstLine) && firstLine.length < 100) {
+    if (
+      /^(?:\d+(?:\.\d+)*\s+[A-Z\u4e00-\u9fa5]|#{1,4}\s+|Abstract|Introduction|Conclusion|References)/i.test(
+        firstLine,
+      ) &&
+      firstLine.length < 100
+    ) {
       currentSection = firstLine.replace(/^#+\s*/, '');
     }
     out.push({
@@ -452,7 +488,7 @@ function popcount32(x: number): number {
   return (((n + (n >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
 }
 
-function compareFingerprints(
+export function compareFingerprints(
   a: PaperFingerprint,
   b: PaperFingerprint,
 ): { simhashSim: number; sketchJaccard: number } {
@@ -506,9 +542,25 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
 
   let recommendedKeepId = paperB.id;
   if (arxivA && arxivB && arxivA.base === arxivB.base) {
-    recommendedKeepId = (arxivA.version ?? 0) >= (arxivB.version ?? 0) ? paperA.id : paperB.id;
+    const delta = (arxivA.version ?? 0) - (arxivB.version ?? 0);
+    recommendedKeepId =
+      delta === 0
+        ? paperA.text.length >= paperB.text.length
+          ? paperA.id
+          : paperB.id
+        : delta > 0
+          ? paperA.id
+          : paperB.id;
   } else if (paperA.text.length > paperB.text.length * 1.1) {
     recommendedKeepId = paperA.id;
+  }
+
+  if (
+    paperA.hasBinary !== undefined &&
+    paperB.hasBinary !== undefined &&
+    paperA.hasBinary !== paperB.hasBinary
+  ) {
+    recommendedKeepId = paperA.hasBinary ? paperA.id : paperB.id;
   }
 
   // Stage 1: O(1) distinct arXiv base IDs with non-matching titles -> immediate distinct
@@ -558,8 +610,9 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
       : Number(Math.max(fpCmp.sketchJaccard, fpCmp.simhashSim * 0.85).toFixed(4));
 
   let reason: PaperDedupResult['reason'] = 'distinct';
-  if (sameArxivBase) reason = 'arxiv_base_match';
-  else if (titleSimilarity >= 0.72) reason = 'title_similarity';
+  if (sameArxivBase && (textSimilarity >= 0.08 || !paperA.text.trim() || !paperB.text.trim()))
+    reason = 'arxiv_base_match';
+  else if (titleSimilarity >= 0.72 && textSimilarity >= 0.35) reason = 'title_similarity';
   else if (textSimilarity >= 0.55) reason = 'text_similarity';
 
   const isSameWork = reason !== 'distinct';
@@ -609,7 +662,12 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
     const matchedPara = bestIdx !== -1 ? parasB[bestIdx] : undefined;
     if (matchedPara && bestSim >= 0.92) {
       matchedB.add(bestIdx);
-      hunks.push({ kind: 'same', section: matchedPara.section, v1Text: pa.text, v2Text: matchedPara.text });
+      hunks.push({
+        kind: 'same',
+        section: matchedPara.section,
+        v1Text: pa.text,
+        v2Text: matchedPara.text,
+      });
     } else if (matchedPara && bestSim >= 0.35) {
       matchedB.add(bestIdx);
       hunks.push({
@@ -668,7 +726,10 @@ export function hierarchicalChunk(
     const pageText = (rawPages[p] ?? '').trim();
     if (!pageText) continue;
 
-    const lines = pageText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const lines = pageText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
     let buffer = '';
 
     const flush = () => {
@@ -696,7 +757,7 @@ export function hierarchicalChunk(
         currentSection = line;
         continue;
       }
-      if (/^(?:\d+\.\d+(?:\.\d+)?\s+\S+|#{1,3}\s+\S+)/.test(line) && line.length < 100) {
+      if (/^(?:\d+\.\d+(?:\.\d+)?\s+[\p{L}].*|#{1,3}\s+\S+)/u.test(line) && line.length < 100) {
         flush();
         currentSection = line.replace(/^#+\s*/, '');
         continue;
@@ -730,13 +791,17 @@ export function extractOutlineTree(fullText: string): OutlineNode[] {
       let level: 1 | 2 | 3 | null = null;
       const cleanTitle = line.replace(/^#{1,4}\s*/, '');
 
-      if (/^(?:Chapter\s+\d+|第[一二三四五六七八九十\d]+章|Abstract|References|Bibliography|Appendix|参考文献)\b/i.test(cleanTitle)) {
+      if (
+        /^(?:Chapter\s+\d+|第[一二三四五六七八九十\d]+章|Abstract|References|Bibliography|Appendix|参考文献)\b/i.test(
+          cleanTitle,
+        )
+      ) {
         level = 1;
       } else if (/^\d+\s+[A-Z\u4e00-\u9fa5]/.test(cleanTitle)) {
         level = 1;
-      } else if (/^\d+\.\d+\s+\S/.test(cleanTitle)) {
+      } else if (/^\d+\.\d+\s+\p{L}/u.test(cleanTitle)) {
         level = 2;
-      } else if (/^\d+\.\d+\.\d+\s+\S/.test(cleanTitle)) {
+      } else if (/^\d+\.\d+\.\d+\s+\p{L}/u.test(cleanTitle)) {
         level = 3;
       }
 
@@ -852,11 +917,7 @@ const AFFILIATION_RE =
   /\b(?:university|institute|laboratory|lab|department|dept|college|school|academy|google|microsoft|meta|openai|deepmind|nvidia|tencent|alibaba|baidu|huawei|center|centre|research|corporation|inc|ltd)\b|大学|学院|研究所|实验室|中心|研究院|公司|@|https?:\/\//i;
 
 function escapeBibtexValue(value: string): string {
-  return value
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/\{/g, '\\{')
-    .replace(/\}/g, '\\}');
+  return value.replace(/\s+/g, ' ').trim().replace(/\{/g, '\\{').replace(/\}/g, '\\}');
 }
 
 function cleanFallbackTitle(fallbackTitle?: string): string {
@@ -997,7 +1058,9 @@ const NOBILIARY_PARTICLES = new Set([
 function splitAuthorForCitation(
   rawName: string,
 ): { isCjk: true; display: string } | { isCjk: false; surname: string; initials: string[] } {
-  const trimmed = String(rawName || '').replace(/\s+/g, ' ').trim();
+  const trimmed = String(rawName || '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!trimmed || /[\u4e00-\u9fa5]/.test(trimmed)) {
     return { isCjk: true, display: trimmed || 'Unknown Author' };
   }
