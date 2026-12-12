@@ -1,4 +1,4 @@
-﻿import {
+import {
   useDeferredValue,
   useEffect,
   useId,
@@ -521,15 +521,17 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     abstractOnly ? '摘要' : pageLabel + ' ' + page + (isDemo ? '' : ' 页');
 
   return (
-    <div className="sw-enter flex min-w-0 flex-col gap-4">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <h1 className="m-0 text-[22px] font-semibold text-ink">双语精读</h1>
+    <div className="sw-enter @container/reader flex min-w-0 flex-col gap-3">
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
+        <div className="flex min-w-0 flex-[1_1_240px] items-center gap-2">
+          <h1 className="m-0 shrink-0 text-lg @min-[520px]/reader:text-[22px] font-semibold text-ink">
+            双语精读
+          </h1>
           <select
             aria-label="切换阅读文献"
             value={activePaper.id}
             onChange={(event) => setActivePaperId(event.target.value)}
-            className="w-full max-w-[280px] rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
+            className="min-h-9 min-w-0 max-w-[320px] flex-1 truncate rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
           >
             {papers.map((paper) => (
               <option key={paper.id} value={paper.id}>
@@ -543,14 +545,19 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
             ))}
           </select>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-1 [&_button]:min-h-8 @max-[450px]/reader:[&_button]:px-2">
           <button
             type="button"
             aria-pressed={focusMode}
             onClick={() => setFocusMode(!focusMode)}
             className={buttonClass}
           >
-            {focusMode ? '退出专注精读' : '专注精读'}
+            <span aria-hidden="true" className="@min-[450px]/reader:hidden">
+              {focusMode ? '退出' : '专注'}
+            </span>
+            <span className="@max-[450px]/reader:sr-only">
+              {focusMode ? '退出专注精读' : '专注精读'}
+            </span>
           </button>
           {!focusMode && (
             <button
@@ -559,7 +566,12 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
               onClick={() => setShowToc(!showToc)}
               className={buttonClass}
             >
-              {showToc ? '隐藏目录树' : '展开目录树'}
+              <span aria-hidden="true" className="@min-[450px]/reader:hidden">
+                {showToc ? '收起' : '目录'}
+              </span>
+              <span className="@max-[450px]/reader:sr-only">
+                {showToc ? '隐藏目录树' : '展开目录树'}
+              </span>
             </button>
           )}
           <div className="sw-segmented">
@@ -569,7 +581,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
               className="sw-segmented-btn"
               onClick={() => setViewMode('bilingual')}
             >
-              双语联动
+              双语<span className="@max-[450px]/reader:sr-only">联动</span>
             </button>
             <button
               type="button"
@@ -577,7 +589,12 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
               className="sw-segmented-btn"
               onClick={() => setViewMode('document')}
             >
-              {activePaper.hasBinary ? '原件与行级高亮' : '原文与行级高亮'}
+              <span aria-hidden="true" className="@min-[450px]/reader:hidden">
+                {activePaper.hasBinary ? '原件' : '原文'}
+              </span>
+              <span className="@max-[450px]/reader:sr-only">
+                {activePaper.hasBinary ? '原件与行级高亮' : '原文与行级高亮'}
+              </span>
             </button>
           </div>
         </div>
@@ -642,14 +659,14 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 items-start gap-3 [overflow-wrap:anywhere] @min-[900px]/reader:grid-cols-12">
         {effectiveShowToc && (
-          <aside className="zhicheng-card flex min-w-0 flex-col gap-2 lg:col-span-2">
+          <aside className="zhicheng-card flex min-w-0 flex-col gap-2 @min-[900px]/reader:col-span-3 @min-[1200px]/reader:col-span-2">
             <h2 className="m-0 text-sm font-bold text-ink">章节目录</h2>
             {activePaper.outline.length === 0 && (
               <p className="m-0 text-xs text-ink-3">未识别到编号章节。</p>
             )}
-            <div className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+            <div className="flex max-h-24 @min-[900px]/reader:max-h-48 flex-col gap-1 overflow-y-auto">
               {activePaper.outline.map((node) => (
                 <button
                   key={node.id}
@@ -664,7 +681,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
               ))}
             </div>
             {activePaper.captions.length > 0 && (
-              <div className="flex max-h-40 flex-col gap-1 overflow-y-auto border-t border-line pt-2">
+              <div className="flex max-h-20 @min-[900px]/reader:max-h-40 flex-col gap-1 overflow-y-auto border-t border-line pt-2">
                 <h3 className="m-0 text-xs font-bold text-ink">图表索引</h3>
                 {activePaper.captions.map((caption, index) => (
                   <button
@@ -683,8 +700,10 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
 
         <section
           className={
-            'zhicheng-card flex min-w-0 flex-col gap-3 ' +
-            (effectiveShowToc ? 'lg:col-span-7' : 'lg:col-span-9')
+            'zhicheng-card @container/paper flex min-w-0 flex-col gap-3 ' +
+            (effectiveShowToc
+              ? '@min-[900px]/reader:col-span-9 @min-[1200px]/reader:col-span-7'
+              : '@min-[900px]/reader:col-span-12 @min-[1200px]/reader:col-span-9')
           }
         >
           {loadingPages && (
@@ -767,7 +786,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                     id={domId + '-paragraph-' + block.index}
                     tabIndex={-1}
                     aria-label={readingLabel(block.page) + '，段落 ' + (block.index + 1)}
-                    className="grid min-w-0 gap-2 rounded-lg focus:ring-2 focus:ring-teal sm:grid-cols-2"
+                    className="grid min-w-0 gap-2 rounded-lg focus:ring-2 focus:ring-teal @min-[600px]/paper:grid-cols-2"
                   >
                     <div className={paragraphClass}>
                       <div className="mb-1 select-none text-[10px] font-medium text-ink-3">
@@ -932,7 +951,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
           )}
         </section>
 
-        <section className="zhicheng-card flex min-w-0 flex-col gap-3 lg:col-span-3">
+        <section className="zhicheng-card flex min-w-0 flex-col gap-3 @min-[900px]/reader:col-span-12 @min-[1200px]/reader:col-span-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="m-0 text-sm font-bold text-ink">原文溯源问答</h2>
             <button

@@ -47,7 +47,7 @@ test('a CSV attachment gives a local calculation and a real table', async ({ pag
       mimeType: 'text/csv',
       buffer: Buffer.from('Method,Latency_ms\nFast,10\nSlow,90\n'),
     });
-  await expect(page.getByText(/CSV: Latency/).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: '移除 CSV 附件' })).toContainText('Latency.csv');
   await question(page, '计算 CSV 平均延迟');
   await expect(page.getByRole('cell', { name: '50', exact: true })).toBeVisible();
 });

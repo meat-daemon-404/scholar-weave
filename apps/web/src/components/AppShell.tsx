@@ -1,167 +1,194 @@
-import { Link, useNavigate, useRouterState } from '@tanstack/react-router';
-import { useEffect, type ReactNode } from 'react';
-import { useRuntime, useStudioUi, type StudioTab } from '../lib/workspace-store';
+import { Link } from '@tanstack/react-router';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
+import {
+  BookOpen,
+  ChartNoAxesColumn,
+  ChevronDown,
+  Files,
+  Menu,
+  MessagesSquare,
+  Network,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings2,
+} from 'lucide-react';
+import { useLibrary, useRuntime, useStudioUi, type StudioTab } from '../lib/workspace-store';
 import { ThemeSegmentedControl } from './ThemeSegmentedControl';
 
-const STUDIO_NAV: Array<{ id: StudioTab; label: string }> = [
-  { id: 'reader', label: '精读' },
-  { id: 'dedup', label: '去重' },
-  { id: 'graph', label: '图谱' },
-  { id: 'viz', label: '制图' },
-  { id: 'audit', label: '审计与配置' },
-];
+const tools = [
+  { id: null, label: '问答', icon: MessagesSquare },
+  { id: 'reader', label: '精读', icon: BookOpen },
+  { id: 'dedup', label: '去重', icon: Files },
+  { id: 'graph', label: '图谱', icon: Network },
+  { id: 'viz', label: '制图', icon: ChartNoAxesColumn },
+] as const;
 
-interface AppShellProps {
-  children: ReactNode;
+const Shelf = createContext({
+  inline: true,
+  drawer: false,
+  open: () => {},
+  close: () => {},
+});
+export function useShelf() {
+  return useContext(Shelf);
 }
 
-export function AppShell({ children }: AppShellProps) {
-  const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const navigate = useNavigate();
-  const { studioTab, setStudioTab, setStudioExpanded, openModelSettings } = useStudioUi();
-  const { llmConfig, serverLlm, auditLogs } = useRuntime();
+function useFitsShelf(split: boolean) {
+  const query = split ? '(min-width: 1640px)' : '(min-width: 1000px)';
+  const media = useMemo(() => globalThis.matchMedia?.(query), [query]);
+  const subscribe = useMemo(
+    () => (notify: () => void) => {
+      media?.addEventListener('change', notify);
+      return () => media?.removeEventListener('change', notify);
+    },
+    [media],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => media?.matches ?? false,
+    () => false,
+  );
+}
 
-  const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
-  const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
-  const modelPillLabel = hasByok
+export function AppShell({ children }: { children: ReactNode }) {
+  const { studioTab, studioExpanded, setStudioTab, setStudioExpanded, openModelSettings } =
+    useStudioUi();
+  const { llmConfig, serverLlm } = useRuntime();
+  const { papers } = useLibrary();
+  const [collapsed, setCollapsed] = useState(false);
+  const [overlay, setOverlay] = useState(false);
+  const fits = useFitsShelf(studioTab !== null) && !studioExpanded;
+  const inline = fits && !collapsed;
+  const drawer = overlay && !fits;
+  const open = () => (fits ? setCollapsed(false) : setOverlay(true));
+  const close = () => (fits ? setCollapsed(true) : setOverlay(false));
+
+  const byok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
+  const cloud = llmConfig.mode === 'auto' && serverLlm.ready;
+  const model = byok
     ? llmConfig.model
-    : hasCloud
+    : cloud
       ? serverLlm.model
       : llmConfig.mode === 'byok'
         ? '待填 API Key'
-        : '离线内核';
+        : '本地模式';
 
-  // Global Cmd+K / Ctrl+K shortcut toggles Audit & Settings Studio tab; Escape closes Studio
+  useEffect(() => {
+    if (!fits || !overlay) return;
+    const frame = requestAnimationFrame(() => setOverlay(false));
+    return () => cancelAnimationFrame(frame);
+  }, [fits, overlay]);
+
+  function showTool(tab: StudioTab | null) {
+    const next = tab === studioTab ? null : tab;
+    if (!next) setStudioExpanded(false);
+    setStudioTab(next);
+  }
+
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (e.defaultPrevented || e.isComposing || drawer || document.querySelector('dialog[open]'))
+        return;
+      if (!e.altKey && !e.shiftKey && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (e.repeat) return;
+        if (studioTab === 'audit') setStudioExpanded(false);
         setStudioTab(studioTab === 'audit' ? null : 'audit');
       } else if (e.key === 'Escape' && studioTab !== null) {
+        if (
+          e.target instanceof HTMLElement &&
+          (e.target.isContentEditable ||
+            e.target.closest('input, textarea, select, [role="combobox"]'))
+        )
+          return;
         setStudioTab(null);
         setStudioExpanded(false);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [studioTab, setStudioTab, setStudioExpanded]);
-
-  function handleStudioClick(tab: StudioTab) {
-    if (pathname !== '/') {
-      void navigate({ to: '/' });
-    }
-    if (studioTab === tab) {
-      setStudioTab(null);
-      setStudioExpanded(false);
-    } else {
-      setStudioTab(tab);
-    }
-  }
+  }, [drawer, studioTab, setStudioTab, setStudioExpanded]);
 
   return (
-    <div className="flex min-h-[100dvh] flex-col bg-bg text-ink">
-      <a href="#main-content" className="skip-link visually-hidden">
-        跳到正文内容
-      </a>
-
-      {/* Gemini 52px 极简扁平顶栏（零冗余边框） */}
-      <header className="sticky top-0 z-30 flex h-[52px] shrink-0 items-center justify-between gap-2 bg-bg px-3 sm:px-5">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <Link
-            to="/"
-            onClick={() => {
-              setStudioTab(null);
-              setStudioExpanded(false);
-            }}
-            className="flex items-center gap-2 text-ink no-underline"
-          >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft font-mono text-[11px] font-bold text-accent">
-              SW
-            </span>
-            <span className="brand-wordmark truncate text-[15px] text-ink">智阅织程</span>
-          </Link>
-          <button
-            type="button"
-            onClick={() => {
-              if (pathname !== '/') void navigate({ to: '/' });
-              openModelSettings();
-            }}
-            title="点击打开模型配置与连通性测试"
-            className="hidden items-center gap-1.5 rounded-full bg-surface-1 px-2.5 py-1 text-[11px] font-medium text-ink-2 transition-colors hover:bg-surface-hover hover:text-ink sm:inline-flex"
-          >
-            <span
-              aria-hidden="true"
-              className={`inline-block h-1.5 w-1.5 rounded-full ${
-                hasByok || hasCloud ? 'bg-ok-ink' : 'bg-ink-3'
-              }`}
-            />
-            <span className="max-w-[160px] truncate">{modelPillLabel}</span>
-          </button>
-        </div>
-
-        {/* 中央 Studio 快捷胶囊 */}
-        <nav
-          aria-label="工作区面板"
-          className="hidden items-center gap-1 rounded-full bg-surface-1 p-1 md:flex"
-        >
-          {STUDIO_NAV.map((item) => {
-            const active = studioTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => handleStudioClick(item.id)}
-                className={
-                  active
-                    ? 'inline-flex items-center gap-1.5 rounded-full bg-card px-3 py-1 text-xs font-semibold text-ink shadow-card transition-all duration-150'
-                    : 'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium text-ink-2 transition-colors duration-150 hover:text-ink'
-                }
-              >
-                <span>{item.label}</span>
-                {item.id === 'audit' && auditLogs.length > 0 && (
-                  <span className="rounded-full bg-accent-soft px-1.5 font-mono text-[10px] text-accent tabular-nums">
-                    {auditLogs.length}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="flex shrink-0 items-center gap-2">
-          <ThemeSegmentedControl />
-        </div>
-      </header>
-
-      {/* 手机端 Studio 快捷条 */}
-      <nav
-        aria-label="移动端工作区切换"
-        className="flex items-center gap-1 overflow-x-auto bg-bg px-3 pb-2 md:hidden"
-      >
-        {STUDIO_NAV.map((item) => {
-          const active = studioTab === item.id;
-          return (
+    <Shelf.Provider value={{ inline, drawer, open, close }}>
+      <div className="sw-shell" data-expanded={studioExpanded}>
+        <a href="#main-content" className="skip-link visually-hidden">
+          跳到正文内容
+        </a>
+        <header className="workspace-bar">
+          <div className="brand-block">
             <button
-              key={item.id}
+              className="icon-action shelf-toggle"
               type="button"
-              aria-pressed={active}
-              onClick={() => handleStudioClick(item.id)}
-              className={
-                active
-                  ? 'shrink-0 rounded-full bg-accent-soft px-3 py-1 text-xs font-semibold text-accent'
-                  : 'shrink-0 rounded-full bg-surface-1 px-3 py-1 text-xs font-medium text-ink-2'
-              }
+              aria-label={inline || drawer ? '收起文献源' : `打开文献源（${papers.length} 篇）`}
+              aria-haspopup={fits ? undefined : 'dialog'}
+              aria-expanded={inline || drawer}
+              title={inline || drawer ? '收起文献源' : '打开文献源'}
+              onClick={inline || drawer ? close : open}
             >
-              {item.label}
+              {fits ? inline ? <PanelLeftClose /> : <PanelLeftOpen /> : <Menu />}
             </button>
-          );
-        })}
-      </nav>
-
-      <main id="main-content" tabIndex={-1} className="flex min-h-0 flex-1 flex-col bg-bg">
-        {children}
-      </main>
-    </div>
+            <Link
+              to="/"
+              className="brand-wordmark"
+              aria-label="智阅织程 ScholarWeave 首页"
+              onClick={() => showTool(null)}
+            >
+              <img alt="" width="35" height="35" src="/icon.svg" />
+              智阅织程 <em>ScholarWeave</em>
+            </Link>
+          </div>
+          <nav aria-label="工作区面板" className="workspace-nav">
+            {tools.map(({ id, label, icon: Icon }) => (
+              <button
+                type="button"
+                key={label}
+                aria-pressed={studioTab === id}
+                onClick={() => showTool(id)}
+              >
+                <Icon size={18} />
+                {label}
+              </button>
+            ))}
+          </nav>
+          <div className="bar-utilities">
+            <button
+              type="button"
+              className="model-select"
+              onClick={openModelSettings}
+              aria-label={`模型设置与连接测试：${model}`}
+              title={model + ' · 模型设置与连接测试'}
+            >
+              <i data-online={byok || cloud} />
+              <span>{model}</span>
+              <ChevronDown size={14} />
+            </button>
+            <ThemeSegmentedControl />
+            <button
+              type="button"
+              className="icon-action"
+              aria-keyshortcuts="Control+k Meta+k"
+              title="审计与配置 (Ctrl / ⌘ + K)"
+              aria-label="审计与配置"
+              aria-pressed={studioTab === 'audit'}
+              onClick={() => showTool('audit')}
+            >
+              <Settings2 />
+            </button>
+          </div>
+        </header>
+        <main id="main-content" tabIndex={-1}>
+          {children}
+        </main>
+      </div>
+    </Shelf.Provider>
   );
 }

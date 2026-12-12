@@ -263,6 +263,7 @@ export interface LibraryContextValue {
   selectedChunks: HierarchicalChunk[];
   searchSelectedChunks: (query: string, topK?: number) => ReturnType<typeof searchChunksIndexed>;
   togglePaperSelection: (id: string) => void;
+  selectPapers: (ids: string[], selected: boolean) => void;
   setActivePaperId: (id: string) => void;
   addPaper: (
     paper: Omit<WorkspacePaper, 'outline' | 'captions' | 'chunks' | 'addedAt'>,
@@ -500,6 +501,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     papersRef.current = papers;
   }, [papers]);
 
+  const selectPapers = useCallback((ids: string[], selected: boolean) => {
+    const scope = new Set(ids);
+    setSelectedPaperIds((prev) =>
+      selected ? [...new Set([...prev, ...scope])] : prev.filter((id) => !scope.has(id)),
+    );
+  }, []);
   const togglePaperSelection = useCallback((id: string) => {
     setSelectedPaperIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
@@ -682,6 +689,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectedChunks,
       searchSelectedChunks,
       togglePaperSelection,
+      selectPapers,
       setActivePaperId,
       addPaper,
       removePaper,
@@ -697,6 +705,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       selectedChunks,
       searchSelectedChunks,
       togglePaperSelection,
+      selectPapers,
       addPaper,
       removePaper,
       archivedPapers,
