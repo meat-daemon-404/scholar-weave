@@ -79,71 +79,84 @@ export function DiscoveryGraphPage() {
   const [importBusy, setImportBusy] = useState('');
   const [importStatus, setImportStatus] = useState('');
   const [failedPdf, setFailedPdf] = useState<string | null>(null);
-  const [coldText, setColdText] = useState<Record<string, string | null>>({});
-
   const realPapers = useMemo(() => papers.filter((paper) => paper.source !== 'demo'), [papers]);
+  const coldPapers = useMemo(
+    () => realPapers.filter((paper) => !paper.pages?.length),
+    [realPapers],
+  );
+  const [scan, setScan] = useState<{
+    papers: typeof coldPapers;
+    text: Record<string, string | null>;
+  } | null>(null);
+  // A previous scan may refer to an earlier revision of the same paper IDs.
+  const coldText = scan?.papers === coldPapers ? scan.text : null;
+  const scanning = !showDemo && coldPapers.length > 0 && !coldText;
   useEffect(() => {
     let cancelled = false;
     async function fillColdText() {
-      const coldPapers = realPapers.filter((paper) => !paper.pages?.length);
       const resolved = await Promise.all(
         coldPapers.map(async (paper) => {
           const cold = await loadPaperPages(paper.id).catch(() => null);
           return [paper.id, cold?.text ?? null] as const;
         }),
       );
-      if (!cancelled) setColdText(Object.fromEntries(resolved));
+      if (!cancelled) {
+        setScan(
+          coldPapers.length ? { papers: coldPapers, text: Object.fromEntries(resolved) } : null,
+        );
+      }
     }
     void fillColdText();
     return () => {
       cancelled = true;
     };
-  }, [realPapers]);
+  }, [coldPapers]);
 
-  const graphPapers = useMemo<GraphPaperNode[]>(
-    () =>
-      showDemo
-        ? DEMO_GRAPH_PAPERS
-        : realPapers.map((p) => {
-            const text = p.pages?.length ? p.text : (coldText[p.id] ?? (p.hasBinary ? '' : p.text));
-            const explicitTitle = text
-              .slice(0, 1000)
-              .match(/^\s*(?:title|标题)\s*[:：]\s*(.+)$/im)?.[1];
-            const bibliographicTitle =
-              explicitTitle ??
-              (p.source === 'upload' && /\n/.test(text)
-                ? extractPaperMetadata(text, p.title, p.arxivId).title
-                : undefined);
-            return {
-              id: p.id,
-              title: p.title,
-              bibliographicTitle,
-              year:
-                p.source === 'arxiv'
-                  ? (p.year ?? inferCitationYear(text, p.arxivId))
-                  : inferCitationYear(text, p.arxivId),
-              arxivId: p.arxivId,
-              keywords: p.title
-                .split(/[\s:_-]+/)
-                .filter((w) => w.length >= 3)
-                .slice(0, 5),
-              cites: [],
-              abstract: p.text.slice(0, 300),
-              text,
-            };
-          }),
-    [showDemo, realPapers, coldText],
-  );
+  const graphPapers = useMemo<GraphPaperNode[]>(() => {
+    if (showDemo) return DEMO_GRAPH_PAPERS;
+    if (scanning) return [];
+    return realPapers.map((p) => {
+      const text = p.pages?.length ? p.text : (coldText?.[p.id] ?? (p.hasBinary ? '' : p.text));
+      const explicitTitle = text.slice(0, 1000).match(/^\s*(?:title|标题)\s*[:：]\s*(.+)$/im)?.[1];
+      const bibliographicTitle =
+        explicitTitle ??
+        (p.source === 'upload' && /\n/.test(text)
+          ? extractPaperMetadata(text, p.title, p.arxivId).title
+          : undefined);
+      return {
+        id: p.id,
+        title: p.title,
+        bibliographicTitle,
+        year:
+          p.source === 'arxiv'
+            ? (p.year ?? inferCitationYear(text, p.arxivId))
+            : inferCitationYear(text, p.arxivId),
+        arxivId: p.arxivId,
+        keywords: p.title
+          .split(/[\s:_-]+/)
+          .filter((w) => w.length >= 3)
+          .slice(0, 5),
+        cites: [],
+        abstract: p.text.slice(0, 300),
+        text,
+      };
+    });
+  }, [showDemo, scanning, realPapers, coldText]);
 
   const graph = useMemo(() => buildCitationGraph(graphPapers), [graphPapers]);
   const survey = useMemo(() => generateGroundedSurvey(graph), [graph]);
-  const selectedNode = graph.nodes.find((n) => n.id === selectedNodeId) ?? graph.nodes[0];
+  const nodeById = useMemo(() => {
+    const index = new Map<string, (typeof graph.nodes)[number]>();
+    for (const node of graph.nodes) {
+      if (!index.has(node.id)) index.set(node.id, node);
+    }
+    return index;
+  }, [graph]);
+  const selectedNode = nodeById.get(selectedNodeId) ?? graph.nodes[0];
   const selectedId = selectedNode?.id;
-  const unscannedCount = realPapers.filter(
-    (paper) => paper.hasBinary && !paper.pages?.length && coldText[paper.id] === null,
+  const unscannedCount = coldPapers.filter(
+    (paper) => paper.hasBinary && coldText?.[paper.id] === null,
   ).length;
-  const scanning =
-    !showDemo && realPapers.some((paper) => !paper.pages?.length && !(paper.id in coldText));
 
   const shortestPath = useMemo(() => {
     if (!selectedId || !pathTargetId || pathTargetId === selectedId) return null;
@@ -210,9 +223,7 @@ export function DiscoveryGraphPage() {
     height: graphHeight,
   } = useMemo(() => layoutCitationNodes(graph.nodes), [graph.nodes]);
 
-  const hoveredNode = hoveredNodeId
-    ? (graph.nodes.find((n) => n.id === hoveredNodeId) ?? null)
-    : null;
+  const hoveredNode = hoveredNodeId ? (nodeById.get(hoveredNodeId) ?? null) : null;
 
   useEffect(() => {
     if (!searchRequest) return;
@@ -381,7 +392,7 @@ export function DiscoveryGraphPage() {
         </div>
       </div>
 
-      {showSurvey && (
+      {showSurvey && !scanning && (
         <section className="zhicheng-card flex flex-col gap-2.5">
           <div className="flex items-center justify-between">
             <span className="text-sm font-bold text-ink">
@@ -405,8 +416,10 @@ export function DiscoveryGraphPage() {
         <section className="zhicheng-card flex min-w-0 flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-bold text-ink">
-              {showDemo ? '示例引用网络' : '工作区引用网络'} · {graph.nodes.length} 篇 ·{' '}
-              {graph.edges.length} 条引用
+              {showDemo ? '示例引用网络' : '工作区引用网络'} ·{' '}
+              {scanning
+                ? `${realPapers.length} 篇 · 核对中`
+                : `${graph.nodes.length} 篇 · ${graph.edges.length} 条引用`}
             </span>
             <div className="flex items-center gap-1 text-[11px]">
               {[0.9, 1, 1.25].map((z) => (
@@ -435,7 +448,7 @@ export function DiscoveryGraphPage() {
               {unscannedCount} 篇文献没有可用的全文，无法核对其参考文献。
             </p>
           )}
-          {!graph.nodes.length && (
+          {!scanning && !graph.nodes.length && (
             <p className="m-0 rounded-xl border border-line bg-bg-soft p-3 text-xs text-ink-2">
               请在文献库上传论文，或从 arXiv 导入 PDF。图谱会显示工作区内可核对的参考文献关系。
             </p>
@@ -556,7 +569,7 @@ export function DiscoveryGraphPage() {
                   const to = nodePositions.get(e.target);
                   if (!from || !to) return null;
                   const length = Math.hypot(to.x - from.x, to.y - from.y);
-                  const target = graph.nodes.find((node) => node.id === e.target);
+                  const target = nodeById.get(e.target);
                   const shorten = (13 + Math.min(12, (target?.pageRank ?? 0) * 110)) / length;
                   const onShortestPath = pathEdgeSet.has(`${e.source}->${e.target}`);
                   const isRelated = e.source === selectedNode?.id || e.target === selectedNode?.id;
@@ -701,7 +714,7 @@ export function DiscoveryGraphPage() {
                 <div className="text-[11px] text-gold-ink">
                   {shortestPath
                     ? `路径（${shortestPath.length - 1} 跳）：${shortestPath
-                        .map((id) => graph.nodes.find((n) => n.id === id)?.title.slice(0, 18) ?? id)
+                        .map((id) => nodeById.get(id)?.title.slice(0, 18) ?? id)
                         .join(' ↔ ')}`
                     : '当前图谱没有连接这两篇文献的已知路径。'}
                 </div>
@@ -724,8 +737,8 @@ export function DiscoveryGraphPage() {
                       {related.map((edge) => {
                         const evidence = edge.evidence;
                         if (!evidence) return null;
-                        const source = graph.nodes.find((node) => node.id === edge.source)?.title;
-                        const target = graph.nodes.find((node) => node.id === edge.target)?.title;
+                        const source = nodeById.get(edge.source)?.title;
+                        const target = nodeById.get(edge.target)?.title;
                         return (
                           <button
                             key={`${edge.source}->${edge.target}`}
@@ -804,8 +817,8 @@ export function DiscoveryGraphPage() {
                           className={`${ACTION} text-left`}
                           onClick={() => openCitationInReader(evidence)}
                         >
-                          《{graph.nodes.find((node) => node.id === evidence.paperId)?.title}》第{' '}
-                          {evidence.page} 页 · {evidence.snippet}
+                          《{nodeById.get(evidence.paperId)?.title}》第 {evidence.page} 页 ·{' '}
+                          {evidence.snippet}
                         </button>
                       ))}
                     </div>
@@ -875,7 +888,9 @@ export function DiscoveryGraphPage() {
               const imported = matchingPaper(paper);
               const repositoryUrl =
                 paper.repositoryUrl ??
-                (imported ? findRepositoryUrl(coldText[imported.id] ?? imported.text) : undefined);
+                (imported
+                  ? findRepositoryUrl(coldText?.[imported.id] ?? imported.text)
+                  : undefined);
               const vote = feedback.find((item) => item.arxivId === paper.arxivId)?.vote;
               return (
                 <div

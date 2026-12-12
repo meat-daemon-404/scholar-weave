@@ -10,7 +10,6 @@ import {
   extractOutlineTree,
   findDuplicateInLibrary,
   hierarchicalChunk,
-  planOcrPages,
   type DuplicateMatch,
   type PaperInput,
 } from '@scholarweave/research-engine';
@@ -142,7 +141,8 @@ export async function parsePdfInWorker(
     return parsePdfBuffer(rawBuf, opts);
   }
 
-  // Keep a fallback reference only if OCR might need main-thread <canvas>; transfer worker copy zero-copy
+  // Keep the original for storage, worker failure and possible DOM-based OCR.
+  // The worker passes its sole transferred copy directly to PDF.js, which detaches it.
   const workerInputBuf = rawBuf.slice(0);
   try {
     const parsed = await dispatchWorkerJob<ParsedPdfDocument>(
@@ -157,18 +157,15 @@ export async function parsePdfInWorker(
       opts.onProgress,
     );
 
-    if (opts.enableOcr !== false && typeof document !== 'undefined') {
-      const sparseTargets = planOcrPages(parsed.pages, { maxPages: parsed.pages.length }).filter(
-        (t) => {
-          const pg = parsed.pages.find((p) => p.num === t.page);
-          return pg && pg.text.trim().length < 20;
-        },
-      );
-      if (sparseTargets.length > 0 && parsed.storageBuf.byteLength > 0) {
-        return parsePdfBuffer(parsed.storageBuf, { ...opts, parsedPages: parsed.pages });
-      }
+    // The parser plans all sparse pages; only check whether it has any work here.
+    if (
+      opts.enableOcr !== false &&
+      typeof document !== 'undefined' &&
+      parsed.pages.some((page) => page.text.trim().length < 20)
+    ) {
+      return parsePdfBuffer(rawBuf, { ...opts, parsedPages: parsed.pages });
     }
-    return parsed;
+    return opts.retainStorageBuffer === false ? parsed : { ...parsed, storageBuf: rawBuf };
   } catch {
     return parsePdfBuffer(rawBuf, opts);
   }

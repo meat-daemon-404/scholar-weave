@@ -23,7 +23,7 @@ import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 import {
   TRANSLATION_BATCH_SIZE,
   translateAcademicBlocks,
-  translateAcademicText,
+  createTranslationSession,
   translationAvailable,
   translationTarget,
 } from '../lib/academic-translation';
@@ -90,6 +90,15 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   const paperTextRef = useRef<HTMLDivElement | null>(null);
   const selectionController = useRef<AbortController | null>(null);
   const documentController = useRef<AbortController | null>(null);
+  // PaperReader is keyed by paper/version. A configuration change also discards both
+  // checkpoints without copying credentials into a cache key.
+  const resume = useMemo(
+    () => ({
+      selection: createTranslationSession(llmConfig, serverLlm),
+      document: createTranslationSession(llmConfig, serverLlm),
+    }),
+    [llmConfig, serverLlm],
+  );
   const domId = useId();
 
   const isDemo = activePaper.source === 'demo';
@@ -296,11 +305,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     setSelectionBusy(true);
     setSelection({ text: requested });
     try {
-      const translation = await translateAcademicText(requested, {
-        llmConfig,
-        serverLlm,
-        signal: controller.signal,
-      });
+      const translation = await resume.selection(requested, { signal: controller.signal });
       setSelection((previous) =>
         previous?.text === requested ? { text: requested, translation } : previous,
       );
@@ -339,8 +344,8 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
         const translated =
           batch.length === 1 && length > TRANSLATION_BATCH_SIZE
             ? [
-                await translateAcademicText(batch[0]!.text, {
-                  ...options,
+                await resume.document(batch[0]!.text, {
+                  signal: controller.signal,
                   target: translationTarget(batch[0]!.text),
                 }),
               ]

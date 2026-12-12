@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLibrary, useRuntime } from './workspace-store';
 import type { CsvAttachment } from './use-paper-imports';
 import type { EvidenceRef } from '../components/AnswerView';
 import {
   computeColumnStats,
+  createEvidenceSelector,
   parseCsvDataset,
   distillResearchAntibody,
   extractPremiseClaims,
@@ -49,6 +50,7 @@ function createTurnId(count: number): string {
 
 export function useResearchChat() {
   const { papers, selectedPaperIds, selectedChunks, searchSelectedChunks } = useLibrary();
+  const selectEvidence = useMemo(() => createEvidenceSelector(selectedChunks), [selectedChunks]);
   const { antibodies, addAntibody, llmConfig, serverLlm, researchProfile, appendAuditLog } =
     useRuntime();
 
@@ -342,11 +344,7 @@ export function useResearchChat() {
             ),
           )
         : [];
-    const pageKeys = new Set(ragHits.map((h) => h.chunk.paperId + '#' + h.chunk.pageStart));
-    const extra = selectedChunks.filter((c) => pageKeys.has(c.paperId + '#' + c.pageStart));
-    const evidenceChunks = Array.from(
-      new Set([...ragHits.map((h) => h.chunk), ...extra, ...candidates.map((h) => h.chunk)]),
-    ).slice(0, 32);
+    const evidenceChunks = selectEvidence(ragHits, candidates);
     const evidence = evidenceChunks.map((c) => ({
       paperId: c.paperId,
       page: c.pageStart,

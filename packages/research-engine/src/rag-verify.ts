@@ -26,6 +26,77 @@ export interface ChunkSearchIndex {
   postings: Map<string, ChunkPosting[]>;
 }
 
+// Validate once per immutable selection. Keep only exclusive paper boundaries,
+// never a second index over every page/chunk. Fragmented imports use a scan.
+function paperEnds(chunks: readonly HierarchicalChunk[]): number[] | null {
+  const ends: number[] = [];
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i]!;
+    if (!Number.isFinite(chunk.pageStart)) return null;
+    if (!i) continue;
+    const previous = chunks[i - 1]!;
+    if (chunk.paperId !== previous.paperId) {
+      if (ends.length >= 1023) return null;
+      ends.push(i);
+    } else if (chunk.pageStart < previous.pageStart) return null;
+  }
+  if (chunks.length) ends.push(chunks.length);
+  return ends;
+}
+
+export function createEvidenceSelector(selected: readonly HierarchicalChunk[]) {
+  let ends: number[] | null | undefined;
+  return (hits: readonly RagSearchHit[], candidates: readonly RagSearchHit[]) => {
+    const limit = 32;
+    const evidence = new Set(hits.map((hit) => hit.chunk));
+    if (hits.length) {
+      if (ends === undefined) ends = paperEnds(selected);
+      if (ends === null) {
+        const keys = new Set(hits.map(({ chunk: c }) => c.paperId + '#' + c.pageStart));
+        for (const c of selected) {
+          if (keys.has(c.paperId + '#' + c.pageStart)) evidence.add(c);
+          if (evidence.size >= limit) break;
+        }
+      } else {
+        // Visit runs in selection order, pages in ascending order, retaining
+        // object identity and hit precedence even when page or chunk IDs repeat.
+        const pages = new Map<string, Set<number>>();
+        for (const { chunk } of hits) {
+          const group = pages.get(chunk.paperId);
+          if (group) group.add(chunk.pageStart);
+          else pages.set(chunk.paperId, new Set([chunk.pageStart]));
+        }
+        let start = 0;
+        for (const end of ends) {
+          const wanted = pages.get(selected[start]!.paperId);
+          if (wanted) {
+            for (const page of [...wanted].sort((a, b) => a - b)) {
+              let lo = start;
+              let hi = end;
+              while (lo < hi) {
+                const mid = Math.floor((lo + hi) / 2);
+                if (selected[mid]!.pageStart < page) lo = mid + 1;
+                else hi = mid;
+              }
+              while (lo < end && selected[lo]!.pageStart === page && evidence.size < limit) {
+                evidence.add(selected[lo++]!);
+              }
+              if (evidence.size >= limit) break;
+            }
+          }
+          if (evidence.size >= limit) break;
+          start = end;
+        }
+      }
+    }
+    for (const hit of candidates) {
+      if (evidence.size >= limit) break;
+      evidence.add(hit.chunk);
+    }
+    return Array.from(evidence).slice(0, limit);
+  };
+}
+
 export interface LineLocateResult {
   page: number;
   lineIdx: number;

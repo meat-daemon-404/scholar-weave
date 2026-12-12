@@ -4,9 +4,11 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type ReactNode,
+  type SetStateAction,
 } from 'react';
 import {
   DEMO_PAPER_V1,
@@ -312,9 +314,31 @@ const LibraryContext = createContext<LibraryContextValue | null>(null);
 const StudioUiContext = createContext<StudioUiContextValue | null>(null);
 const RuntimeContext = createContext<RuntimeContextValue | null>(null);
 
+// Keep a lightweight projection, never old paper objects with hydrated pages.
+// Immutable chunk arrays change on import/OCR, but not on cold page reads.
+function projectChunks(papers: WorkspacePaper[]) {
+  return papers.map(({ id, chunks }) => ({ id, chunks }));
+}
+
+function updateLibrary(
+  previous: { papers: WorkspacePaper[]; groups: ReturnType<typeof projectChunks> },
+  update: SetStateAction<WorkspacePaper[]>,
+) {
+  const papers = typeof update === 'function' ? update(previous.papers) : update;
+  if (papers === previous.papers) return previous;
+  const { groups } = previous;
+  const unchanged =
+    papers.length === groups.length &&
+    papers.every((p, i) => p.id === groups[i]?.id && p.chunks === groups[i]?.chunks);
+  return { papers, groups: unchanged ? groups : projectChunks(papers) };
+}
+
 export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [archivedPapers, setArchivedPapers] = useState<WorkspacePaper[]>([]);
-  const [papers, setPapers] = useState<WorkspacePaper[]>(SEED_PAPERS);
+  const [{ papers, groups }, setPapers] = useReducer(updateLibrary, SEED_PAPERS, (initial) => ({
+    papers: initial,
+    groups: projectChunks(initial),
+  }));
   const [selectedPaperIds, setSelectedPaperIds] = useState<string[]>(() =>
     safeReadJson<string[]>(
       STORAGE_KEYS.selection,
@@ -475,15 +499,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     };
   }, [activePaper.id, activePaperHasPages]);
 
-  const allChunks = useMemo(() => papers.flatMap((p) => p.chunks), [papers]);
+  const allChunks = useMemo(() => groups.flatMap((p) => p.chunks), [groups]);
 
   const chunkIndex = useMemo(() => buildChunkSearchIndex(allChunks), [allChunks]);
 
   const selectedChunks = useMemo(() => {
     const selectedSet = new Set(selectedPaperIds);
-    const scoped = papers.filter((p) => selectedSet.has(p.id));
+    const scoped = groups.filter((p) => selectedSet.has(p.id));
     return scoped.flatMap((p) => p.chunks);
-  }, [papers, selectedPaperIds]);
+  }, [groups, selectedPaperIds]);
 
   const searchSelectedChunks = useCallback(
     (query: string, topK = 5) =>

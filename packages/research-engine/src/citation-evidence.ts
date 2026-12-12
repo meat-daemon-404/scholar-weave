@@ -161,49 +161,64 @@ function identity(paper: EvidencePaper): { doi: string; arxiv: string } {
   };
 }
 
+interface Candidate {
+  id: string;
+  doi: string;
+  arxiv: string;
+}
+
+function addCandidate(index: Map<string, Candidate[]>, key: string, candidate: Candidate) {
+  if (!key) return;
+  const bucket = index.get(key);
+  if (bucket) bucket.push(candidate);
+  else index.set(key, [candidate]);
+}
+
 export function matchCitationEvidence(papers: EvidencePaper[]) {
   const parsed = new Map(papers.map((paper) => [paper.id, splitPaper(paper.text ?? '')]));
-  const identities = papers.map((paper) => ({
-    id: paper.id,
-    ...identity(paper),
-    title: titleKey(paper.bibliographicTitle || paper.title),
-  }));
+  // Keep every collision in paper order: ambiguity must not turn into a first-hit edge.
+  const dois = new Map<string, Candidate[]>();
+  const versions = new Map<string, Candidate[]>();
+  const families = new Map<string, Candidate[]>();
+  const titles = new Map<string, Candidate[]>();
+  for (const paper of papers) {
+    const candidate = { id: paper.id, ...identity(paper) };
+    addCandidate(dois, candidate.doi, candidate);
+    addCandidate(versions, candidate.arxiv, candidate);
+    addCandidate(families, citationArxivKey(candidate.arxiv), candidate);
+    addCandidate(titles, titleKey(paper.bibliographicTitle || paper.title), candidate);
+  }
   const citations = new Map<string, Map<string, CitationEvidence>>();
   for (const [source, { entries }] of parsed) {
     const matches = new Map<string, CitationEvidence>();
     for (const entry of entries) {
       const doi = cleanDoi(entry.snippet);
       const arxiv = normalizeArxivId(entry.snippet.matchAll(ARXIV).next().value?.[1] ?? '');
-      const byDoi = doi ? identities.filter((candidate) => candidate.doi === doi) : [];
-      const arxivBase = citationArxivKey(arxiv);
-      const byArxiv = arxiv
-        ? identities.filter(
-            (candidate) =>
-              candidate.arxiv === arxiv ||
-              (citationArxivKey(candidate.arxiv) === arxivBase &&
-                (arxiv === arxivBase || candidate.arxiv === arxivBase)),
-          )
-        : [];
-      const exactVersion =
-        arxiv !== arxivBase ? byArxiv.filter((candidate) => candidate.arxiv === arxiv) : [];
-      const arxivMatches = exactVersion.length ? exactVersion : byArxiv;
-      const byId =
-        byDoi.length && arxivMatches.length
-          ? byDoi.filter((candidate) => arxivMatches.includes(candidate))
-          : [...byDoi, ...arxivMatches];
-      const hasIdentifierMatch = byDoi.length > 0 || arxivMatches.length > 0;
-      const title = referenceTitle(entry.snippet.replace(NUMBERED_ENTRY, ''));
-      const candidates = (hasIdentifierMatch ? byId : identities).filter(
+      const byDoi = dois.get(doi);
+      const base = citationArxivKey(arxiv);
+      // A versioned reference may fall back to an unversioned paper, never a sibling.
+      const byArxiv =
+        arxiv === base ? families.get(base) : (versions.get(arxiv) ?? versions.get(base));
+      // Both hits require intersection. Never fall back to a title after conflicting hits.
+      const intersection = byDoi && byArxiv ? new Set(byArxiv) : null;
+      let pool = byDoi ?? byArxiv;
+      if (!pool) {
+        const title = referenceTitle(entry.snippet.replace(NUMBERED_ENTRY, ''));
+        if (title.length < 4) continue;
+        pool = titles.get(title);
+      }
+      if (!pool) continue;
+      const candidates = pool.filter(
         (candidate) =>
           (!candidate.doi || !doi || candidate.doi === doi) &&
-          (!candidate.arxiv || !arxiv || arxivMatches.includes(candidate)) &&
-          (hasIdentifierMatch || (title.length >= 4 && candidate.title === title)),
+          (!intersection || intersection.has(candidate)) &&
+          (!candidate.arxiv || !arxiv || byArxiv !== undefined),
       );
       const target = candidates.length === 1 ? candidates[0]?.id : undefined;
       if (!target || target === source || matches.has(target)) continue;
       matches.set(target, {
         ...entry,
-        method: byDoi.length ? 'doi' : arxivMatches.length ? 'arxiv' : 'title',
+        method: byDoi ? 'doi' : byArxiv ? 'arxiv' : 'title',
       });
     }
     citations.set(source, matches);

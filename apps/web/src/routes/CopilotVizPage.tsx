@@ -4,7 +4,11 @@ import {
   auditWritingDraft,
   buildGroundedWritingOutline,
   renderMermaidFlowchartSvg,
-  runVizCopilot,
+  prepareVizData,
+  planVizChart,
+  describeVizChart,
+  renderVizCode,
+  renderVizSvg,
   splitWritingReferences,
   type ChartKind,
   type FigureTheme,
@@ -64,22 +68,25 @@ export function CopilotVizPage({
 
   useEffect(() => () => translationAbort.current?.abort(), []);
 
+  const data = useMemo(() => prepareVizData(csv), [csv]);
   const viz = useMemo(
+    () => planVizChart(data, { yCol, xCol, chartKind }),
+    [data, yCol, xCol, chartKind],
+  );
+  const captions = useMemo(() => describeVizChart(viz, direction), [viz, direction]);
+  const activeSvg = useMemo(
     () =>
-      runVizCopilot(csv, {
-        theme,
-        yCol,
-        xCol,
-        chartKind,
-        direction,
-        includeSummaryRow: summaryRow,
-      }),
-    [csv, theme, yCol, xCol, chartKind, direction, summaryRow],
+      mode === 'chart' ? renderVizSvg(viz, theme) : renderMermaidFlowchartSvg(mermaidFlow, theme),
+    [mode, viz, theme, mermaidFlow],
   );
-  const mermaidSvg = useMemo(
-    () => renderMermaidFlowchartSvg(mermaidFlow, theme),
-    [mermaidFlow, theme],
-  );
+  // Only TikZ uses the palette; the summary checkbox affects just booktabs.
+  const codeTheme = codeTab === 'tikz' ? theme : undefined;
+  const includeSummaryRow = codeTab === 'table' ? summaryRow : undefined;
+  const copyableCode = useMemo(() => {
+    if (mode === 'mermaid') return mermaidFlow;
+    if (codeTab === 'table' && !viz.dataset.rows.length) return '';
+    return renderVizCode(viz, codeTab, { theme: codeTheme, includeSummaryRow });
+  }, [mode, mermaidFlow, viz, codeTab, codeTheme, includeSummaryRow]);
   const writingAudit = useMemo(
     () =>
       auditWritingDraft(
@@ -88,18 +95,7 @@ export function CopilotVizPage({
       ),
     [draft, library],
   );
-  const activeSvg = mode === 'chart' ? viz.svg : mermaidSvg;
-  const svgAvailable = mode === 'chart' ? viz.chartAvailable : mermaidSvg.includes('<marker');
-  const copyableCode =
-    mode === 'mermaid'
-      ? mermaidFlow
-      : codeTab === 'tikz'
-        ? viz.tikz
-        : codeTab === 'table' && viz.dataset.rows.length
-          ? viz.latexTable
-          : codeTab === 'mermaid'
-            ? viz.mermaid
-            : '';
+  const svgAvailable = mode === 'chart' ? viz.chartAvailable : activeSvg.includes('<marker');
   const activeCode =
     copyableCode ||
     (mode === 'mermaid' ? '请在左侧输入流程图代码。' : '') ||
@@ -569,8 +565,8 @@ export function CopilotVizPage({
           />
           {mode === 'chart' && (
             <div className="flex flex-col gap-1 text-xs leading-relaxed text-ink-2">
-              <p className="m-0">{viz.captionZh}</p>
-              <p className="m-0 text-[11px] text-ink-3">{viz.captionEn}</p>
+              <p className="m-0">{captions.captionZh}</p>
+              <p className="m-0 text-[11px] text-ink-3">{captions.captionEn}</p>
             </div>
           )}
 

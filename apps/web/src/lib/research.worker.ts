@@ -75,14 +75,12 @@ workerScope.onmessage = (event: MessageEvent<WorkerRequestMessage>) => {
           label: msg.label,
           maxPages: msg.maxPages,
           enableOcr: false,
-          retainStorageBuffer: true,
+          retainStorageBuffer: false,
           onProgress: (text) => {
             workerScope.postMessage({ id: msg.id, kind: 'progress', message: text });
           },
         });
-        const transferList: Transferable[] =
-          parsed.storageBuf.byteLength > 0 ? [parsed.storageBuf] : [];
-        workerScope.postMessage({ id: msg.id, kind: 'ok', result: parsed }, transferList);
+        workerScope.postMessage({ id: msg.id, kind: 'ok', result: parsed });
         return;
       }
 

@@ -202,11 +202,21 @@ function escapeXml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function radarMetrics(dataset: CsvDataset) {
-  return dataset.numericColumns.slice(0, 6).map((column) => {
-    const values = dataset.rows.map((row) => Number(row[column]));
-    return { column, min: Math.min(...values), max: Math.max(...values) };
-  });
+function columnRange(dataset: CsvDataset, column: string, stats?: ColumnStats[]) {
+  const cached = stats?.find((stat) => stat.column === column);
+  if (cached) return cached;
+  let min = Infinity;
+  let max = -Infinity;
+  for (const row of dataset.rows) {
+    const value = Number(row[column]);
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+  }
+  return { column, min, max };
+}
+
+function radarMetrics(dataset: CsvDataset, stats?: ColumnStats[]) {
+  return dataset.numericColumns.slice(0, 6).map((column) => columnRange(dataset, column, stats));
 }
 
 function radarRadius(value: number, min: number, max: number): number {
@@ -237,9 +247,14 @@ function scatterRegression(dataset: CsvDataset, x: string, y: string) {
   );
 }
 
-function buildRadarSvg(dataset: CsvDataset, theme: FigureTheme, title: string): string {
+function buildRadarSvg(
+  dataset: CsvDataset,
+  theme: FigureTheme,
+  title: string,
+  stats?: ColumnStats[],
+): string {
   const palette = THEME_PALETTES[theme];
-  const metrics = radarMetrics(dataset);
+  const metrics = radarMetrics(dataset, stats);
   const cols = metrics.map(({ column }) => column);
   const width = 620;
   const height = Math.max(340, 90 + dataset.rows.length * 24);
@@ -310,6 +325,10 @@ function buildRadarSvg(dataset: CsvDataset, theme: FigureTheme, title: string): 
 
 /** 生成出版级 SVG（柱状图 / 折线图 / 散点线性回归 R² / 多维雷达图） */
 export function buildPublicationChartSvg(dataset: CsvDataset, opts: ChartOptions = {}): string {
+  return renderChart(dataset, opts);
+}
+
+function renderChart(dataset: CsvDataset, opts: ChartOptions, plan?: VizChart): string {
   const theme = opts.theme ?? 'nature';
   const chartKind = opts.chartKind ?? 'bar';
   const palette = THEME_PALETTES[theme];
@@ -321,7 +340,7 @@ export function buildPublicationChartSvg(dataset: CsvDataset, opts: ChartOptions
 
   const title = opts.title || `${yCol} Comparison (${theme.toUpperCase()} Style)`;
   if (chartKind === 'radar') {
-    return buildRadarSvg(dataset, theme, title);
+    return buildRadarSvg(dataset, theme, title, plan?.stats);
   }
 
   const width = 620;
@@ -332,14 +351,10 @@ export function buildPublicationChartSvg(dataset: CsvDataset, opts: ChartOptions
 
   if (chartKind === 'scatter') {
     if (!xCol) return emptyChart('请选择与纵轴不同的数值列作为散点图横轴');
-    const xs = dataset.rows.map((row) => Number(row[xCol]));
-    const ys = dataset.rows.map((row) => Number(row[yCol]));
-    const reg = scatterRegression(dataset, xCol, yCol);
-    const minX = Math.min(...xs);
-    const maxX = Math.max(...xs);
+    const reg = plan ? plan.regression : scatterRegression(dataset, xCol, yCol);
+    const { min: minX, max: maxX } = columnRange(dataset, xCol, plan?.stats);
     const spanX = Math.max(1e-6, maxX - minX);
-    const minValue = Math.min(...ys);
-    const maxValue = Math.max(...ys);
+    const { min: minValue, max: maxValue } = columnRange(dataset, yCol, plan?.stats);
     const marginY = (maxValue - minValue || Math.abs(maxValue) || 1) * 0.08;
     const fitted = reg ? [reg.slope * minX + reg.intercept, reg.slope * maxX + reg.intercept] : [];
     const minY = Math.min(minValue, ...fitted) - marginY;
@@ -357,8 +372,8 @@ export function buildPublicationChartSvg(dataset: CsvDataset, opts: ChartOptions
 
     const dotsSvg = dataset.rows
       .map((row, idx) => {
-        const cx = mapX(xs[idx] ?? 0);
-        const cy = mapY(ys[idx] ?? 0);
+        const cx = mapX(Number(row[xCol]));
+        const cy = mapY(Number(row[yCol]));
         const color = palette[idx % palette.length] ?? '#0072B2';
         const label = String(row[dataset.labelColumn] ?? idx + 1);
         return (
@@ -393,9 +408,9 @@ export function buildPublicationChartSvg(dataset: CsvDataset, opts: ChartOptions
     ].join('\n');
   }
 
-  const vals = dataset.rows.map((r) => Number(r[yCol]));
-  const maxVal = Math.max(...vals, 1) * 1.12;
-  const minVal = Math.min(0, ...vals);
+  const extent = columnRange(dataset, yCol, plan?.stats);
+  const maxVal = Math.max(extent.max, 1) * 1.12;
+  const minVal = Math.min(0, extent.min);
   const range = Math.max(1e-6, maxVal - minVal);
 
   const barSlot = plotW / dataset.rows.length;
@@ -489,7 +504,6 @@ export function generateLatexTable(
     string | { caption?: string; includeSummaryRow?: boolean } = 'Experimental Results',
   opts?: { includeSummaryRow?: boolean },
 ): string {
-  if (!dataset.headers.length || !dataset.rows.length) return '% Empty dataset';
   const caption =
     typeof captionOrOpts === 'string'
       ? captionOrOpts
@@ -499,6 +513,16 @@ export function generateLatexTable(
       ? (captionOrOpts.includeSummaryRow ?? true)
       : (opts?.includeSummaryRow ?? true);
 
+  return renderLatexTable(dataset, caption, includeSummaryRow);
+}
+
+function renderLatexTable(
+  dataset: CsvDataset,
+  caption: string,
+  includeSummaryRow: boolean,
+  stats?: ColumnStats[],
+): string {
+  if (!dataset.headers.length || !dataset.rows.length) return '% Empty dataset';
   const colSpec = dataset.headers
     .map((h) => (dataset.numericColumns.includes(h) ? 'r' : 'l'))
     .join(' ');
@@ -509,7 +533,7 @@ export function generateLatexTable(
 
   const summaryLines: string[] = [];
   if (includeSummaryRow && dataset.numericColumns.length > 0) {
-    const statsMap = new Map(computeColumnStats(dataset).map((s) => [s.column, s]));
+    const statsMap = new Map((stats ?? computeColumnStats(dataset)).map((s) => [s.column, s]));
     let labelPlaced = false;
     const summaryCells = dataset.headers.map((h) => {
       const stat = statsMap.get(h);
@@ -548,6 +572,16 @@ export function generateTikzCode(
   title = 'Experimental Results',
   options: Pick<ChartOptions, 'chartKind' | 'xCol' | 'theme'> = {},
 ): string {
+  return renderTikz(dataset, yCol, title, options);
+}
+
+function renderTikz(
+  dataset: CsvDataset,
+  yCol: string | undefined,
+  title: string,
+  options: Pick<ChartOptions, 'chartKind' | 'xCol' | 'theme'>,
+  plan?: VizChart,
+): string {
   const { x, y } = chartColumns(dataset, {
     yCol,
     xCol: options.chartKind === 'scatter' ? options.xCol : undefined,
@@ -557,7 +591,7 @@ export function generateTikzCode(
   const palette = THEME_PALETTES[options.theme ?? 'nature'];
   const colors = palette.map((color, i) => `\\definecolor{swSeries${i}}{HTML}{${color.slice(1)}}`);
   if (kind === 'radar') {
-    const metrics = radarMetrics(dataset);
+    const metrics = radarMetrics(dataset, plan?.stats);
     if (metrics.length < 3) return '% Radar chart requires three numeric columns';
     const angle = (index: number) => 90 - index * (360 / metrics.length);
     const axes = metrics.map(
@@ -594,13 +628,18 @@ export function generateTikzCode(
   const style = kind === 'bar' ? 'ybar,bar width=12pt,' : '';
   const marks =
     kind === 'scatter' ? 'only marks,mark=*' : kind === 'line' ? 'mark=*,thick' : 'fill=swSeries0';
-  const fit = kind === 'scatter' && x ? scatterRegression(dataset, x, y) : undefined;
-  const bounds = x ? dataset.rows.map((row) => Number(row[x])) : [];
-  const trend = fit
-    ? [Math.min(...bounds), Math.max(...bounds)]
-        .map((bound) => `(${bound},${fit.slope * bound + fit.intercept})`)
-        .join(' ')
-    : '';
+  const fit = plan
+    ? plan.regression
+    : kind === 'scatter' && x
+      ? scatterRegression(dataset, x, y)
+      : undefined;
+  const bounds = x ? columnRange(dataset, x, plan?.stats) : undefined;
+  const trend =
+    fit && bounds
+      ? [bounds.min, bounds.max]
+          .map((bound) => `(${bound},${fit.slope * bound + fit.intercept})`)
+          .join(' ')
+      : '';
   return [
     '% Requires pgfplots.',
     '\\begin{tikzpicture}',
@@ -766,12 +805,16 @@ function metricDirection(column: string): Exclude<MetricDirection, 'auto'> {
   return 'neutral';
 }
 
-export function runVizCopilot(
-  csvText: string,
-  opts: ChartOptions & { includeSummaryRow?: boolean; direction?: MetricDirection } = {},
-): VizCopilotResult {
+/** Keep this snapshot local to the active CSV; visual settings do not affect it. */
+export function prepareVizData(csvText: string) {
   const dataset = parseCsvDataset(csvText);
-  const stats = computeColumnStats(dataset);
+  return { dataset, stats: computeColumnStats(dataset) };
+}
+
+export function planVizChart(
+  { dataset, stats }: ReturnType<typeof prepareVizData>,
+  opts: Pick<ChartOptions, 'title' | 'chartKind' | 'xCol' | 'yCol'> = {},
+) {
   const { x, y } = chartColumns(dataset, opts);
   const kind = opts.chartKind ?? 'bar';
   const chartAvailable = Boolean(
@@ -783,18 +826,34 @@ export function runVizCopilot(
   const regression = kind === 'scatter' && x && y ? scatterRegression(dataset, x, y) : undefined;
   const title =
     opts.title ?? (kind === 'radar' ? '多指标雷达图' : y ? y + ' Comparison' : '实验数据图表');
+  return {
+    dataset,
+    stats,
+    yColumn: y,
+    xColumn: x,
+    chartAvailable,
+    rSquared: regression?.rSquared,
+    regression,
+    title,
+    kind,
+  };
+}
+
+type VizChart = ReturnType<typeof planVizChart>;
+
+export function describeVizChart(chart: VizChart, metric: MetricDirection = 'auto') {
+  const { dataset, stats, yColumn: y, xColumn: x, chartAvailable, regression, kind } = chart;
   let captionZh = '图注：暂无足够数值列生成统计描述。';
   let captionEn = 'Figure: Insufficient numeric columns for statistical captioning.';
   const stat = stats.find((entry) => entry.column === y);
   if (chartAvailable && kind === 'radar') {
-    const columns = radarMetrics(dataset)
+    const columns = radarMetrics(dataset, stats)
       .map(({ column }) => column)
       .join(', ');
     captionZh = `图注：${dataset.rows.length} 个样本的多指标对比（${columns}）。各轴按观测最小值和最大值独立归一化，恒定列绘在中点。`;
     captionEn = `Figure: ${dataset.rows.length} observations across ${columns}. Each axis is min–max normalized, with constant columns plotted at the midpoint.`;
   } else if (chartAvailable && stat && y) {
-    const direction =
-      opts.direction && opts.direction !== 'auto' ? opts.direction : metricDirection(y);
+    const direction = metric !== 'auto' ? metric : metricDirection(y);
     const xDescription = kind === 'scatter' && x ? x : dataset.labelColumn;
     captionZh = `图注：${y} 随 ${xDescription} 的观测结果（n=${stat.count}，均值=${stat.mean}，标准差=${stat.std}，区间 [${stat.min}, ${stat.max}]）。`;
     captionEn = `Figure: Observed ${y} by ${xDescription} (n=${stat.count}, mean=${stat.mean}, SD=${stat.std}, range [${stat.min}, ${stat.max}]).`;
@@ -816,20 +875,72 @@ export function runVizCopilot(
     captionEn = 'Figure: Select the numeric columns required by this chart.';
   }
 
+  return { captionZh, captionEn };
+}
+
+export function renderVizSvg(chart: VizChart, theme?: FigureTheme): string {
+  const { dataset, kind, xColumn, yColumn, title } = chart;
+  return renderChart(
+    dataset,
+    {
+      theme,
+      chartKind: kind,
+      title,
+      yCol: yColumn,
+      xCol: xColumn,
+    },
+    chart,
+  );
+}
+
+export function renderVizCode(
+  chart: VizChart,
+  format: 'tikz' | 'table' | 'mermaid',
+  opts: { theme?: FigureTheme; includeSummaryRow?: boolean } = {},
+): string {
+  const { dataset, stats, yColumn, xColumn, chartAvailable, title, kind } = chart;
+  switch (format) {
+    case 'tikz':
+      return chartAvailable
+        ? renderTikz(
+            dataset,
+            yColumn,
+            title,
+            {
+              chartKind: kind,
+              xCol: xColumn,
+              theme: opts.theme,
+            },
+            chart,
+          )
+        : '';
+    case 'table':
+      return renderLatexTable(dataset, title, opts.includeSummaryRow ?? true, stats);
+    case 'mermaid':
+      return generateMermaidCode(dataset, yColumn, title, kind);
+  }
+}
+
+/** Batch callers still receive every export. The interactive view requests just the active one. */
+export function runVizCopilot(
+  csvText: string,
+  opts: ChartOptions & { includeSummaryRow?: boolean; direction?: MetricDirection } = {},
+): VizCopilotResult {
+  const chart = planVizChart(prepareVizData(csvText), opts);
+  const { dataset, stats, yColumn, xColumn, chartAvailable, rSquared, regression } = chart;
   return {
     dataset,
     stats,
-    yColumn: y,
-    xColumn: x,
+    yColumn,
+    xColumn,
     chartAvailable,
-    rSquared: regression?.rSquared,
+    rSquared,
     regression,
-    svg: buildPublicationChartSvg(dataset, { ...opts, title, yCol: y, xCol: x }),
-    tikz: chartAvailable ? generateTikzCode(dataset, y, title, { ...opts, xCol: x }) : '',
-    latexTable: generateLatexTable(dataset, title, { includeSummaryRow: opts.includeSummaryRow }),
-    mermaid: generateMermaidCode(dataset, y, title, kind),
-    captionZh,
-    captionEn,
+    svg: renderVizSvg(chart, opts.theme),
+    tikz: renderVizCode(chart, 'tikz', opts),
+    latexTable: renderVizCode(chart, 'table', opts),
+    mermaid: renderVizCode(chart, 'mermaid'),
+    ...describeVizChart(chart, opts.direction),
   };
 }
 

@@ -146,17 +146,43 @@ export async function translateAcademicBlocks(
   return output;
 }
 
-export async function translateAcademicText(
-  text: string,
-  options: TranslationOptions,
-): Promise<string> {
-  const parts = splitTranslationText(text);
-  const translated: string[] = [];
-  for (const part of parts) {
-    const [result] = await translateAcademicBlocks([part], options);
-    translated.push(result ?? part);
-  }
-  return translated.join('\n\n');
+// A reader owns one slot per independent operation (selection and document).
+// Never persist source text, credentials or results. Only interrupted work survives.
+export function createTranslationSession(llmConfig: LlmConfig, serverLlm: ServerLlmStatus) {
+  let pending: {
+    text: string;
+    target: TranslationTarget | undefined;
+    translated: string[];
+  } | undefined;
+
+  return async (
+    text: string,
+    { target, signal }: Pick<TranslationOptions, 'target' | 'signal'>,
+  ): Promise<string> => {
+    const parts = splitTranslationText(text);
+    const translated =
+      pending?.text === text && pending.target === target ? pending.translated : [];
+    pending = undefined;
+    try {
+      for (let index = translated.length; index < parts.length; index++) {
+        const part = parts[index]!;
+        const [result] = await translateAcademicBlocks([part], { llmConfig, serverLlm, target, signal });
+        translated.push(result ?? part);
+      }
+    } catch (error) {
+      // Only complete, placeholder-verified parts may be reused. Cap retained UTF-16 units.
+      const size = translated.reduce((sum, value) => sum + value.length, text.length);
+      if (translated.length && size <= 65536) {
+        pending = { text, target, translated };
+      }
+      throw error;
+    }
+    return translated.join('\n\n');
+  };
+}
+
+export function translateAcademicText(text: string, options: TranslationOptions): Promise<string> {
+  return createTranslationSession(options.llmConfig, options.serverLlm)(text, options);
 }
 
 export function splitTranslationText(text: string): string[] {
