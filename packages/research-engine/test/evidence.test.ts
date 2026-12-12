@@ -31,6 +31,15 @@ describe('evidence scope', () => {
     );
     expect(index.byRefNum[2]).toHaveLength(1);
   });
+  it('checks both range endpoints without dropping unary minus signs', () => {
+    const ranges = searchChunks(hierarchicalChunk('ranges', 'Alpine change 76-85 kg.'), 'Alpine');
+    expect(
+      verifyClaimAgainstSources('Alpine change 76-99 kg [E1].', ranges).unverifiedNumbers,
+    ).toContain('99');
+    expect(
+      verifyClaimAgainstSources('Alpine change 76–85 kg [E1].', ranges).unverifiedNumbers,
+    ).toEqual([]);
+  });
   it('preserves unary signs and detects an omitted percent unit', () => {
     const metric = (value: string) =>
       searchChunks(hierarchicalChunk('result', 'Alpine change ' + value + '.'), 'Alpine');

@@ -465,6 +465,8 @@ export function locateLine(
 function normalizeThousands(text: string): string {
   return text
     .replace(/[−﹣－]/g, '-')
+    // Only an infix dash between numbers denotes an interval. Keep unary and exponent signs.
+    .replace(/(\d)[ \t]*[-–—][ \t]*(?=-?\d)/g, '$1 to ')
     .replace(/(?<![\dA-Za-z])\+(?=\d)/g, '')
     .replace(/(\d)\.\s+(?=\d)/g, '$1.')
     .replace(/\b\d{1,3}(?:,\d{3})+\b/g, (m) => m.replace(/,/g, ''));
