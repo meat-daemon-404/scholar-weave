@@ -3,7 +3,8 @@ packages:
   - 'apps/*'
 allowBuilds:
   esbuild: true
-  tesseract.js: set this to true or false
+  # The optional funding banner is unrelated to the OCR runtime.
+  tesseract.js: false
   workerd: true
 minimumReleaseAgeExclude:
   - '@cloudflare/vitest-plugin@1.8.3'

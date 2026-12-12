@@ -405,6 +405,7 @@ async function pumpUpstreamSse(
   const toolCallMap = new Map<number, ToolCallItem>();
   let fullContent = '';
   let sawDone = false;
+  let rejected = false;
 
   const safeEnqueue = (chunk: Uint8Array) => {
     if (isCancelled()) return;
@@ -442,7 +443,9 @@ async function pumpUpstreamSse(
         }
         try {
           const parsed = JSON.parse(data) as {
+            error?: unknown;
             choices?: Array<{
+              finish_reason?: string | null;
               delta?: {
                 content?: string;
                 reasoning_content?: string;
@@ -451,6 +454,13 @@ async function pumpUpstreamSse(
               };
             }>;
           };
+          const reason = parsed.choices?.[0]?.finish_reason;
+          if (parsed.error || (reason && reason !== 'stop' && reason !== 'tool_calls')) {
+            rejected = true;
+            sawDone = true;
+            break;
+          }
+          if (reason === 'stop' || reason === 'tool_calls') sawDone = true;
           const d = parsed.choices?.[0]?.delta;
           if (!d) continue;
 
@@ -478,7 +488,8 @@ async function pumpUpstreamSse(
             }
           }
         } catch {
-          // Skip non-JSON SSE keepalives
+          // A malformed data event can contain missing answer tokens. SSE comments were skipped above.
+          if (data) rejected = true;
         }
       }
     }
@@ -490,6 +501,7 @@ async function pumpUpstreamSse(
     reader.releaseLock();
   }
 
+  if (rejected || !sawDone || isCancelled()) throw new Error('Model response incomplete');
   const toolCalls = Array.from(toolCallMap.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([, item]) => item)
@@ -662,11 +674,18 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
     const sse = new ReadableStream<Uint8Array>({
       async start(controller) {
         let closed = false;
+        let completed = false;
         const finish = () => {
           cleanupTimers();
           if (closed || cancelled) return;
           closed = true;
-          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.enqueue(
+            encoder.encode(
+              completed
+                ? 'data: [DONE]\n\n'
+                : 'data: {"error":"incomplete_stream","replace_draft":true}\n\n',
+            ),
+          );
           controller.close();
         };
 
@@ -788,16 +807,8 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
               );
 
               if (!turn2Resp.ok || !turn2Resp.body) {
-                const errTxt = await turn2Resp.text().catch(() => '');
-                const safeErr = redactSecrets(errTxt, apiKey).slice(0, 160);
-                controller.enqueue(
-                  encoder.encode(
-                    `data: ${JSON.stringify({
-                      delta: `\n\n[Synthesis upstream HTTP ${turn2Resp.status}: ${safeErr}]`,
-                    })}\n\n`,
-                  ),
-                );
-                break;
+                await turn2Resp.body?.cancel().catch(() => undefined);
+                throw new Error('Model synthesis failed');
               } else {
                 controller.enqueue(encoder.encode('data: {"replace_draft":true}\n\n'));
                 current = await pumpUpstreamSse(
@@ -811,16 +822,11 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
               }
             }
           }
-        } catch (streamErr) {
-          if (!cancelled) {
-            const safeErr = redactSecrets(
-              streamErr instanceof Error ? streamErr.message : 'LLM stream error',
-              apiKey,
-            ).slice(0, 160);
-            controller.enqueue(
-              encoder.encode(`data: ${JSON.stringify({ delta: `\n\n[${safeErr}]` })}\n\n`),
-            );
-          }
+          completed =
+            !current.toolCalls.length && !!current.content.trim() && !streamAbort.signal.aborted;
+        } catch {
+          // The client treats an incomplete response as a failed draft, never as answer text.
+          completed = false;
         } finally {
           finish();
         }

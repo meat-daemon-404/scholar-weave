@@ -113,6 +113,25 @@ describe('Production Edge Functions (apps/web/functions/api/research/*)', () => 
     }
   });
 
+  it.each([
+    ['truncated', 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'],
+    [
+      'limited',
+      'data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n',
+    ],
+    ['provider error', 'data: {"error":{"message":"failed"}}\n\ndata: [DONE]\n\n'],
+  ])('does not mark an incomplete response as successful (%s)', async (_case, sse) => {
+    globalThis.fetch = vi.fn(async () => makeSseResponse([sse])) as typeof fetch;
+    const request = new Request('https://example.test/api/research/agent/stream', {
+      method: 'POST',
+      body: JSON.stringify({ goal: 'Summarize' }),
+    });
+    const res = await streamPost({ request, env: { LLM_API_KEY: 'fixture-local' } });
+    const response = await res.text();
+    expect(response).toContain('incomplete_stream');
+    expect(response).not.toContain('[DONE]');
+  });
+
   it('health.ts exposes edge-cache, stream-abort, and server LLM readiness', async () => {
     const res = healthGet({
       env: { LLM_API_KEY: 'sk-server-prod', LLM_MODEL: 'Deepseek-v4-flash' },

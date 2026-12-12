@@ -464,6 +464,8 @@ export function locateLine(
 
 function normalizeThousands(text: string): string {
   return text
+    .replace(/[−﹣－]/g, '-')
+    .replace(/(?<![\dA-Za-z])\+(?=\d)/g, '')
     .replace(/(\d)\.\s+(?=\d)/g, '$1.')
     .replace(/\b\d{1,3}(?:,\d{3})+\b/g, (m) => m.replace(/,/g, ''));
 }
@@ -471,7 +473,7 @@ function normalizeThousands(text: string): string {
 function extractSignificantNumbers(text: string): string[] {
   const matches =
     text.match(
-      /(?<![A-Za-z0-9.])(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?%?(?![0-9])(?!\.[0-9])/gi,
+      /(?<![A-Za-z0-9.+-])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?%?(?![0-9])(?!\.[0-9])/gi,
     ) ?? [];
   return Array.from(new Set(matches)).filter((n) => {
     const plain = n.replace(/,/g, '');
@@ -490,7 +492,7 @@ function hasNumericToken(
 ): boolean {
   const normalizedNum = normalizeThousands(num.toLowerCase());
   const escaped = escapeRegExp(normalizedNum);
-  if (new RegExp(`(?<![0-9.])${escaped}(?![0-9])(?!\\.[0-9])`, 'i').test(normalizedSourceText)) {
+  if (new RegExp(`(?<![0-9.+-])${escaped}(?![0-9%])(?!\\.[0-9])`, 'i').test(normalizedSourceText)) {
     return true;
   }
 
@@ -625,7 +627,7 @@ const UNIT_NAMES: Record<string, string> = {
 };
 function unitAfter(text: string, num: string): string {
   const match = new RegExp(
-    '(?<![0-9.])' +
+    '(?<![0-9.+-])' +
       escapeRegExp(num) +
       String.raw`\s*(毫秒|秒|分钟|小时|天|千克|公斤|个果实|枚果实|(?:milliseconds|seconds|ms|min|s|kg|mg|km|cm|mm|g|m|gb|mb|days?|hours?|fruits?|gpu[s]?|tpu[s]?|bleu)\b|%)`,
     'i',
@@ -671,6 +673,17 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
           badRefs.add(m[0]);
       }
       eligible = eligible.filter((i) => pageNums.includes(hits[i]?.chunk.pageStart ?? -1));
+    }
+    // Numeric bibliography keys are local to a paper. A different source's
+    // bibliography cannot validate a bracket next to this evidence id.
+    const scopedRefs = extractCitationBracketNumbers(line);
+    if (scopedRefs.length) {
+      const scope = new Set(eligible.map((i) => hits[i]?.chunk.paperId));
+      const refs = new Set(
+        eligible.flatMap((i) => extractCitationBracketNumbers(hits[i]?.chunk.text ?? '')),
+      );
+      for (const ref of scopedRefs)
+        if (scope.size !== 1 || !refs.has(ref)) badRefs.add('[' + ref + ']');
     }
     const plain = line.replace(/\[(?:E\d+|P\.)[^\]]*\]|第\s*\d+\s*页|^\s*\d+[.)]\s+/gi, '');
     for (const clause of factClauses(plain)) {
@@ -728,7 +741,7 @@ export function verifyClaimAgainstSources(
   hits: RagSearchHit[],
   opts?: { maxKnownRef?: number; evidenceIds?: number[] },
 ): HallucinationCheckResult {
-  const trimmedAnswer = String(answerText ?? '');
+  const trimmedAnswer = String(answerText ?? '').replace(/[−﹣－]/g, '-');
 
   const sourceConcat = hits
     .map((h) => `${h.chunk.chapter} ${h.chunk.section} ${h.chunk.text}`)
@@ -768,7 +781,7 @@ export function verifyClaimAgainstSources(
   for (const refNum of answerCitationNums) {
     const exceedsMax = maxKnownRef > 0 && refNum > maxKnownRef;
     const missingFromChunks = !sourceCitationNums.has(refNum);
-    if (exceedsMax || missingFromChunks) {
+    if ((exceedsMax || missingFromChunks) && !badRefs.has(`[${refNum}]`)) {
       unverifiedCitations.push(`[${refNum}]`);
     }
   }

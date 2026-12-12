@@ -31,6 +31,37 @@ describe('evidence scope', () => {
     );
     expect(index.byRefNum[2]).toHaveLength(1);
   });
+  it('preserves unary signs and detects an omitted percent unit', () => {
+    const metric = (value: string) =>
+      searchChunks(hierarchicalChunk('result', 'Alpine change ' + value + '.'), 'Alpine');
+    expect(
+      verifyClaimAgainstSources('Alpine change -76 kg [E1].', metric('76 kg')).unverifiedNumbers,
+    ).toContain('-76');
+    expect(
+      verifyClaimAgainstSources('Alpine change 76 kg [E1].', metric('−76 kg')).unverifiedNumbers,
+    ).toContain('76');
+    expect(
+      verifyClaimAgainstSources('Alpine change −76 kg [E1].', metric('-76 kg')).unverifiedNumbers,
+    ).toEqual([]);
+    expect(
+      verifyClaimAgainstSources('Alpine change 76.', metric('76%')).unverifiedNumbers,
+    ).toContain('76');
+  });
+  it('keeps bibliography numbers inside their referenced paper', () => {
+    const pair = [
+      ...hits,
+      ...searchChunks(hierarchicalChunk('another', 'Elsewhere another trial [9].'), 'trial'),
+    ];
+    expect(
+      verifyClaimAgainstSources('Alpine produced 76 fruits [E1] [9].', pair).unverifiedCitations,
+    ).toContain('[9]');
+    expect(
+      verifyClaimAgainstSources('Alpine produced 76 fruits [9].', pair).unverifiedCitations,
+    ).toContain('[9]');
+    expect(verifyClaimAgainstSources('Another trial [E2] [9].', pair).unverifiedCitations).toEqual(
+      [],
+    );
+  });
   it('checks each named group and unit', () => {
     expect(
       verifyClaimAgainstSources('Alpine produced 76 fruits, Coast produced 42 fruits.', hits)

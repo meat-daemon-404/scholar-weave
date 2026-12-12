@@ -1,69 +1,61 @@
-﻿# 智阅织程 ScholarWeave —— 全流程 AI4S 科研智能体
+# 智阅织程 ScholarWeave
 
-- 在线演示：**https://scholar-weave.pages.dev**（免填 Key 默认内置 `Deepseek-v4-flash` 云端流式推理与思考链）
-- 开源仓库：**https://github.com/meat-daemon-404/scholar-weave**
-- 核心理念：**「模型负责听懂，内核负责算对；执行前唤醒因果免疫记忆，输出前逐句核验原文数字与引用。」**
+作者　孙梓航　·　第九届传智杯 AI 大模型创新应用挑战赛个人项目
 
-## 1. 项目定位与创新亮点
+[项目仓库](https://github.com/meat-daemon-404/scholar-weave) · [线上演示](https://scholar-weave.pages.dev/)
 
-**智阅织程（ScholarWeave）** 是一款面向全流程科研场景的 AI4S Research Agent 应用，围绕 **「因果免疫记忆（`<immune_memory>`） + 确定性科研内核 + 边缘全栈流式工作台」** 构建，打通从多模态文献解析到出版级图表与综述产出的完整闭环：
+智阅织程将论文原件、证据问答、引用图谱、写作和数据制图放在同一工作区。浏览器负责解析、索引、查重和统计，联网模型按需解释与翻译。在线演示可能与当前分支不同，复测请使用当前提交。
 
-1. **统一文献库与多模态解析闭环（IndexedDB + PDF.js + Tesseract.js）**
-   - 上传本地 PDF 后自动执行双栏阅读顺序重排、LaTeX 公式特征识别、扫描页精准 OCR 规划与本地识别、层级目录树（TOC）与图表题注提取，并持久化原件二进制与语义切片。
-   - 上传瞬间自动执行全库跨版本语义去重（例如 `1706.03762 v1` 与 `v7`），呈现段落级 Diff 并一键保留推荐版本。
-2. **真 LLM 流式 Agent + 因果免疫记忆 + Prompt 审计台**
-   - 支持 **BYOK（自带 DeepSeek-V3/R1、OpenAI、通义千问等兼容 API Key，仅存浏览器本地）** 经由 Cloudflare Pages Functions（`POST /api/research/agent/stream`）实时 SSE 流式推理；无 Key 时自动无缝降级为本地确定性零幻觉科研引擎。
-   - **输出后置抗幻觉门禁**：LLM 输出的每个数字均经 `verifyClaimAgainstSources` 对照原文证据片段核验，未证实数字实时拦截并自动蒸馏新的因果免疫规则。
-   - 内置 **Prompt 审计台**：完整留存每轮 System Prompt、`<immune_memory>`、工具调用链、拦截结果与延迟，支持一键导出 Markdown / JSON 审计报告（适配国赛答辩 30% 审查要求）。
-3. **版式感知双语联动阅读与行级溯源高亮**
-   - 支持 **PDF.js 原件画布渲染** + **层级目录树（TOC）跳转** + **中英双栏同步滚动** + **划词翻译 / 追问原文** + **`[n]` ↔ References 双向跳转**。
-   - 右侧溯源问答卡片点击后通过 `locateLine`（精确匹配 + LCS 最长公共子串）自动翻页并金色高亮原文对应行。
-4. **PageRank 引用图谱 + 服务端 arXiv 无跨域代理 + 自动综述**
-   - 迭代计算 **PageRank** 权威度、**4 类研究社区聚类**、**BFS 最短引用路径追踪** 与 **Swanson 跨脉络 Future Work 桥接**，支持一键生成带 `[1][2]` 引用键的 Markdown 综述。
-   - 服务端代理 `GET /api/research/arxiv/search` 消除浏览器 CORS 限制，支持实时检索 arXiv 并一键导入工作区文献库。
-5. **多图表科研绘图与学术写作 Copilot**
-   - 支持 **柱状图 / 折线图 / 散点线性回归（$R^2$） / 多维雷达图** 与 **Mermaid 架构图实时矢量预览**，提供 Nature / Science / IEEE / Okabe-Ito 配色。
-   - 支持一键导出 **矢量 SVG、300-DPI 高清 PNG、LaTeX TikZ、LaTeX booktabs 三线表** 与写作结构自查。
+## 启动项目
 
-## 2. 技术架构
+使用 Node.js 24 与 pnpm 11.7.0。在仓库根目录运行以下命令。
 
-| 包 / 目录 | 技术选型 | 核心职责 |
-| --- | --- | --- |
-| `packages/research-engine` | TypeScript Strict（零 IO） | `agent-loop`、`immune-memory`、`pdf-dedup`（三级漏斗+SimHash）、`rag-verify`（倒排 BM25 索引）、`ref-jump`、`citation-graph`、`copilot-viz` |
-| `packages/kernel` | TypeScript Strict（零 IO） | 12 条培养方案规则校验、先修链检测、学分核算与加权 GPA 计算 |
-| `packages/shared` | Zod + TypeScript | 共享契约与校验 Schema |
-| `apps/web/functions` | Cloudflare Pages Functions | 统一无服务器边缘层：`/api/research/agent/stream`（真流式 ReAct + 断连中止）、`/api/research/arxiv/{search,pdf}`（Edge Cache + SWR）、`/api/research/models/probe`、`/api/research/health` |
-| `apps/web` | React 19 + Vite 8 + Tailwind v4 + Web Worker + IDB v3 + PDF.js + 按需 KaTeX | Gemini × NotebookLM 浅色优先三栏协同工作台、离屏 Worker 解析/去重、冷热分离本地文献库、PageRank 图谱、多图表制图 |
-
-## 3. 安装、本地运行与部署
-
-### 环境依赖
-- Node.js `>= 22.18`（推荐 Node 24）+ `pnpm@11.7.0`
-
-### 本地启动
-```bash
-git clone https://github.com/meat-daemon-404/scholar-weave.git
-cd scholar-weave
-cp .env.example .env
-pnpm install
-pnpm check       # 全仓 TypeScript + ESLint + Vitest（78 项测试）
-pnpm dev:web     # 启动前端工作台（默认 http://127.0.0.1:5173）
-```
-
-### 生产构建与 Cloudflare Pages 部署
-```bash
+```sh
+pnpm install --frozen-lockfile
 pnpm build
-pnpm deploy:pages
+pnpm dev:pages
 ```
 
-## 4. 自动化测试与国赛压测基准
+打开 [本地工作区](http://127.0.0.1:8788/)。另开一个终端执行 `pnpm verify:pages`，应显示 `scholar-weave-edge`、构建标识和模型状态。完整服务从 `apps/web` 下加载 Pages Functions。`pnpm dev:web` 仅用于前端调试。也可使用 `docker compose up --build` 在 8080 端口启动本地容器。
 
-运行 `pnpm check`（实测全部 **78 / 78 通过**，`0` 错误、`0` 警告）：
+无密钥时可以核对原文、查重、建图和计算 CSV。要使用模型，可选择以下一种方式。
 
-| 压测场景 | 实测耗时 | 核心精度 / 产出指标 |
-| --- | --- | --- |
-| 跨版本语义去重（`1706.03762 v1 vs v7`） | `4.80 ms` | 文本相似度 `81.35%`，精准判定同源并推荐保留 `v7` |
-| 扫描件 OCR 精准选页（15 页混合文档） | `0.28 ms` | 精准调度 4 个无文字层扫描页，跳过 11 个高清电子页 |
-| 541 页超长教材分层切分 + 目录树提取 | `7.26 ms` | 稳定切分 `541` 语义切片与 `561` 目录节点 |
-| 抗幻觉数值核验门禁（10 组真伪对照） | `0.77 ms` | 伪造数值拦截率 **`5/5 (100%)`**，真实数值判定 `grounded` |
-| PageRank 图谱 + 综述 + 散点 $R^2$ + 免疫 Agent | `25.36 ms` | `22` 节点 / `34` 边 / `4` 社区 / `5` 跳最短路径 / 完整 `<immune_memory>` 闭环 |
+- 将 `.env.example` 复制为 `apps/web/.dev.vars`，填写 `LLM_API_KEY`、`LLM_BASE_URL` 与 `LLM_MODEL` 后重启 Pages。线上使用项目私密变量。
+- 在「审计与配置」的「模型配置」选择自定义 BYOK。配置保存在浏览器中，请求由 Pages Functions 转发。在公共设备上请勿保存个人密钥。
+
+## 从文献原件开始
+
+1. 上传 [第一版](https://arxiv.org/pdf/1706.03762v1) 和 [第七版](https://arxiv.org/pdf/1706.03762v7) 查看差异。真实库与示例分开，合并需要确认，回收站支持恢复。
+2. 勾选文献，提问“两个版本英法翻译任务的 BLEU 得分有何变化？”点击证据编号查看原页。节选编号只在示例内有效。全部取消勾选后主对话不再使用本地文献。
+3. 精读支持目录、原文行定位与正文到参考文献的双向跳转。划词、段落和全文翻译需要模型。翻译中断后可以在当前阅读页面继续。
+4. arXiv 检索可按需导入 PDF。摘要和全文分开标记。自动追踪只在页面打开时刷新。引用图谱可以逐边查看参考条目。未来工作候选只代表库内可查到的线索。
+5. 上传 CSV 后询问均值，或在制图页选择指标、方向和图形。回归分析需要数值自变量。写作提纲引用已勾选文献的原文，评分仅衡量结构与书目匹配程度。
+
+## 数据与能力边界
+
+- 原件和索引保存在 IndexedDB，回收站也占用浏览器空间。清理站点数据会移除本机文献库，请另存原始文件。
+- 默认解析 PDF 前 600 页。稀疏页尝试英文 OCR，首次使用需下载识别资源。可逐页查看状态并重试。复杂表格、公式和双栏页面请对照原件。
+- 联网问答向 Pages Functions 发送问题、研究画像、命中的历史提示与最多 32 个候选片段。首轮提示含最多 5 段。翻译会发送相应原文。审计记录及导出文件可能含文献内容。
+- 模型可调用候选片段检索、按页读取片段、跨文献对比、陈述核对和实时 arXiv 检索。最多两轮工具决策，每轮最多三次调用。最后一轮汇总。具体能力取决于模型服务。
+- 数值、组别、版本与引用核对依赖规则。缺少本地证据或出现冲突时，草稿留在审计区。没有检测到冲突也无法保证语义正确。关闭「记忆」可以暂停召回和学习，保留数值与引用核对。
+
+## 工程验证
+
+```sh
+pnpm check
+pnpm exec playwright install chromium
+pnpm e2e
+pnpm bench
+```
+
+已安装 Edge 时，可在 PowerShell 设置 `$env:E2E_CHANNEL='msedge'` 运行端到端测试。Playwright 会启动独立的 Pages 服务，使用生成的 PDF 和 CSV 及受控模型响应复测空选择、错误归属、刷新查重、恢复和引用回跳。
+
+| 位置 | 用途 |
+| --- | --- |
+| `apps/web/src` | React 工作台、PDF.js、Web Worker、IndexedDB |
+| `apps/web/functions` | 模型流、arXiv 代理和健康接口 |
+| `packages/research-engine` | 解析、检索、核对、图谱、写作、统计和图形 |
+| `packages/kernel`、`packages/shared` | 独立的学业计算与共享契约，测试单列 |
+| `e2e` | 桌面及移动浏览器的工作流验证 |
+
+`pnpm bench` 的合成切块、OCR 选页和示例问答用于算法回归。真实文件的上传、OCR 和建索引耗时应另测。当前分支使用 AI 辅助实现及回归测试，学术结论、书目和图表仍需人工复核。
