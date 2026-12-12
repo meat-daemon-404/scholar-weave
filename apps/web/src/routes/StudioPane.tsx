@@ -1,5 +1,5 @@
-import { lazy, Suspense } from 'react';
-import { ArrowLeft, Maximize2, Minimize2, X } from 'lucide-react';
+import { lazy, Suspense, useLayoutEffect, useRef } from 'react';
+import { Maximize2, Minimize2, X } from 'lucide-react';
 import { useStudioUi, useLibrary, type StudioTab } from '../lib/workspace-store';
 import type { CsvAttachment } from '../lib/use-paper-imports';
 
@@ -22,10 +22,11 @@ const LazyStudioAuditPanel = lazy(() =>
 
 function StudioPaneSkeleton() {
   return (
-    <div className="flex flex-col gap-3 p-2">
-      <div className="h-6 w-40 animate-pulse rounded-lg bg-surface-1" />
-      <div className="h-28 w-full animate-pulse rounded-2xl bg-surface-1" />
-      <div className="h-44 w-full animate-pulse rounded-2xl bg-surface-1" />
+    <div className="flex flex-col gap-3 p-2" role="status">
+      <span className="visually-hidden">正在加载工作台…</span>
+      <div className="h-6 w-40 motion-safe:animate-pulse rounded-lg bg-surface-1" />
+      <div className="h-28 w-full motion-safe:animate-pulse rounded-2xl bg-surface-1" />
+      <div className="h-44 w-full motion-safe:animate-pulse rounded-2xl bg-surface-1" />
     </div>
   );
 }
@@ -45,8 +46,38 @@ interface StudioProps {
 }
 export function StudioPane({ attachedCsv, setAttachedCsv, setInput }: StudioProps) {
   const { studioTab, setStudioTab, studioExpanded, setStudioExpanded } = useStudioUi();
-  const { papers } = useLibrary();
+  const { papers, activePaper } = useLibrary();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+
+  // Keep keyboard navigation in the new pane, then return to the invoking control.
+  useLayoutEffect(() => {
+    const current = document.activeElement;
+    if (studioTab) {
+      if (
+        current instanceof HTMLElement &&
+        current !== document.body &&
+        !current.closest('.studio')
+      ) {
+        opener.current = current;
+      } else if (!opener.current?.isConnected) {
+        // Opening a paper can unmount the entire library at narrower widths.
+        opener.current = document.querySelector('.workspace-bar button[aria-pressed="true"]');
+      }
+      heading.current?.focus({ preventScroll: true });
+    } else {
+      if (current === document.body) opener.current?.focus({ preventScroll: true });
+      opener.current = null;
+    }
+  }, [studioTab]);
+
   if (!studioTab) return null;
+  const title =
+    studioTab === 'reader' && !activePaper.hasBinary
+      ? activePaper.source === 'demo'
+        ? '示例精读'
+        : '摘要精读'
+      : STUDIO_TITLES[studioTab];
   function close() {
     setStudioTab(null);
     setStudioExpanded(false);
@@ -54,10 +85,9 @@ export function StudioPane({ attachedCsv, setAttachedCsv, setInput }: StudioProp
   return (
     <aside aria-label="科研工作台右侧面板" className="studio" data-expanded={studioExpanded}>
       <div className="studio-bar">
-        <button type="button" className="studio-return" onClick={close}>
-          <ArrowLeft size={16} /> 问答
-        </button>
-        <strong>{STUDIO_TITLES[studioTab]}</strong>
+        <h2 ref={heading} tabIndex={-1}>
+          {title}
+        </h2>
         <button
           type="button"
           className="studio-size"
@@ -79,6 +109,7 @@ export function StudioPane({ attachedCsv, setAttachedCsv, setInput }: StudioProp
           type="button"
           className="icon-action"
           aria-label="关闭"
+          aria-keyshortcuts="Escape"
           title="关闭 (Esc)"
           onClick={close}
         >

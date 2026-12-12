@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowUpRight,
   BookOpenText,
@@ -14,93 +14,86 @@ import {
   TextSearch,
   type LucideIcon,
 } from 'lucide-react';
-import { useLibrary, useStudioUi } from '../lib/workspace-store';
+import { DEMO_PAPER_V7 } from '@scholarweave/research-engine';
+import { useLibrary, useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
 import { useShelf } from './AppShell';
+import './research-cover.css';
 
-// An open volume drawn from two continuous families of Bézier curves.
-const Folio = memo(function Folio() {
-  return (
-    <svg className="folio" aria-hidden="true" viewBox="0 0 396 176" fill="none">
-      <defs>
-        <linearGradient id="pages" x1="0" x2="1" y1="0" y2=".25">
-          <stop stopColor="#62d5d4" />
-          <stop offset=".42" stopColor="#3079ff" />
-          <stop offset=".7" stopColor="#4155e5" />
-          <stop offset="1" stopColor="#8f9fff" />
-        </linearGradient>
-        <linearGradient id="leaves" x2=".75" y2="1">
-          <stop stopColor="#60cffa" stopOpacity=".05" />
-          <stop offset="1" stopColor="#5274ff" stopOpacity=".26" />
-        </linearGradient>
-        <pattern id="matrix" width="12" height="12" patternUnits="userSpaceOnUse">
-          <circle cx="2" cy="2" r=".9" fill="#719aff" opacity=".45" />
-        </pattern>
-      </defs>
-      <ellipse cx="227" cy="98" rx="155" ry="61" fill="url(#matrix)" />
-      <g stroke="#739cff" strokeWidth="1">
-        <path d="M7 100 Q92 121 168 56 T330 33" strokeDasharray="2 5" />
-        <path d="M27 75 Q140 170 253 95 T393 34" opacity=".45" />
-        <path d="M76 127 Q98 3 223 43 T377 104" strokeDasharray="3 4" opacity=".72" />
-      </g>
-      <path
-        d="M98 50 Q160 40 219 123 Q263 37 313 25 L337 112 Q270 105 219 152 Q161 105 72 119Z"
-        fill="url(#leaves)"
-      />
-      <g stroke="url(#pages)" strokeWidth="1.25">
-        {Array.from({ length: 19 }, (_, i) => (
-          <path
-            key={i}
-            d={`M${74 + i * 2} ${120 - i * 4.45}
-        C${122 + i * 2} ${96 - i * 2.6} ${174 - i * 0.17} ${123 - i * 3.8} 219 ${153 - i * 1.2}
-        C${254 - i * 0.7} ${107 - i * 3.8} ${312 - i * 1.7} ${98 - i * 4.1} ${353 - i * 3} ${104 - i * 4.9}`}
-            opacity={0.46 + i * 0.028}
-          />
-        ))}
-      </g>
-      <path d="M19 105 Q97 49 187 115 C250 168 341 119 379 77" stroke="#37bcd4" strokeWidth="1.4" />
-      {[
-        [65, 84, 5],
-        [134, 80, 3],
-        [338, 66, 5],
-        [274, 134, 3],
-        [180, 33, 3],
-        [376, 79, 2.5],
-      ].map(([x, y, r], i) => (
-        <circle
-          key={i}
-          cx={x}
-          cy={y}
-          r={r}
-          fill={i % 2 ? '#2bc5bf' : '#527bff'}
-          stroke="var(--bg)"
-          strokeWidth="2"
-        />
-      ))}
-      <path d="M237 8 Q238 24 253 25 Q238 26 237 42 Q236 26 221 25 Q236 24 237 8" fill="#4274fa" />
-      <path
-        d="M355 111 Q356 121 365 122 Q356 123 355 133 Q354 123 345 122 Q354 121 355 111"
-        fill="#34bdbb"
-      />
-    </svg>
-  );
-});
+// This figure quotes the selected teaching excerpt, never a user's paper.
+// The claim, quote and reader target come from the same line; omit the
+// figure if the example changes or the source is no longer in scope.
+function trainingExample(paper?: WorkspacePaper) {
+  if (!paper?.pages) return;
+  for (const page of paper.pages) {
+    for (const line of page.lines) {
+      const match = line.str.match(
+        /(Our big Transformer model achieves )(\d+(?:\.\d+)?) (BLEU)( on WMT 2014 English-to-German)\b/,
+      );
+      if (!match) continue;
+      const [snippet, before, score, unit, after] = match;
+      return {
+        title: paper.title.replace(/^示例节选 · /, ''),
+        target: { paperId: paper.id, page: page.num, snippet },
+        before,
+        score,
+        unit,
+        after,
+      };
+    }
+  }
+}
 
-export function Welcome() {
-  const { selectedPaperIds } = useLibrary();
+export function Welcome({ csv }: { csv: boolean }) {
+  const { papers, selectedPaperIds } = useLibrary();
+  const { openCitationInReader } = useStudioUi();
+  const example =
+    !csv &&
+    trainingExample(
+      papers.find(
+        (p) => p.source === 'demo' && p.id === DEMO_PAPER_V7.id && selectedPaperIds.includes(p.id),
+      ),
+    );
   return (
-    <div className="welcome">
-      <div>
-        <h1>
-          今天想研究什么<span>？</span>
-        </h1>
+    <header className="research-cover">
+      <h1>
+        每个结论，
+        <span>
+          都能回到<em>原文</em>
+        </span>
+      </h1>
+      {example ? (
+        <figure className="cover-proof">
+          <div className="cover-measure">
+            <strong>
+              {example.score} <small>{example.unit}</small>
+            </strong>
+            <span>WMT 2014 · 英译德</span>
+          </div>
+          <blockquote lang="en">
+            “{example.before}
+            <mark>
+              {example.score} {example.unit}
+            </mark>
+            {example.after}…”
+          </blockquote>
+          <figcaption>
+            <span>示例节选 {example.target.page}</span>
+            <cite lang="en">{example.title}</cite>
+            <button type="button" onClick={() => openCitationInReader(example.target)}>
+              查看示例原文 <ArrowUpRight size={17} />
+            </button>
+          </figcaption>
+        </figure>
+      ) : (
         <p>
-          {selectedPaperIds.length
-            ? '向文献提问，点击回答中的引用回到原文。'
-            : '先勾选文献，或导入自己的 PDF 和实验数据。'}
+          {csv
+            ? '向表格提问，或在「制图」中绘制图表。'
+            : selectedPaperIds.length
+              ? '向已选文献提问，点击回答中的引用核对原文。'
+              : '先勾选文献，或导入自己的 PDF 和实验数据。'}
         </p>
-      </div>
-      <Folio />
-    </div>
+      )}
+    </header>
   );
 }
 
@@ -200,7 +193,7 @@ export function ResearchStart({
       text: '计算 CSV 中各数值列的平均值和标准差。',
     });
   return (
-    <section className="starters" aria-label="研究起点">
+    <section className="starters cover-starters" aria-label="研究起点">
       <div className="starter-heading">
         <h2>{alternate ? '研究工具' : first || csv ? '试试这样问' : '开始研究'}</h2>
         <button type="button" onClick={() => setAlternate(!alternate)}>
@@ -211,7 +204,7 @@ export function ResearchStart({
       <div className="starter-grid">
         {(alternate ? tools : prompts).map(({ label, text, icon: Icon, action }) => (
           <button type="button" key={label} onClick={action ?? (() => ask(text))}>
-            <span>
+            <span className="starter-icon">
               <Icon size={18} />
             </span>
             <strong>{label}</strong>

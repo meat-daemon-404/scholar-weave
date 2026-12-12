@@ -19,6 +19,8 @@ import {
   type PdfPage,
   type ReaderParagraph,
 } from '@scholarweave/research-engine';
+import { ScanText } from 'lucide-react';
+import type { EvidenceRef } from '../components/AnswerView';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 import {
   TRANSLATION_BATCH_SIZE,
@@ -28,7 +30,14 @@ import {
   translationTarget,
 } from '../lib/academic-translation';
 import { loadPaperPages, loadPdfBinary } from '../lib/pdf-idb';
-import { useLibrary, useRuntime, useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
+import {
+  useLibrary,
+  useRuntime,
+  useStudioUi,
+  type CitationTarget,
+  type WorkspacePaper,
+} from '../lib/workspace-store';
+import '../styles/evidence.css';
 
 const buttonClass =
   'rounded-lg border border-line-field bg-bg-soft px-2.5 py-1.5 text-xs text-ink hover:border-teal disabled:opacity-50';
@@ -42,9 +51,39 @@ function pagesFromText(text: string): PdfPage[] {
   }));
 }
 
-type ScrollTarget =
-  | { kind: 'paragraph' | 'reference'; index: number }
-  | { kind: 'line'; page: number; index: number };
+type ScrollTarget = { kind: 'paragraph' | 'reference'; index: number };
+
+// Chat supplies the evidence number, but graph and table links only have a position.
+interface ReaderEvidence {
+  target: CitationTarget & Partial<Pick<EvidenceRef, 'evidenceId' | 'original'>>;
+  line: LineLocateResult | null;
+}
+
+// The locator may match only a prefix. Mark words only if the entire supplied
+// excerpt occurs verbatim, never reconstructing text from a model response.
+function markExcerpt(line: string, snippet: string) {
+  const start = line.indexOf(snippet);
+  if (!snippet || start < 0) return line;
+  const end = start + snippet.length;
+  if (/\w$/.test(snippet) && /\w/.test(line[end] ?? '')) return line;
+  return (
+    <>
+      {line.slice(0, start)}
+      <mark>{line.slice(start, end)}</mark>
+      {line.slice(end)}
+    </>
+  );
+}
+
+function textOrigin(paper: WorkspacePaper, page?: PdfPage) {
+  if (paper.source === 'demo') return '示例节选 · 非原件';
+  if (!paper.hasBinary)
+    return paper.source === 'arxiv' ? 'arXiv 摘要 · 非原件' : '导入文本 · 非原件';
+  if (page?.ocrStatus === 'recognized') return 'OCR 识别文本 · 请对照原件';
+  if (page?.ocrStatus === 'failed') return 'OCR 识别失败 · 可在去重中重试';
+  if (page?.ocrStatus === 'empty') return 'OCR 未检测到文字';
+  return 'PDF 提取文本';
+}
 
 export function ReaderRagPage() {
   const { activePaper } = useLibrary();
@@ -72,8 +111,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   const [scrollTarget, setScrollTarget] = useState<ScrollTarget | null>(null);
   const [selectedRefNum, setSelectedRefNum] = useState<number | null>(null);
   const [returnParagraph, setReturnParagraph] = useState<number | null>(null);
-  const [highlightedLine, setHighlightedLine] = useState<LineLocateResult | null>(null);
-  const [evidenceNotice, setEvidenceNotice] = useState('');
+  const [evidence, setEvidence] = useState<ReaderEvidence | null>(null);
   const [coldPages, setColdPages] = useState<PdfPage[] | null | undefined>(undefined);
   const [selection, setSelection] = useState<{
     text: string;
@@ -87,6 +125,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   const [wholeDocument, setWholeDocument] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const evidenceRef = useRef<HTMLDivElement | null>(null);
   const paperTextRef = useRef<HTMLDivElement | null>(null);
   const selectionController = useRef<AbortController | null>(null);
   const documentController = useRef<AbortController | null>(null);
@@ -194,9 +233,10 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
         candidate?.matchType === 'exact' || (candidate?.score ?? 0) >= 12 ? candidate : null;
       setViewMode('document');
       setCurrentPage(Math.min(pageCount, Math.max(1, hit?.page ?? activeCitationTarget.page)));
-      setHighlightedLine(hit);
-      setEvidenceNotice(hit ? '' : '已打开引用位置，未找到可高亮的匹配原文。');
-      setScrollTarget(hit ? { kind: 'line', page: hit.page, index: hit.lineIdx } : null);
+      setScrollTarget(null);
+      setEvidence(
+        activeCitationTarget.snippet.trim() ? { target: activeCitationTarget, line: hit } : null,
+      );
       setActiveCitationTarget(null);
     });
     return () => {
@@ -212,15 +252,33 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   ]);
 
   useLayoutEffect(() => {
-    if (!scrollTarget) return;
-    const suffix =
-      scrollTarget.kind === 'line'
-        ? scrollTarget.kind + '-' + scrollTarget.page + '-' + scrollTarget.index
-        : scrollTarget.kind + '-' + scrollTarget.index;
+    if (!scrollTarget || viewMode !== 'bilingual') return;
+    const suffix = scrollTarget.kind + '-' + scrollTarget.index;
     const element = document.getElementById(domId + '-' + suffix);
     element?.focus({ preventScroll: true });
     element?.scrollIntoView?.({ block: 'center' });
   }, [domId, scrollTarget, viewMode]);
+
+  useLayoutEffect(() => {
+    const region = evidenceRef.current;
+    if (!evidence || viewMode !== 'document' || !region) return;
+    const lines = paperTextRef.current;
+    const hit = lines?.querySelector<HTMLElement>('[aria-current="location"]');
+    // Keep the location and its source together, even when a PDF canvas loads later.
+    if (hit && lines) {
+      // Some text layers store a whole page in one row. Center the actual
+      // excerpt in that case, not the beginning of the oversized row.
+      const anchor =
+        hit.offsetHeight > lines.clientHeight ? (hit.querySelector('mark') ?? hit) : hit;
+      const rect = anchor.getBoundingClientRect();
+      lines.scrollTop +=
+        rect.top -
+        lines.getBoundingClientRect().top -
+        Math.max(0, (lines.clientHeight - rect.height) / 2);
+    }
+    (hit ?? region).focus({ preventScroll: true });
+    region.scrollIntoView?.({ block: 'nearest' });
+  }, [evidence, viewMode]);
 
   useEffect(() => {
     function onSelect() {
@@ -263,19 +321,19 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
         return;
       event.preventDefault();
       const offset = event.key === 'ArrowLeft' ? -1 : 1;
-      setCurrentPage((page) => Math.min(pageCount, Math.max(1, page + offset)));
-      setHighlightedLine(null);
-      setEvidenceNotice('');
+      const next = currentPage + offset;
+      if (next < 1 || next > pageCount) return;
+      setCurrentPage(next);
+      setEvidence(null);
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pageCount, viewMode]);
+  }, [pageCount, currentPage, viewMode]);
 
   function jumpPage(page: number) {
     setViewMode('document');
     setCurrentPage(Math.min(pageCount, Math.max(1, page)));
-    setEvidenceNotice('');
-    setHighlightedLine(null);
+    setEvidence(null);
   }
 
   async function handleLoadRealPdfIntoCanvas() {
@@ -519,6 +577,13 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   }, [viewMode, activePaper.id, activePaper.hasBinary, currentPage, pdfScale]);
 
   const effectiveShowToc = showToc && !focusMode;
+  const revealing = !!evidence && viewMode === 'document';
+  const highlightedLine = evidence?.line;
+  const approximate =
+    evidence &&
+    highlightedLine &&
+    (highlightedLine.matchType === 'lcs' ||
+      !highlightedLine.lineText.includes(evidence.target.snippet));
   const busy = translating.length > 0 || wholeDocument;
   const paragraphClass =
     'min-w-0 whitespace-pre-wrap break-words rounded-lg border border-line bg-bg-soft p-2.5 text-sm leading-relaxed text-ink';
@@ -526,7 +591,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     abstractOnly ? '摘要' : pageLabel + ' ' + page + (isDemo ? '' : ' 页');
 
   return (
-    <div className="sw-enter @container/reader flex min-w-0 flex-col gap-3">
+    <div className="reader-view sw-enter @container/reader flex min-w-0 flex-col gap-3">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
         <div className="flex min-w-0 flex-[1_1_240px] items-center gap-2">
           <h1 className="m-0 shrink-0 text-lg @min-[520px]/reader:text-[22px] font-semibold text-ink">
@@ -540,9 +605,10 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
           >
             {papers.map((paper) => (
               <option key={paper.id} value={paper.id}>
+                {paper.source === 'demo' && !paper.title.startsWith('示例节选') && '示例节选 · '}
                 {paper.title}
                 {paper.source === 'demo'
-                  ? ' · 示例节选'
+                  ? ''
                   : paper.hasBinary
                     ? ' · ' + paper.pageCount + ' 页'
                     : ' · 摘要'}
@@ -583,6 +649,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
             <button
               type="button"
               data-active={viewMode === 'bilingual'}
+              aria-pressed={viewMode === 'bilingual'}
               className="sw-segmented-btn"
               onClick={() => setViewMode('bilingual')}
             >
@@ -591,6 +658,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
             <button
               type="button"
               data-active={viewMode === 'document'}
+              aria-pressed={viewMode === 'document'}
               className="sw-segmented-btn"
               onClick={() => setViewMode('document')}
             >
@@ -606,7 +674,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
       </header>
 
       {!activePaper.hasBinary && activePaper.arxivId && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card p-3 text-xs text-ink">
+        <div className="reader-source-note flex flex-wrap items-center justify-between gap-2 text-xs text-ink-2">
           <span>
             {isDemo ? '当前阅读示例节选' : '当前阅读 arXiv 摘要'} · {activePaper.arxivId}
             {pdfStatus ? ' · ' + pdfStatus : ''}
@@ -664,7 +732,10 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 items-start gap-3 [overflow-wrap:anywhere] @min-[900px]/reader:grid-cols-12">
+      <div
+        data-evidence={revealing}
+        className="reader-layout grid grid-cols-1 items-start gap-3 [overflow-wrap:anywhere] @min-[900px]/reader:grid-cols-12"
+      >
         {effectiveShowToc && (
           <aside className="zhicheng-card flex min-w-0 flex-col gap-2 @min-[900px]/reader:col-span-3 @min-[1200px]/reader:col-span-2">
             <h2 className="m-0 text-sm font-bold text-ink">章节目录</h2>
@@ -677,6 +748,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                   key={node.id}
                   type="button"
                   onClick={() => jumpPage(node.page)}
+                  data-current={viewMode === 'document' && currentPage === node.page}
                   className="flex justify-between gap-2 rounded-lg px-2 py-1 text-left text-xs text-ink hover:bg-bg-soft"
                   style={{ paddingLeft: Math.max(0, node.level - 1) * 10 + 8 }}
                 >
@@ -705,7 +777,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
 
         <section
           className={
-            'zhicheng-card @container/paper flex min-w-0 flex-col gap-3 ' +
+            'reader-paper zhicheng-card @container/paper flex min-w-0 flex-col gap-3 ' +
             (effectiveShowToc
               ? '@min-[900px]/reader:col-span-9 @min-[1200px]/reader:col-span-7'
               : '@min-[900px]/reader:col-span-12 @min-[1200px]/reader:col-span-9')
@@ -783,7 +855,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
               )}
               <div
                 ref={paperTextRef}
-                className="flex max-h-[68vh] flex-col gap-2 overflow-y-auto scroll-smooth pr-1"
+                className="flex max-h-[68vh] flex-col gap-2 overflow-y-auto motion-safe:scroll-smooth pr-1"
               >
                 {paragraphs.map((block) => (
                   <article
@@ -896,21 +968,28 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                 >
                   {isDemo ? '下一节' : '下一页'}
                 </button>
-                {activePaper.hasBinary &&
-                  [1, 1.25, 1.5].map((scale) => (
-                    <button
-                      key={scale}
-                      type="button"
-                      aria-pressed={pdfScale === scale}
-                      onClick={() => setPdfScale(scale)}
-                      className={buttonClass}
-                    >
-                      {Math.round(scale * 100)}%
-                    </button>
-                  ))}
+                {activePaper.hasBinary && (
+                  <div
+                    role="group"
+                    aria-label="PDF 缩放"
+                    className="reader-zoom flex flex-wrap gap-1 ml-auto"
+                  >
+                    {[1, 1.25, 1.5].map((scale) => (
+                      <button
+                        key={scale}
+                        type="button"
+                        aria-pressed={pdfScale === scale}
+                        onClick={() => setPdfScale(scale)}
+                        className={buttonClass}
+                      >
+                        {Math.round(scale * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
               {activePaper.hasBinary && (
-                <>
+                <div className="reader-canvas grid min-w-0 gap-2">
                   {pdfStatus && (
                     <span role="status" className="text-xs text-ink-3">
                       {pdfStatus}
@@ -919,37 +998,74 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                   <div className="max-h-[440px] overflow-auto rounded-xl border border-line bg-bg p-2">
                     <canvas ref={canvasRef} className="mx-auto block max-w-full rounded" />
                   </div>
-                </>
+                </div>
               )}
-              {evidenceNotice && (
-                <p role="status" className="m-0 text-xs text-ink-2">
-                  {evidenceNotice}
-                </p>
-              )}
-              {currentPageObj && (
+              {(evidence || currentPageObj) && (
                 <div
-                  ref={paperTextRef}
-                  className="flex max-h-80 flex-col gap-1 overflow-y-auto rounded-xl border border-line bg-bg-soft p-3 text-xs"
+                  className="reader-context"
+                  ref={evidenceRef}
+                  role="region"
+                  aria-label={evidence ? '引用上下文' : '逐行文本'}
+                  tabIndex={-1}
                 >
-                  {currentPageObj.lines.map((line, index) => {
-                    const hit =
-                      highlightedLine?.page === currentPage && highlightedLine.lineIdx === index;
-                    return (
-                      <div
-                        key={index}
-                        tabIndex={-1}
-                        id={domId + '-line-' + currentPage + '-' + index}
-                        aria-current={hit ? 'location' : undefined}
-                        className={
-                          'break-words rounded-md px-2 py-1 ' +
-                          (hit ? 'bg-gold-wash text-ink ring-1 ring-gold' : 'text-ink-2')
-                        }
-                      >
-                        <span className="mr-2 select-none font-mono text-ink-3">{index + 1}</span>
-                        {line.str}
-                      </div>
-                    );
-                  })}
+                  <div className="reader-location" id={domId + '-source'}>
+                    {evidence?.target.evidenceId != null ? (
+                      <b className="evidence-index">E{evidence.target.evidenceId}</b>
+                    ) : (
+                      <ScanText aria-hidden="true" size={18} />
+                    )}
+                    <strong>
+                      {isDemo ? activePaper.title.replace(/^示例节选 · /, '') : activePaper.title}
+                    </strong>
+                    <span>{textOrigin(activePaper, currentPageObj)}</span>
+                    {evidence && (
+                      <span className="reader-position">
+                        {readingLabel(currentPage)}
+                        {highlightedLine && ' · 第 ' + (highlightedLine.lineIdx + 1) + ' 行'}
+                      </span>
+                    )}
+                  </div>
+                  {evidence && !highlightedLine && (
+                    <p role="status" className="reader-caution">
+                      已打开引用位置，未找到可高亮的匹配原文。
+                    </p>
+                  )}
+                  {approximate && (
+                    <p role="status" className="reader-caution">
+                      近似匹配，请核对上下文。
+                    </p>
+                  )}
+                  {evidence?.target.original === false && activePaper.hasBinary && (
+                    <p role="status" className="reader-caution">
+                      引用来自节选或摘要，请对照当前 PDF 复核。
+                    </p>
+                  )}
+                  {currentPageObj && (
+                    <div ref={paperTextRef} className="reader-lines">
+                      {currentPageObj.lines.map((line, index) => {
+                        const hit =
+                          highlightedLine?.page === currentPage &&
+                          highlightedLine.lineIdx === index;
+                        return (
+                          <div
+                            key={index}
+                            tabIndex={-1}
+                            id={domId + '-line-' + currentPage + '-' + index}
+                            aria-current={hit ? 'location' : undefined}
+                            aria-describedby={hit ? domId + '-source' : undefined}
+                            className="reader-line"
+                          >
+                            <span aria-hidden="true">{index + 1}</span>
+                            <span>
+                              {hit && evidence && !approximate
+                                ? markExcerpt(line.str, evidence.target.snippet)
+                                : line.str}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </>

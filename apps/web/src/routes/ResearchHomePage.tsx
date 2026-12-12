@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import {
   ArrowUp,
   Brain,
@@ -38,6 +38,7 @@ export function ResearchHomePage({
   const file = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const citationOrigin = useRef<HTMLButtonElement | null>(null);
   const empty = chat.turns.length === 0;
   const scope = papers.filter((p) => selectedPaperIds.includes(p.id));
   const attach = () => file.current?.click();
@@ -52,13 +53,41 @@ export function ResearchHomePage({
     }
   }, [initialStudioTab, initialExpanded, setStudioTab, setStudioExpanded]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     follow.current = true;
   }, [chat.turns.length]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scroll.current;
-    if (el && follow.current) el.scrollTop = empty ? 0 : el.scrollHeight;
-  }, [chat.turns, empty, studioTab, studioExpanded]);
+    if (!el || !follow.current) return;
+    const latest = chat.turns.at(-1);
+    // A local response arrives as a whole list. Start with the question and E1
+    // rather than jumping past them to the final card. Still follow live drafts.
+    if (latest?.excerpts?.length) {
+      const turn = el.querySelector('.research-turn:last-child');
+      if (!turn) return;
+      const first = turn.querySelector('.extract');
+      const top = turn.getBoundingClientRect().top;
+      // On small screens or with long questions, leave the first citation reachable.
+      const firstTop = first?.getBoundingClientRect().top ?? top;
+      const anchor = Math.max(top - 18, firstTop - el.clientHeight + 80);
+      el.scrollTop += anchor - el.getBoundingClientRect().top;
+    } else {
+      el.scrollTop = latest ? el.scrollHeight : 0;
+    }
+  }, [chat.turns]);
+
+  useLayoutEffect(() => {
+    const origin = citationOrigin.current;
+    if (!origin) return;
+    if (studioTab !== 'reader') {
+      delete origin.dataset.citationActive;
+      citationOrigin.current = null;
+      if (!studioTab) origin.focus({ preventScroll: true });
+    }
+    if (!studioTab || studioTab === 'reader') {
+      origin.scrollIntoView?.({ block: 'nearest' });
+    }
+  }, [studioTab, studioExpanded]);
 
   function chooseSources() {
     if (!shelf.inline) return shelf.open();
@@ -77,15 +106,6 @@ export function ResearchHomePage({
         ask(chat.input);
       }}
     >
-      <button
-        className="composer-scope"
-        type="button"
-        onClick={chooseSources}
-        title={scope.map((p) => p.title).join('\n') || '打开文献库'}
-      >
-        <Library size={16} /> {scope.length ? '已选 ' + scope.length + ' 篇文献' : '选择文献'}
-        <ChevronDown size={14} />
-      </button>
       {chat.attachedCsv && (
         <button
           type="button"
@@ -107,14 +127,12 @@ export function ResearchHomePage({
         </button>
       )}
       <textarea
-        rows={empty ? 3 : 2}
+        rows={2}
         aria-label="输入科研目标或问题"
         value={chat.input}
         onChange={(e) => chat.setInput(e.target.value)}
         placeholder={
-          chat.attachedCsv
-            ? '询问表格数据，或核对文献中的结论…'
-            : '提问、比较文献，或粘贴一段需要核实的结论…'
+          chat.attachedCsv ? '询问表格数据，或核对文献中的结论…' : '提问或粘贴需要核实的结论…'
         }
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
@@ -124,16 +142,27 @@ export function ResearchHomePage({
         }}
       />
       <div className="composer-tools">
-        <button
-          type="button"
-          disabled={upload.importing}
-          onClick={attach}
-          aria-label="上传 PDF 或 CSV"
-          title="上传 PDF 或 CSV"
-        >
-          <Paperclip size={17} />
-          <span className="hidden sm:inline">上传</span>
-        </button>
+        <div className="composer-sources">
+          <button
+            className="composer-scope"
+            type="button"
+            onClick={chooseSources}
+            title={scope.map((p) => p.title).join('\n') || '打开文献库'}
+          >
+            <Library size={16} /> {scope.length ? '已选 ' + scope.length + ' 篇文献' : '选择文献'}
+            <ChevronDown size={14} />
+          </button>
+          <button
+            type="button"
+            disabled={upload.importing}
+            onClick={attach}
+            aria-label="上传 PDF 或 CSV"
+            title="上传 PDF 或 CSV"
+          >
+            <Paperclip size={17} />
+            <span>上传 PDF 或 CSV</span>
+          </button>
+        </div>
         <button
           type="button"
           aria-pressed={chat.enableThinking}
@@ -214,6 +243,16 @@ export function ResearchHomePage({
         <div
           className="chat-scroll"
           ref={scroll}
+          onClickCapture={(event) => {
+            if (!(event.target instanceof Element)) return;
+            const button = event.target.closest<HTMLButtonElement>(
+              '.cover-proof button, button[aria-label^="打开证据 E"], .answer-refs button',
+            );
+            if (!button) return;
+            if (citationOrigin.current) delete citationOrigin.current.dataset.citationActive;
+            citationOrigin.current = button;
+            button.dataset.citationActive = 'true';
+          }}
           onScroll={(e) => {
             const el = e.currentTarget;
             follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
@@ -222,7 +261,7 @@ export function ResearchHomePage({
           <div className="chat-content">
             {empty ? (
               <>
-                <Welcome />
+                <Welcome csv={!!chat.attachedCsv} />
                 {composer}
                 <ResearchStart ask={ask} csv={!!chat.attachedCsv} attach={attach} />
               </>

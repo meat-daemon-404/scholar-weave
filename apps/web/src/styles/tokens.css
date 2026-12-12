@@ -1,131 +1,107 @@
 :root {
   color-scheme: light;
 
-  /* Google Gemini / NotebookLM Material 3 Tonal Light-First Surfaces */
+  /* White paper, neutral margins, and a single blue for interactive evidence. */
   --bg: #ffffff;
-  --surface-1: #f0f4f9;
-  --surface-2: #e8eef7;
-  --surface-hover: #dde3ea;
-  --card: #ffffff;
-  --bg-soft: #f0f4f9;
+  --surface-1: #f6f7f9;
+  --surface-2: #eceff4;
+  --surface-hover: #e4e8f0;
+  --card: var(--bg);
+  --bg-soft: var(--surface-1);
 
-  /* Quiet Hairlines (used sparingly, zero nested bordered boxes) */
-  --line: #e0e3e7;
-  --line-field: #c4c7c5;
-  --line-strong: #9aa0a6;
+  --line: #e0e3ea;
+  --line-field: #b7becb;
+  --line-strong: #747e91;
 
-  /* High-Contrast Ink Hierarchy */
-  --ink: #1f1f1f;
-  --ink-2: #444746;
-  --ink-3: #5f6368;
+  --ink: #151820;
+  --ink-2: #393f4b;
+  --ink-3: #596170;
 
-  /* Gemini Primary Blue Accent & CTA */
-  --accent: #1a73e8;
-  --accent-soft: #d3e3fd;
-  --cta-bg: #1a73e8;
+  --accent: #234cd2;
+  --accent-soft: #eaf0ff;
+  --cta-bg: var(--accent);
   --cta-ink: #ffffff;
-  --cta-hover: #1557b0;
+  --cta-hover: #183ba9;
+  --accent-info: var(--accent);
+  --color-focus: var(--accent);
 
-  /* Strict Semantic Accents */
-  --teal: #137333;
+  /* Verification, caution and conflict keep separate meanings in both themes. */
+  --teal: #126742;
   --teal-wash: #e6f4ea;
-  --ok: #137333;
-  --ok-ink: #137333;
-  --ok-wash: #e6f4ea;
-  --gold: #b06000;
+  --ok: var(--teal);
+  --ok-ink: var(--ok);
+  --ok-wash: var(--teal-wash);
+  --gold: #914e00;
   --gold-soft: #f6d59c;
   --gold-wash: #fef7e0;
-  --gold-ink: #8f4e00;
-  --gold-fill-deep: #1a73e8;
-  --accent-info: #1a73e8;
-  --color-focus: rgba(26, 115, 232, 0.45);
-  --warn: #b06000;
-  --warn-wash: #fef7e0;
-  --danger: #c5221f;
+  --gold-ink: #804500;
+  --gold-fill-deep: var(--cta-bg);
+  --warn: var(--gold);
+  --warn-wash: var(--gold-wash);
+  --danger: #b21e28;
   --danger-wash: #fce8e6;
 
-  /* Controls & Scrollbars */
-  --kbd-bg: #e8eef7;
-  --scrollbar-thumb: rgba(31, 31, 31, 0.16);
-  --scrollbar-thumb-hover: rgba(31, 31, 31, 0.28);
-  --option-bg: #ffffff;
-  --option-ink: #1f1f1f;
+  --kbd-bg: var(--surface-2);
+  --scrollbar-thumb: rgb(21 24 32 / 0.2);
+  --scrollbar-thumb-hover: rgb(21 24 32 / 0.36);
+  --option-bg: var(--card);
+  --option-ink: var(--ink);
 
-  /* Citation Graph Surface Tokens */
-  --graph-bg: #f0f4f9;
-  --graph-edge: #c4c7c5;
-  --graph-label: #444746;
-  --graph-node-stroke: #ffffff;
-  --graph-selected-stroke: #1f1f1f;
+  --graph-bg: var(--surface-1);
+  --graph-edge: var(--line-field);
+  --graph-label: var(--ink-2);
+  --graph-node-stroke: var(--bg);
+  --graph-selected-stroke: var(--ink);
 
-  /* Material 3 Geometry Scale */
   --r-lg: 16px;
   --r-md: 12px;
   --r-sm: 8px;
   --r-pill: 9999px;
 
-  /* Subtle Elevation (Tonal separation preferred over heavy shadows) */
   --shadow: 0 1px 2px rgba(31, 31, 31, 0.05);
   --shadow-strong: 0 8px 28px rgba(31, 31, 31, 0.12);
 
-  --font-serif: 'Source Han Serif SC', 'Songti SC', 'Noto Serif CJK SC', Georgia, serif;
-  --font-sans: 'Inter', 'Google Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, -apple-system, sans-serif;
+  --font-serif: 'Source Han Serif SC', 'Songti SC', 'Noto Serif CJK SC', Georgia, 'SimSun', serif;
+  --font-sans:
+    'Inter', 'Google Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui,
+    -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 }
 
-/* Gemini Soft-Charcoal Dark Theme */
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --bg: #131314;
-  --surface-1: #1e1f20;
-  --surface-2: #282a2c;
-  --surface-hover: #333537;
-  --card: #1e1f20;
-  --bg-soft: #282a2c;
+  --bg: #131519;
+  --surface-1: #1b1e25;
+  --surface-2: #262b35;
+  --surface-hover: #303642;
+  --card: var(--surface-1);
+  --bg-soft: var(--surface-2);
 
-  --line: #333537;
-  --line-field: #444746;
-  --line-strong: #5f6368;
+  --line: #323844;
+  --line-field: #525c6e;
+  --line-strong: #8995ab;
 
-  --ink: #e3e3e3;
-  --ink-2: #c4c7c5;
-  --ink-3: #8e918f;
+  --ink: #f1f3f8;
+  --ink-2: #cbd1dc;
+  --ink-3: #aab3c3;
 
-  --accent: #8ab4f8;
-  --accent-soft: rgba(138, 180, 248, 0.16);
-  --cta-bg: #8ab4f8;
-  --cta-ink: #062e6f;
-  --cta-hover: #aecbfa;
+  --accent: #a3baff;
+  --accent-soft: #233257;
+  --cta-ink: #101d40;
+  --cta-hover: #c3d2ff;
 
-  --teal: #81c995;
+  --teal: #81d5ad;
   --teal-wash: rgba(129, 201, 149, 0.14);
-  --ok: #81c995;
-  --ok-ink: #81c995;
-  --ok-wash: rgba(129, 201, 149, 0.14);
   --gold: #fdd663;
   --gold-soft: #5c4b1e;
   --gold-wash: rgba(253, 214, 99, 0.14);
-  --gold-ink: #fdd663;
-  --gold-fill-deep: #8ab4f8;
-  --accent-info: #8ab4f8;
-  --color-focus: rgba(138, 180, 248, 0.55);
-  --warn: #fdd663;
-  --warn-wash: rgba(253, 214, 99, 0.14);
-  --danger: #f28b82;
+  --gold-ink: var(--gold);
+  --danger: #ffa2a2;
   --danger-wash: rgba(242, 139, 130, 0.14);
 
-  --kbd-bg: #282a2c;
-  --scrollbar-thumb: rgba(227, 227, 227, 0.16);
-  --scrollbar-thumb-hover: rgba(227, 227, 227, 0.28);
-  --option-bg: #1e1f20;
-  --option-ink: #e3e3e3;
-
-  --graph-bg: #1e1f20;
-  --graph-edge: #444746;
-  --graph-label: #c4c7c5;
-  --graph-node-stroke: #131314;
-  --graph-selected-stroke: #e3e3e3;
+  --scrollbar-thumb: rgb(241 243 248 / 0.22);
+  --scrollbar-thumb-hover: rgb(241 243 248 / 0.4);
 
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-strong: 0 12px 32px rgba(0, 0, 0, 0.55);

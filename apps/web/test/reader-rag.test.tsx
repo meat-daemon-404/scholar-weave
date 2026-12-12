@@ -1,5 +1,7 @@
 ﻿import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ResearchTurn } from '../src/components/ResearchTurn';
+import type { ChatTurn } from '../src/lib/use-research-chat';
 import { ReaderRagPage } from '../src/routes/ReaderRagPage';
 import type { CitationTarget, WorkspacePaper } from '../src/lib/workspace-store';
 import type { PaperColdPages } from '../src/lib/pdf-idb';
@@ -181,5 +183,99 @@ describe('bilingual reader', () => {
     rerender(<ReaderRagPage />);
     expect(await screen.findByText(/未找到可高亮/)).toBeInTheDocument();
     expect(container.querySelector('[aria-current="location"]')).toBeNull();
+  });
+});
+
+describe('evidence reveal', () => {
+  it('keeps drafts out of copy and passes the exact citation through to the focused source', async () => {
+    const snippet = 'Trees produced 76 fruits';
+    const originalLine = 'Field trial. ' + snippet + ' in group Alpine.';
+    store.paper = {
+      ...makePaper('Orchard', 'First section.\fResults\n' + originalLine),
+      source: 'demo',
+    };
+    store.papers = [store.paper];
+    const source = {
+      paperId: store.paper.id,
+      evidenceId: 1,
+      label: 'Orchard',
+      page: 2,
+      section: 'Results',
+      original: false,
+      snippet,
+    };
+    const turn: ChatTurn = {
+      id: 'field',
+      goal: 'Alpine?',
+      renderedAnswer: 'Alpine [E1]',
+      reasoningText: '',
+      steps: [],
+      recalledAntibodies: [],
+      evidenceSnippets: [source],
+      streaming: true,
+      mode: 'llm-grounded',
+      modelUsed: 'test',
+      blockedNumbers: [],
+      blockedCitations: [],
+    };
+    const makeTurn = (fields: Partial<ChatTurn>) => (
+      <ResearchTurn turn={{ ...turn, ...fields }} onOpenCitation={store.open} />
+    );
+    const copy = () => screen.queryByRole('button', { name: '复制回答' });
+    const { rerender } = render(makeTurn({}));
+    expect(screen.getByRole('status')).toHaveTextContent('待核对');
+    expect(copy()).toBeNull();
+
+    rerender(
+      makeTurn({
+        streaming: false,
+        canCopy: false,
+        status: '草稿已隔离',
+        blockedNumbers: ['99'],
+        excerpts: [{ source, text: originalLine }],
+      }),
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('草稿已隔离');
+    expect(copy()).toBeNull();
+    expect(screen.getByRole('button', { name: /打开证据 E1/ })).toHaveTextContent('非原件');
+
+    rerender(
+      makeTurn({ streaming: false, canCopy: true, status: '已比对数值和引用 · 语义待复核' }),
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('语义待复核');
+    expect(copy()).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: /打开证据 E1/ }));
+    expect(store.open).toHaveBeenCalledWith(source);
+
+    store.citation = store.open.mock.calls[0]![0];
+    rerender(<ReaderRagPage />);
+    const region = await screen.findByRole('region', { name: '引用上下文' });
+    expect(region).toHaveTextContent('E1');
+    expect(region).toHaveTextContent('示例节选 · 非原件');
+    expect(region).toHaveTextContent('节选 2 · 第 2 行');
+    const hit = region.querySelector('[aria-current="location"]');
+    expect(hit).toHaveFocus();
+    expect(hit).toHaveTextContent(originalLine);
+    expect(hit?.querySelector('mark')).toHaveTextContent(snippet);
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(screen.queryByRole('region', { name: '引用上下文' })).toBeNull();
+    expect(screen.getByText('First section.')).toBeInTheDocument();
+  });
+
+  it('identifies approximate OCR matches without inserting or marking the requested words', async () => {
+    const actual = 'Recorded harvest measurements are still being checked.';
+    store.paper = {
+      ...makePaper('Scan', actual, true),
+      pages: [{ num: 1, ocrStatus: 'recognized', text: actual, lines: [] }],
+    };
+    store.papers = [store.paper];
+    store.citation = { paperId: 'Scan', page: 1, snippet: 'Estimated harvest measurements' };
+    render(<ReaderRagPage />);
+    const region = await screen.findByRole('region', { name: '引用上下文' });
+    expect(region).toHaveTextContent('OCR 识别文本 · 请对照原件');
+    expect(region).toHaveTextContent('近似匹配');
+    expect(region).not.toHaveTextContent('Estimated');
+    expect(region.querySelector('[aria-current="location"]')).toHaveTextContent(actual);
+    expect(region.querySelector('mark')).toBeNull();
   });
 });

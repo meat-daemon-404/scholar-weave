@@ -1,0 +1,383 @@
+/* The studio may be a narrow split pane even on a large desktop. */
+.viz-studio {
+  display: grid;
+  grid-template-areas: 'modes' 'paper' 'exports' 'options' 'code';
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 1180px;
+  margin-inline: auto;
+  gap: 16px;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.viz-studio > * {
+  min-width: 0;
+}
+
+.viz-studio :where(button, .viz-import) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.viz-studio :where(button:enabled, .viz-import):hover {
+  color: var(--ink);
+  background: var(--surface-1);
+}
+
+.viz-studio button[aria-expanded='true'],
+.viz-modes button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.viz-modes,
+.viz-exports,
+.viz-source,
+.viz-code-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.viz-modes {
+  grid-area: modes;
+}
+
+.viz-exports {
+  grid-area: exports;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.viz-exports button {
+  padding-inline: 16px;
+  background: var(--surface-1);
+}
+
+.viz-exports .viz-primary {
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+  font-weight: 600;
+}
+
+.viz-studio .viz-primary:enabled:hover {
+  background: var(--cta-hover);
+  color: var(--cta-ink);
+}
+
+.viz-exports [role='status'] {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.viz-paper {
+  grid-area: paper;
+}
+
+.viz-source {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.viz-figure-label {
+  font: bold 18px/1 var(--font-serif);
+  color: var(--ink);
+  margin-right: 10px;
+  white-space: nowrap;
+}
+
+.viz-source-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.viz-dimensions {
+  flex-shrink: 0;
+  white-space: nowrap;
+  margin-left: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-code .sw-code-frame-bar span {
+  margin-right: auto;
+}
+
+.viz-source button:first-of-type {
+  margin-left: auto;
+}
+
+.viz-source .viz-zoom {
+  min-width: 38px;
+  padding: 0;
+}
+
+.viz-import:focus-within {
+  outline: 2px solid var(--accent);
+}
+
+.viz-preview {
+  margin-block: 10px;
+  background: #fff;
+  color: #172035;
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+  border-radius: var(--r-md);
+}
+
+.viz-preview svg {
+  display: block;
+  width: 100%;
+  max-width: 820px;
+  margin-inline: auto;
+  height: auto;
+}
+
+.viz-preview[data-zoomed='true'] svg {
+  width: max(680px, 150%);
+  max-width: none;
+}
+
+.viz-paper figcaption {
+  display: flex;
+  gap: 10px;
+  align-items: start;
+  justify-content: space-between;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.viz-paper figcaption button {
+  color: var(--accent);
+  min-height: 32px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.viz-options {
+  grid-area: options;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 14px;
+}
+
+.viz-options label,
+.viz-editor,
+.viz-writing,
+.viz-code > div + div {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.viz-options label {
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.viz-options select,
+.viz-editor textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 42px;
+  padding-left: 12px;
+  text-overflow: ellipsis;
+  border-radius: var(--r-sm);
+  background-color: var(--bg-soft);
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.viz-editor {
+  grid-column: 1/-1;
+}
+
+.viz-editor textarea {
+  padding: 12px;
+  font: 13px/1.7 var(--font-mono);
+  resize: vertical;
+}
+
+.viz-editor button {
+  justify-self: end;
+}
+
+.viz-code {
+  grid-area: code;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+.viz-code-actions {
+  flex-wrap: wrap;
+  color: var(--ink-3);
+}
+
+.viz-code-actions span {
+  padding-right: 8px;
+}
+
+.viz-code-actions button {
+  background: var(--surface-1);
+}
+
+.viz-code > div + div {
+  margin-block: 12px;
+  gap: 14px;
+}
+
+.viz-code .sw-code-frame-bar {
+  gap: 4px;
+  padding: 4px 10px;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.viz-writing {
+  grid-column: 1/-1;
+  grid-row: 2;
+  gap: 16px;
+  max-width: 800px;
+  width: 100%;
+  margin: 12px auto;
+}
+
+.viz-writing h2 {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.viz-writing textarea {
+  line-height: 1.8;
+}
+
+@container (max-width: 480px) {
+  .viz-studio {
+    gap: 12px;
+  }
+
+  .viz-modes button,
+  .viz-exports button {
+    flex: 1;
+    min-height: 42px;
+    padding: 0 5px;
+  }
+
+  .viz-studio .viz-source :is(button, .viz-import) {
+    padding-inline: 5px;
+  }
+
+  .viz-exports [role='status'] {
+    flex-basis: 100%;
+    text-align: center;
+  }
+
+  .viz-dimensions,
+  .viz-figure-label,
+  .viz-modes svg {
+    display: none;
+  }
+
+  .viz-code-actions {
+    font-size: 12px;
+    justify-content: space-between;
+  }
+
+  .viz-code-actions button {
+    padding-inline: 7px;
+  }
+
+  /* The short labels in the example leave room for larger type at phone scale.
+     Keep user-supplied labels and the exported figure at the renderer's sizes. */
+  .viz-preview[data-compact='true'][data-zoomed='false'] text {
+    font-size: 17px;
+  }
+
+  .viz-preview[data-compact='true'][data-zoomed='false'] text[text-anchor='end'] {
+    font-size: 14px;
+  }
+
+  .viz-preview[data-compact='true'][data-zoomed='false'] text[font-weight] {
+    font-size: 21px;
+  }
+
+  .viz-paper figcaption {
+    font-size: 13px;
+    gap: 2px;
+  }
+
+  .viz-options {
+    gap: 10px;
+  }
+
+  .viz-studio :is(input, textarea, select) {
+    font-size: 16px;
+  }
+}
+
+@container (min-width: 680px) {
+  .viz-studio {
+    grid-template-areas: 'modes exports' 'paper paper' 'options options' 'code code';
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 24px;
+  }
+
+  .viz-exports {
+    position: relative;
+    justify-content: end;
+    align-self: start;
+  }
+
+  .viz-exports [role='status'] {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    white-space: nowrap;
+  }
+
+  .viz-options {
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  }
+}
+
+@container (min-width: 880px) {
+  .viz-studio {
+    grid-template-areas: 'modes exports' 'paper options' 'code code';
+    grid-template-columns: minmax(0, 1fr) clamp(248px, 24cqi, 300px);
+    column-gap: clamp(26px, 4cqi, 64px);
+  }
+
+  .viz-options {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+    padding-left: clamp(20px, 3cqi, 40px);
+    border-left: 1px solid var(--line);
+  }
+
+  .viz-preview {
+    margin-block: 16px;
+  }
+
+  .viz-paper figcaption {
+    font-size: 15px;
+  }
+}

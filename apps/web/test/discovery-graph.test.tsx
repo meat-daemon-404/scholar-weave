@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DiscoveryGraphPage } from '../src/routes/DiscoveryGraphPage';
 
@@ -118,4 +118,82 @@ it('tries PDF first and saves an abstract only after explicit fallback', async (
       }),
     ),
   );
+});
+
+it('keeps examples opt-in and lets keyboard users zoom, choose a paper and clear a traced path', () => {
+  render(<DiscoveryGraphPage />);
+  const button = (name: string) => screen.getByRole('button', { name });
+  expect(screen.getByText('工作区引用网络 · 0 篇 · 0 条引用')).toBeInTheDocument();
+  expect(screen.queryByLabelText('可滚动引用图谱')).toBeNull();
+
+  fireEvent.click(button('查看示例图谱'));
+  const plot = screen.getByRole('region', { name: '可滚动引用图谱' });
+  expect(within(plot).getAllByRole('button')).toHaveLength(22);
+  expect(screen.queryByRole('tooltip')).toBeNull();
+  const zoom = screen.getByLabelText('缩放比例');
+  fireEvent.keyDown(plot, { key: '+' });
+  expect(zoom).toHaveTextContent('125%');
+  fireEvent.keyDown(plot, { key: '0' });
+  expect(zoom).toHaveTextContent('100%');
+  fireEvent.keyDown(plot, { key: '-', ctrlKey: true });
+  expect(zoom).toHaveTextContent('100%');
+
+  const attention = button('Attention Is All You Need');
+  fireEvent.keyDown(attention, { key: 'Enter' });
+  expect(attention).toHaveAttribute('aria-pressed', 'true');
+  const target = screen.getByLabelText('选择路径终点文献');
+  fireEvent.change(target, { target: { value: 'deepseek-r1-2025' } });
+  expect(screen.getByText('路径（1 跳）')).toBeInTheDocument();
+  fireEvent.click(button('清除路径'));
+  expect(target).toHaveValue('');
+  expect(screen.queryByText('路径（1 跳）')).toBeNull();
+
+  fireEvent.click(button('生成图谱简报'));
+  expect(screen.getByText(/并非工作区文献的核对结果/)).toBeInTheDocument();
+  fireEvent.click(button('返回工作区图谱'));
+  expect(screen.queryByText(/并非工作区文献的核对结果/)).toBeNull();
+  expect(screen.queryByLabelText('可滚动引用图谱')).toBeNull();
+  expect(workspace.addPaper).not.toHaveBeenCalled();
+});
+
+it('reveals the entire path across communities and keeps the opt-in arXiv watch on its 11-minute interval', async () => {
+  vi.useFakeTimers();
+  const search = vi
+    .fn()
+    .mockResolvedValue({ ok: true, json: async () => ({ ok: true, data: [] }) });
+  vi.stubGlobal('fetch', search);
+  try {
+    const view = render(<DiscoveryGraphPage />);
+    fireEvent.change(screen.getByLabelText('研究关键词'), { target: { value: 'graph' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '联网检索 arXiv' })));
+    await act(async () => fireEvent.click(screen.getByRole('checkbox', { name: /11 分钟/ })));
+    const requests = search.mock.calls.length;
+    expect(requests).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: '查看示例图谱' }));
+    fireEvent.click(screen.getByRole('button', { name: /注意力与语言模型/ }));
+    const input = screen.getByLabelText('定位图谱节点');
+    fireEvent.change(input, { target: { value: '1706.03762' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByRole('button', { name: 'Attention Is All You Need' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    fireEvent.change(screen.getByLabelText('选择路径终点文献'), {
+      target: { value: 'deepseek-r1-2025' },
+    });
+    expect(screen.getByRole('button', { name: /全部社区/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('button', { name: /^DeepSeek-R1:/ })).toBeInTheDocument();
+    await act(async () => vi.advanceTimersByTimeAsync(11 * 60_000 - 1));
+    expect(search).toHaveBeenCalledTimes(requests);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(search).toHaveBeenCalledTimes(requests + 1);
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(11 * 60_000);
+    expect(search).toHaveBeenCalledTimes(requests + 1);
+  } finally {
+    vi.useRealTimers();
+  }
 });

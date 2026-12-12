@@ -1,8 +1,40 @@
 import { memo, useState } from 'react';
-import { ArrowUpRight, ChevronDown, Copy, Workflow } from 'lucide-react';
+import {
+  ArrowUpRight,
+  BookOpenText,
+  CheckCheck,
+  ChevronDown,
+  CircleAlert,
+  Clock3,
+  Copy,
+  ShieldAlert,
+  Workflow,
+} from 'lucide-react';
 import type { CitationTarget } from '../lib/workspace-store';
 import type { ChatTurn } from '../lib/use-research-chat';
-import { AnswerView } from './AnswerView';
+import { AnswerView, type EvidenceRef } from './AnswerView';
+import '../styles/evidence.css';
+
+// A match in the source is not a verdict on the model's interpretation.
+function answerState(turn: ChatTurn) {
+  if (turn.streaming) return { state: 'pending', Icon: Clock3, label: '正在生成草稿 · 待核对' };
+  const label = turn.status || '未核验';
+  if (!turn.canCopy) {
+    const quarantined =
+      turn.mode === 'llm-grounded' &&
+      (turn.blockedNumbers.length > 0 || turn.blockedCitations.length > 0);
+    return quarantined
+      ? { state: 'quarantined', Icon: ShieldAlert, label }
+      : { state: 'unverified', Icon: CircleAlert, label };
+  }
+  return turn.mode === 'llm-grounded'
+    ? { state: 'reviewed', Icon: CheckCheck, label }
+    : { state: 'local', Icon: BookOpenText, label };
+}
+
+function sourcePosition(source: EvidenceRef) {
+  return source.original ? 'PDF · 第 ' + source.page + ' 页' : '节选 ' + source.page + ' · 非原件';
+}
 
 function getTimelineDotClass(phase: string, passed?: boolean): string {
   switch (phase) {
@@ -28,7 +60,7 @@ export const ResearchTurn = memo(function ResearchTurn({ turn, onOpenCitation }:
   const [copied, setCopied] = useState('');
   const [traceOpen, setTraceOpen] = useState(false);
   const [reasoningOpen, setReasoningOpen] = useState(false);
-  const hasBlocked = turn.blockedNumbers.length > 0 || turn.blockedCitations.length > 0;
+  const { state, Icon, label } = answerState(turn);
   async function copy() {
     try {
       await navigator.clipboard.writeText(turn.renderedAnswer);
@@ -43,12 +75,9 @@ export const ResearchTurn = memo(function ResearchTurn({ turn, onOpenCitation }:
       <div className="answer-head">
         <img src="/icon.svg" alt="" width="26" height="26" />
         <strong>智阅织程</strong>
-        <span
-          className="answer-status"
-          data-warning={hasBlocked || (!turn.canCopy && !turn.streaming)}
-          role="status"
-        >
-          {turn.streaming ? '正在生成草稿 · 待核对' : turn.status}
+        <span className="answer-status" data-state={state} role="status">
+          <Icon aria-hidden="true" size={14} />
+          {label}
         </span>
       </div>
       <div className="answer-process">
@@ -57,7 +86,13 @@ export const ResearchTurn = memo(function ResearchTurn({ turn, onOpenCitation }:
           {turn.streaming ? '正在检索与核对…' : turn.steps.length + ' 步溯源轨迹'}
           <ChevronDown size={15} />
         </button>
-        <span>{turn.modelUsed}</span>
+        <span title={turn.modelUsed}>
+          {turn.mode === 'deterministic'
+            ? turn.modelUsed === 'deterministic-fallback'
+              ? '已转为本地检索'
+              : '本地模式'
+            : turn.modelUsed}
+        </span>
         {turn.recalledAntibodies.length > 0 && (
           <span>已调用 {turn.recalledAntibodies.length} 条记忆</span>
         )}
@@ -103,24 +138,29 @@ export const ResearchTurn = memo(function ResearchTurn({ turn, onOpenCitation }:
       {turn.excerpts?.length ? (
         <div className="extracts">
           {turn.notice && <p className="excerpt-warn">{turn.notice}</p>}
-          <p>从所选文献中找到 {turn.excerpts.length} 条证据，点击摘录查看上下文。</p>
+          <p className="extract-count">找到 {turn.excerpts.length} 条证据，点击查看上下文。</p>
           {turn.excerpts.map(({ source, text }) => (
             <button
               type="button"
               key={source.evidenceId}
               className="extract"
-              aria-label={'打开证据 E' + source.evidenceId + ' · ' + source.label}
+              aria-label={
+                '打开证据 E' +
+                source.evidenceId +
+                ' · ' +
+                source.label +
+                ' · ' +
+                sourcePosition(source)
+              }
               onClick={() => onOpenCitation(source)}
             >
-              <span>
-                <b>E{source.evidenceId}</b>
+              <span className="extract-meta">
+                <b className="evidence-index">E{source.evidenceId}</b>
                 <strong>{source.label}</strong>
-                <small>
-                  {source.original ? '第 ' + source.page + ' 页' : '节选 ' + source.page}
-                </small>
-                <ArrowUpRight size={16} />
+                <small>{sourcePosition(source)}</small>
+                <ArrowUpRight size={15} aria-hidden="true" />
               </span>
-              <span>{text}</span>
+              <span className="extract-text">{text}</span>
             </button>
           ))}
         </div>
@@ -142,9 +182,9 @@ export const ResearchTurn = memo(function ResearchTurn({ turn, onOpenCitation }:
                   title={ev.label + ' · ' + ev.section + ' — ' + ev.snippet}
                   onClick={() => onOpenCitation(ev)}
                 >
-                  E{ev.evidenceId} · {ev.original ? 'P.' : '节选 '}
-                  {ev.page}
-                  <ArrowUpRight size={13} />
+                  <b>E{ev.evidenceId}</b>
+                  {sourcePosition(ev)}
+                  <ArrowUpRight size={13} aria-hidden="true" />
                 </button>
               ))}
             </div>
