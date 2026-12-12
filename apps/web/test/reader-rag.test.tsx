@@ -1,0 +1,185 @@
+﻿import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ReaderRagPage } from '../src/routes/ReaderRagPage';
+import type { CitationTarget, WorkspacePaper } from '../src/lib/workspace-store';
+import type { PaperColdPages } from '../src/lib/pdf-idb';
+
+const store = vi.hoisted(() => ({
+  paper: null as WorkspacePaper | null,
+  papers: [] as WorkspacePaper[],
+  citation: null as CitationTarget | null,
+  clear: vi.fn(),
+  select: vi.fn(),
+  open: vi.fn(),
+  load: vi.fn(),
+  cloudReady: false,
+}));
+
+vi.mock('../src/lib/workspace-store', () => ({
+  useLibrary: () => ({
+    activePaper: store.paper,
+    papers: store.papers,
+    allChunks: [],
+    addPaper: vi.fn(),
+    setActivePaperId: store.select,
+  }),
+  useRuntime: () => ({
+    llmConfig: { mode: 'auto', apiKey: '', model: '', baseUrl: '' },
+    serverLlm: { ready: store.cloudReady, model: '' },
+  }),
+  useStudioUi: () => ({
+    activeCitationTarget: store.citation,
+    setActiveCitationTarget: store.clear,
+    openCitationInReader: store.open,
+  }),
+}));
+
+vi.mock('../src/lib/pdf-idb', () => ({
+  loadPaperPages: store.load,
+  loadPdfBinary: async () => null,
+}));
+
+function makePaper(id: string, text: string, hasBinary = false): WorkspacePaper {
+  return {
+    id,
+    text,
+    hasBinary,
+    title: id,
+    source: 'upload',
+    pageCount: 2,
+    outline: [],
+    captions: [],
+    chunks: [],
+    mathLines: 0,
+    ocrPagesRun: 0,
+    addedAt: '',
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  store.paper = null;
+  store.papers = [];
+  store.citation = null;
+  store.cloudReady = false;
+});
+
+describe('bilingual reader', () => {
+  it('jumps to a real bibliography row and returns to the exact source paragraph', () => {
+    store.paper = makePaper(
+      'Paper',
+      'Opening note [9].\n\nThis method builds on prior work [2].\fReferences\n[2] J. Author. A real prior study. 2026.',
+    );
+    store.papers = [store.paper];
+    render(<ReaderRagPage />);
+    expect(screen.getByRole('button', { name: '全文翻译' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '跳至参考文献 9' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '跳至参考文献 2' }));
+    expect(screen.getByRole('article', { name: '参考文献 2' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: '返回引用段落' }));
+    expect(screen.getByRole('article', { name: '第 1 页，段落 2' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: /This method builds on prior work/ }));
+    expect(screen.getByRole('article', { name: '第 1 页，段落 2' })).toHaveFocus();
+  });
+
+  it('translates through the last page and reports each completed paragraph', async () => {
+    const english = Array.from(
+      { length: 15 },
+      (_, index) => 'Extended evidence paragraph ' + index + '.',
+    ).join('\n\n');
+    store.paper = makePaper('Whole paper', english + '\f我们评估原始研究的结论。');
+    store.papers = [store.paper];
+    store.cloudReady = true;
+    const translate = vi.fn(async (_url: string, init: RequestInit) => {
+      const input = JSON.parse(JSON.parse(String(init.body)).goal) as Array<{ language: string }>;
+      const messages = [
+        { meta: { mode: 'llm-grounded' } },
+        {
+          delta: JSON.stringify(
+            input.map((item) =>
+              item.language === 'English' ? 'We evaluate the conclusion.' : '原文段落精译。',
+            ),
+          ),
+        },
+      ];
+      const body =
+        messages.map((message) => 'data: ' + JSON.stringify(message) + '\n\n').join('') +
+        'data: [DONE]\n\n';
+      const bytes = new TextEncoder().encode(body);
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(bytes);
+            controller.close();
+          },
+        }),
+      );
+    });
+    vi.stubGlobal('fetch', translate);
+    try {
+      render(<ReaderRagPage />);
+      fireEvent.click(screen.getByRole('button', { name: '全文翻译' }));
+      expect(await screen.findByText('We evaluate the conclusion.')).toBeInTheDocument();
+      expect(screen.getByRole('progressbar', { name: '段落翻译进度' })).toHaveAttribute(
+        'value',
+        '16',
+      );
+      expect(screen.getAllByText('原文段落精译。')).toHaveLength(15);
+      expect(translate).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('waits for the requested document and highlights only a matching line from its delayed pages', async () => {
+    const first = makePaper('One', 'First paper.');
+    const second = makePaper('Two', '', true);
+    store.papers = [first, second];
+    store.paper = first;
+    store.citation = {
+      paperId: second.id,
+      snippet: 'The target evidence is on this line.',
+      page: 2,
+    };
+    let resolvePages: (pages: PaperColdPages) => void = () => {
+      throw new Error('Missing cold page read');
+    };
+    store.load.mockImplementation(
+      () =>
+        new Promise<PaperColdPages>((resolve) => {
+          resolvePages = resolve;
+        }),
+    );
+    const { rerender, container } = render(<ReaderRagPage />);
+    expect(store.clear).not.toHaveBeenCalled();
+
+    store.paper = second;
+    rerender(<ReaderRagPage />);
+    expect(screen.getByText('正在加载文献原文…')).toBeInTheDocument();
+    expect(store.clear).not.toHaveBeenCalled();
+    await act(async () =>
+      resolvePages({
+        id: second.id,
+        text: '\fOrdinary line.\nThe target evidence is on this line.',
+        pages: [
+          { num: 2, text: 'Ordinary line.\nThe target evidence is on this line.', lines: [] },
+        ],
+      }),
+    );
+    await waitFor(() =>
+      expect(container.querySelector('[aria-current="location"]')).toHaveTextContent(
+        'The target evidence is on this line.',
+      ),
+    );
+    expect(store.clear).toHaveBeenCalledWith(null);
+
+    store.citation = {
+      paperId: second.id,
+      snippet: 'Unrelated conjecture about atomic events.',
+      page: 2,
+    };
+    rerender(<ReaderRagPage />);
+    expect(await screen.findByText(/未找到可高亮/)).toBeInTheDocument();
+    expect(container.querySelector('[aria-current="location"]')).toBeNull();
+  });
+});

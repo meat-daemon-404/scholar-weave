@@ -1,69 +1,62 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+﻿import {
+  useDeferredValue,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
-  DEMO_BILINGUAL_PAIRS,
-  DEMO_PAPER_V7,
-  alignBilingualParagraphs,
+  INLINE_CITATION_PATTERN,
   answerQuestionFromCorpus,
   buildBidirectionalIndex,
+  citationNumbers,
   locateLine,
+  readerParagraphs,
   verifyClaimAgainstSources,
   type LineLocateResult,
+  type PdfPage,
+  type ReaderParagraph,
 } from '@scholarweave/research-engine';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
-import { loadPdfBinary } from '../lib/pdf-idb';
-import { useLibrary, useStudioUi } from '../lib/workspace-store';
+import {
+  TRANSLATION_BATCH_SIZE,
+  translateAcademicBlocks,
+  translateAcademicText,
+  translationAvailable,
+  translationTarget,
+} from '../lib/academic-translation';
+import { loadPaperPages, loadPdfBinary } from '../lib/pdf-idb';
+import { useLibrary, useRuntime, useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
 
-interface KatexModule {
-  default: {
-    renderToString: (
-      tex: string,
-      opts?: { throwOnError?: boolean; displayMode?: boolean },
-    ) => string;
-  };
+const buttonClass =
+  'rounded-lg border border-line-field bg-bg-soft px-2.5 py-1.5 text-xs text-ink hover:border-teal disabled:opacity-50';
+
+function pagesFromText(text: string): PdfPage[] {
+  if (!text.trim()) return [];
+  return text.split('\f').map((pageText, index) => ({
+    num: index + 1,
+    text: pageText,
+    lines: pageText.split(/\r?\n/).map((str) => ({ str, x: 0, y: 0 })),
+  }));
 }
 
-let katexLoaderPromise: Promise<KatexModule> | null = null;
-function loadKatexAsync(): Promise<KatexModule> {
-  if (!katexLoaderPromise) {
-    katexLoaderPromise = Promise.all([
-      import('katex'),
-      import('katex/dist/katex.min.css'),
-    ]).then(([mod]) => mod as unknown as KatexModule);
-  }
-  return katexLoaderPromise;
-}
-
-const TERM_GLOSSARY: Array<[RegExp, string]> = [
-  [/\bself-attention\b/gi, '自注意力机制 (Self-Attention)'],
-  [/\bmulti-head attention\b/gi, '多头注意力 (Multi-Head Attention)'],
-  [/\btransformer\b/gi, 'Transformer 架构'],
-  [/\bencoder-decoder\b/gi, '编码器-解码器结构'],
-  [/\bpositional encoding\b/gi, '位置编码'],
-  [/\bresidual connection\b/gi, '残差连接'],
-  [/\blayer normalization\b/gi, '层归一化'],
-  [/\bdiffusion\b/gi, '扩散模型'],
-  [/\bgradient descent\b/gi, '梯度下降'],
-  [/\bbleu\b/gi, 'BLEU 机器翻译评测分'],
-  [/\brecurrent\b/gi, '循环网络 (RNN)'],
-  [/\bconvolutional\b/gi, '卷积网络 (CNN)'],
-];
-
-function quickAcademicTranslate(selection: string): string {
-  const hits: string[] = [];
-  for (const [pattern, zh] of TERM_GLOSSARY) {
-    if (pattern.test(selection)) hits.push(zh);
-  }
-  const uniqueHits = Array.from(new Set(hits));
-  if (uniqueHits.length > 0) {
-    return `学术术语直译命中：${uniqueHits.join(' · ')}。\n原文片段：「${selection.slice(0, 140)}」`;
-  }
-  return `选区语义摘要（本地术语库）：「${selection.slice(0, 140)}」— 可在左侧「模型配置」填入 API Key 获取全文深度意译，或点击“追问原文”检索上下文依据。`;
-}
+type ScrollTarget =
+  | { kind: 'paragraph' | 'reference'; index: number }
+  | { kind: 'line'; page: number; index: number };
 
 export function ReaderRagPage() {
-  const { papers, activePaper, setActivePaperId, addPaper, allChunks } = useLibrary();
-  const { activeCitationTarget, setActiveCitationTarget } = useStudioUi();
+  const { activePaper } = useLibrary();
+  return (
+    <PaperReader key={activePaper.id + ':' + activePaper.hasBinary} activePaper={activePaper} />
+  );
+}
 
+function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
+  const { papers, addPaper, setActivePaperId, allChunks } = useLibrary();
+  const { activeCitationTarget, setActiveCitationTarget, openCitationInReader } = useStudioUi();
+  const { llmConfig, serverLlm } = useRuntime();
   const [viewMode, setViewMode] = useState<'bilingual' | 'document'>(
     activePaper.hasBinary ? 'document' : 'bilingual',
   );
@@ -71,24 +64,354 @@ export function ReaderRagPage() {
   const [focusMode, setFocusMode] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [pdfScale, setPdfScale] = useState(1.25);
-  const [pdfStatus, setPdfStatus] = useState<string>('');
+  const [pdfStatus, setPdfStatus] = useState('');
   const [loadingRealPdf, setLoadingRealPdf] = useState(false);
   const [searchScope, setSearchScope] = useState<'current' | 'all'>('current');
-
-  const [selectedRefNum, setSelectedRefNum] = useState<number | null>(1);
-  const [question, setQuestion] = useState('Transformer achieves how many BLEU on WMT 2014?');
-  const [customClaim, setCustomClaim] = useState('Our model achieves 99.7 BLEU using 512 TPUs.');
+  const [question, setQuestion] = useState('');
+  const [customClaim, setCustomClaim] = useState('');
+  const [scrollTarget, setScrollTarget] = useState<ScrollTarget | null>(null);
+  const [selectedRefNum, setSelectedRefNum] = useState<number | null>(null);
+  const [returnParagraph, setReturnParagraph] = useState<number | null>(null);
   const [highlightedLine, setHighlightedLine] = useState<LineLocateResult | null>(null);
-  const [selectionPopover, setSelectionPopover] = useState<{
+  const [evidenceNotice, setEvidenceNotice] = useState('');
+  const [coldPages, setColdPages] = useState<PdfPage[] | null | undefined>(undefined);
+  const [selection, setSelection] = useState<{
     text: string;
     translation?: string;
+    error?: string;
   } | null>(null);
-  const [syncScroll, setSyncScroll] = useState(true);
+  const [selectionBusy, setSelectionBusy] = useState(false);
+  const [translations, setTranslations] = useState<Record<number, string>>({});
+  const [translationStatus, setTranslationStatus] = useState('');
+  const [translating, setTranslating] = useState<number[]>([]);
+  const [wholeDocument, setWholeDocument] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const enPaneRef = useRef<HTMLDivElement | null>(null);
-  const zhPaneRef = useRef<HTMLDivElement | null>(null);
-  const lineRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const paperTextRef = useRef<HTMLDivElement | null>(null);
+  const selectionController = useRef<AbortController | null>(null);
+  const documentController = useRef<AbortController | null>(null);
+  const domId = useId();
+
+  const isDemo = activePaper.source === 'demo';
+  const abstractOnly = activePaper.source === 'arxiv' && !activePaper.hasBinary;
+  const pageLabel = isDemo ? '节选' : abstractOnly ? '摘要' : '第';
+  const pageCount = Math.max(1, activePaper.pageCount);
+  const canTranslate = translationAvailable(llmConfig, serverLlm);
+
+  useEffect(() => {
+    if (activePaper.pages?.length || !activePaper.hasBinary) return;
+    let cancelled = false;
+    void loadPaperPages(activePaper.id).then(
+      (cold) => {
+        if (!cancelled) setColdPages(cold?.pages ?? null);
+      },
+      () => {
+        if (!cancelled) setColdPages(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [activePaper.id, activePaper.hasBinary, activePaper.pages]);
+
+  const activePages = useMemo(() => {
+    const availablePages = activePaper.pages?.length ? activePaper.pages : coldPages;
+    if (availablePages?.length) {
+      return availablePages.map((page) =>
+        page.lines.length
+          ? page
+          : {
+              ...page,
+              lines: page.text.split(/\r?\n/).map((str) => ({ str, x: 0, y: 0 })),
+            },
+      );
+    }
+    if (activePaper.hasBinary) return [];
+    return pagesFromText(activePaper.text);
+  }, [activePaper.hasBinary, activePaper.pages, activePaper.text, coldPages]);
+  const loadingPages = activePaper.hasBinary && !activePages.length && coldPages === undefined;
+  const sourceText = useMemo(() => {
+    const pages = new Map(activePages.map((page) => [page.num, page.text]));
+    const extent = activePages.reduce((last, page) => Math.max(last, page.num), 0);
+    return Array.from({ length: extent }, (_, index) => pages.get(index + 1) ?? '').join('\f');
+  }, [activePages]);
+  const paragraphs = useMemo(() => readerParagraphs(sourceText), [sourceText]);
+  const refIndex = useMemo(() => buildBidirectionalIndex(sourceText), [sourceText]);
+  const linkedNumbers = useMemo(
+    () => new Set(refIndex.references.map((ref) => ref.num)),
+    [refIndex],
+  );
+  const currentPageObj = activePages.find((page) => page.num === currentPage);
+  const availableTextPages = activePages.filter((page) => page.text.trim()).length;
+  const completed = Object.keys(translations).length;
+
+  const targetChunks = useMemo(
+    () =>
+      searchScope === 'current'
+        ? activePaper.chunks
+        : allChunks.filter(
+            (chunk) =>
+              isDemo ||
+              papers.some((paper) => paper.id === chunk.paperId && paper.source !== 'demo'),
+          ),
+    [searchScope, activePaper.chunks, allChunks, isDemo, papers],
+  );
+  const deferredQuestion = useDeferredValue(question);
+  const ragResult = useMemo(
+    () =>
+      deferredQuestion.trim() ? answerQuestionFromCorpus(targetChunks, deferredQuestion) : null,
+    [targetChunks, deferredQuestion],
+  );
+  const hallucinationAudit = useMemo(
+    () =>
+      customClaim.trim() && ragResult?.hits.length
+        ? verifyClaimAgainstSources(customClaim, ragResult.hits)
+        : null,
+    [customClaim, ragResult],
+  );
+
+  useEffect(() => {
+    if (!activeCitationTarget || activeCitationTarget.paperId !== activePaper.id || loadingPages)
+      return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const candidate = locateLine(
+        activePages,
+        activeCitationTarget.snippet,
+        activeCitationTarget.page,
+      );
+      const hit =
+        candidate?.matchType === 'exact' || (candidate?.score ?? 0) >= 12 ? candidate : null;
+      setViewMode('document');
+      setCurrentPage(Math.min(pageCount, Math.max(1, hit?.page ?? activeCitationTarget.page)));
+      setHighlightedLine(hit);
+      setEvidenceNotice(hit ? '' : '已打开引用位置，未找到可高亮的匹配原文。');
+      setScrollTarget(hit ? { kind: 'line', page: hit.page, index: hit.lineIdx } : null);
+      setActiveCitationTarget(null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeCitationTarget,
+    activePaper.id,
+    activePages,
+    pageCount,
+    loadingPages,
+    setActiveCitationTarget,
+  ]);
+
+  useLayoutEffect(() => {
+    if (!scrollTarget) return;
+    const suffix =
+      scrollTarget.kind === 'line'
+        ? scrollTarget.kind + '-' + scrollTarget.page + '-' + scrollTarget.index
+        : scrollTarget.kind + '-' + scrollTarget.index;
+    const element = document.getElementById(domId + '-' + suffix);
+    element?.focus({ preventScroll: true });
+    element?.scrollIntoView?.({ block: 'center' });
+  }, [domId, scrollTarget, viewMode]);
+
+  useEffect(() => {
+    function onSelect() {
+      const selected = window.getSelection();
+      const container = paperTextRef.current;
+      if (
+        !container ||
+        !selected?.anchorNode ||
+        !selected.focusNode ||
+        !container.contains(selected.anchorNode) ||
+        !container.contains(selected.focusNode)
+      )
+        return;
+      const text = selected.toString().trim();
+      if (text.length >= 3 && text.length <= 3000) {
+        setSelection((previous) => (previous?.text === text ? previous : { text }));
+      }
+    }
+    document.addEventListener('selectionchange', onSelect);
+    return () => document.removeEventListener('selectionchange', onSelect);
+  }, []);
+
+  useEffect(
+    () => () => {
+      documentController.current?.abort();
+      selectionController.current?.abort();
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (viewMode !== 'document') return;
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.closest('input, textarea, select, [contenteditable]')
+      )
+        return;
+      event.preventDefault();
+      const offset = event.key === 'ArrowLeft' ? -1 : 1;
+      setCurrentPage((page) => Math.min(pageCount, Math.max(1, page + offset)));
+      setHighlightedLine(null);
+      setEvidenceNotice('');
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pageCount, viewMode]);
+
+  function jumpPage(page: number) {
+    setViewMode('document');
+    setCurrentPage(Math.min(pageCount, Math.max(1, page)));
+    setEvidenceNotice('');
+    setHighlightedLine(null);
+  }
+
+  async function handleLoadRealPdfIntoCanvas() {
+    if (!activePaper.arxivId || loadingRealPdf) return;
+    setLoadingRealPdf(true);
+    try {
+      const loaded = await fetchAndParseArxivPdf(activePaper.arxivId, {
+        id: activePaper.id,
+        title: activePaper.title.replace(/^示例节选 · /, ''),
+        year: activePaper.year,
+        onProgress: setPdfStatus,
+      });
+      await addPaper(loaded.paperInput, loaded.storageBuf);
+      jumpPage(1);
+    } catch (error) {
+      setPdfStatus('加载 PDF 失败：' + (error instanceof Error ? error.message : String(error)));
+    } finally {
+      setLoadingRealPdf(false);
+    }
+  }
+
+  async function translateSelection() {
+    if (!selection || selectionBusy || !canTranslate) return;
+    const requested = selection.text;
+    const controller = new AbortController();
+    selectionController.current = controller;
+    setSelectionBusy(true);
+    setSelection({ text: requested });
+    try {
+      const translation = await translateAcademicText(requested, {
+        llmConfig,
+        serverLlm,
+        signal: controller.signal,
+      });
+      setSelection((previous) =>
+        previous?.text === requested ? { text: requested, translation } : previous,
+      );
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setSelection((previous) =>
+          previous?.text === requested
+            ? { text: requested, error: error instanceof Error ? error.message : '翻译未完成。' }
+            : previous,
+        );
+      }
+    } finally {
+      if (!controller.signal.aborted) setSelectionBusy(false);
+    }
+  }
+
+  async function translateParagraphs(targets: ReaderParagraph[], all: boolean) {
+    if (!canTranslate || !targets.length || documentController.current) return;
+    const controller = new AbortController();
+    documentController.current = controller;
+    setWholeDocument(all);
+    setTranslationStatus('');
+    try {
+      // Small sequential batches keep cloud requests bounded and retain completed paragraphs on retry.
+      for (let start = 0; start < targets.length;) {
+        controller.signal.throwIfAborted();
+        const batch = [targets[start]!];
+        let length = batch[0]!.text.length;
+        for (const next of targets.slice(start + 1, start + 8)) {
+          if (length + next.text.length > TRANSLATION_BATCH_SIZE) break;
+          batch.push(next);
+          length += next.text.length;
+        }
+        setTranslating(batch.map((block) => block.index));
+        const options = { llmConfig, serverLlm, signal: controller.signal };
+        const translated =
+          batch.length === 1 && length > TRANSLATION_BATCH_SIZE
+            ? [
+                await translateAcademicText(batch[0]!.text, {
+                  ...options,
+                  target: translationTarget(batch[0]!.text),
+                }),
+              ]
+            : await translateAcademicBlocks(
+                batch.map((block) => block.text),
+                options,
+              );
+        controller.signal.throwIfAborted();
+        setTranslations((previous) => ({
+          ...previous,
+          ...Object.fromEntries(batch.map((block, index) => [block.index, translated[index]!])),
+        }));
+        start += batch.length;
+      }
+    } catch (error) {
+      setTranslationStatus(
+        controller.signal.aborted
+          ? '已停止，已完成的译文仍可阅读。'
+          : error instanceof Error
+            ? error.message
+            : '翻译未完成。',
+      );
+    } finally {
+      documentController.current = null;
+      setWholeDocument(false);
+      setTranslating([]);
+    }
+  }
+
+  function jumpToReference(num: number, paragraph: number) {
+    setSelectedRefNum(num);
+    setReturnParagraph(paragraph);
+    setScrollTarget({ kind: 'reference', index: num });
+  }
+
+  function renderLinkedText(text: string, block: ReaderParagraph) {
+    if (block.bibliography || /^\s*(?:\x60{3}|~~~)/.test(block.text)) return text;
+    const pieces = [];
+    let start = 0;
+    for (const match of text.matchAll(INLINE_CITATION_PATTERN)) {
+      const numbers = citationNumbers(match[1] ?? '');
+      if (!numbers.some((number) => linkedNumbers.has(number))) continue;
+      pieces.push(
+        text.slice(start, match.index),
+        <span key={match.index} className="whitespace-nowrap">
+          [
+          {numbers.map((number, index) => (
+            <span key={number}>
+              {index ? ', ' : ''}
+              {linkedNumbers.has(number) ? (
+                <button
+                  type="button"
+                  className="font-medium text-teal underline"
+                  aria-label={'跳至参考文献 ' + number}
+                  onClick={() => jumpToReference(number, block.index)}
+                >
+                  {number}
+                </button>
+              ) : (
+                number
+              )}
+            </span>
+          ))}
+          ]
+        </span>,
+      );
+      start = match.index + match[0].length;
+    }
+    return pieces.length ? [...pieces, text.slice(start)] : text;
+  }
+
   const pdfDocRef = useRef<{
     paperId: string;
     doc: {
@@ -106,74 +429,6 @@ export function ReaderRagPage() {
     };
   } | null>(null);
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
-
-  function handleSwitchPaper(paperId: string) {
-    const next = papers.find((p) => p.id === paperId);
-    setActivePaperId(paperId);
-    setCurrentPage(1);
-    setHighlightedLine(null);
-    setSelectionPopover(null);
-    if (next) {
-      setViewMode(next.hasBinary ? 'document' : 'bilingual');
-    }
-  }
-
-  async function handleLoadRealPdfIntoCanvas() {
-    if (!activePaper.arxivId || loadingRealPdf) return;
-    setLoadingRealPdf(true);
-    try {
-      const loaded = await fetchAndParseArxivPdf(activePaper.arxivId, {
-        id: activePaper.id,
-        title: activePaper.title,
-        year: activePaper.year,
-        onProgress: (msg) => setPdfStatus(msg),
-      });
-      await addPaper(loaded.paperInput, loaded.storageBuf);
-      setCurrentPage(1);
-      setViewMode('document');
-      setPdfStatus(`真实 PDF 原件已就绪 · 共 ${loaded.numPages} 页`);
-    } catch (err) {
-      setPdfStatus(`加载真实 PDF 失败：${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setLoadingRealPdf(false);
-    }
-  }
-
-  // Keyboard ArrowLeft / ArrowRight page navigation in document mode (ignoring form inputs)
-  useEffect(() => {
-    if (viewMode !== 'document') return;
-
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-
-      const target = e.target;
-      if (target instanceof HTMLElement) {
-        const tag = target.tagName;
-        if (
-          tag === 'INPUT' ||
-          tag === 'TEXTAREA' ||
-          tag === 'SELECT' ||
-          target.isContentEditable ||
-          Boolean(target.closest('input, textarea, select, [contenteditable="true"]'))
-        ) {
-          return;
-        }
-      }
-
-      const maxPage = Math.max(1, activePaper.pageCount);
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        setCurrentPage((p) => Math.max(1, p - 1));
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        setCurrentPage((p) => Math.min(maxPage, p + 1));
-      }
-    }
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewMode, activePaper.pageCount]);
 
   // Clean up cached PDFDocumentProxy on unmount
   useEffect(() => {
@@ -243,11 +498,10 @@ export function ReaderRagPage() {
           setPdfStatus(`PDF 原件渲染就绪 · 第 ${safePage} / ${activeDoc.numPages} 页`);
         }
       } catch (err) {
-        if (
-          !cancelled &&
-          !(err instanceof Error && err.name === 'RenderingCancelledException')
-        ) {
-          setPdfStatus(`PDF 渲染降级为文本版面：${err instanceof Error ? err.message : String(err)}`);
+        if (!cancelled && !(err instanceof Error && err.name === 'RenderingCancelledException')) {
+          setPdfStatus(
+            `PDF 渲染降级为文本版面：${err instanceof Error ? err.message : String(err)}`,
+          );
         }
       }
     }
@@ -259,174 +513,51 @@ export function ReaderRagPage() {
     };
   }, [viewMode, activePaper.id, activePaper.hasBinary, currentPage, pdfScale]);
 
-  const refIndex = useMemo(() => buildBidirectionalIndex(activePaper.text), [activePaper.text]);
-
-  const bilingual = useMemo(() => {
-    if (activePaper.id === DEMO_PAPER_V7.id || activePaper.arxivId?.startsWith('1706.03762')) {
-      return alignBilingualParagraphs(DEMO_BILINGUAL_PAIRS.en, DEMO_BILINGUAL_PAIRS.zh);
-    }
-    const paras = activePaper.text
-      .split(/\n{2,}|\f/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 24)
-      .slice(0, 12);
-    const zhNotes = paras.map((p, idx) => `【段落 ${idx + 1} 导读】${quickAcademicTranslate(p)}`);
-    return alignBilingualParagraphs(paras, zhNotes);
-  }, [activePaper]);
-
-  const targetChunks = useMemo(
-    () => (searchScope === 'current' ? activePaper.chunks : allChunks),
-    [searchScope, activePaper.chunks, allChunks],
-  );
-
-  const deferredQuestion = useDeferredValue(question);
-  const ragResult = useMemo(
-    () => answerQuestionFromCorpus(targetChunks, deferredQuestion),
-    [targetChunks, deferredQuestion],
-  );
-
-  const hallucinationAudit = useMemo(
-    () => verifyClaimAgainstSources(customClaim, ragResult.hits),
-    [customClaim, ragResult.hits],
-  );
-
-  const [formulaHtml, setFormulaHtml] = useState<string>('');
-  useEffect(() => {
-    let cancelled = false;
-    void loadKatexAsync()
-      .then((mod) => {
-        if (cancelled) return;
-        const k = mod.default;
-        setFormulaHtml(
-          k.renderToString(
-            '\\mathrm{Attention}(Q,K,V) = \\mathrm{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V',
-            { throwOnError: false, displayMode: true },
-          ),
-        );
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const activePages = useMemo(() => activePaper.pages ?? [], [activePaper.pages]);
-  const currentPageObj =
-    activePages.find((p) => p.num === currentPage) ?? activePages[0] ?? { num: 1, text: activePaper.text, lines: [] };
-
-  // React to clickable [P.n · Section] citations from Chat (150x faster with hintPage!)
-  useEffect(() => {
-    if (!activeCitationTarget) return;
-    const timer = setTimeout(() => {
-      const located = locateLine(
-        activePages,
-        activeCitationTarget.snippet,
-        activeCitationTarget.page,
-      );
-      const targetPage = located?.page ?? activeCitationTarget.page;
-      setViewMode('document');
-      setCurrentPage(targetPage);
-      if (located) {
-        setHighlightedLine(located);
-        const key = `${located.page}-${located.lineIdx}`;
-        setTimeout(() => {
-          lineRefs.current[key]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 60);
-      } else {
-        setHighlightedLine({
-          page: targetPage,
-          lineIdx: 0,
-          lineText: activeCitationTarget.snippet.slice(0, 120),
-          matchType: 'lcs',
-          score: 0.7,
-        });
-      }
-      setActiveCitationTarget(null);
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [activeCitationTarget, activePages, setActiveCitationTarget]);
-
-  function handleLocateEvidence(snippet: string, fallbackPage: number) {
-    const located = locateLine(activePages, snippet, fallbackPage);
-    const targetPage = located?.page ?? fallbackPage;
-    setViewMode('document');
-    setCurrentPage(targetPage);
-    if (located) {
-      setHighlightedLine(located);
-      setTimeout(() => {
-        const key = `${located.page}-${located.lineIdx}`;
-        lineRefs.current[key]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 60);
-    } else {
-      setHighlightedLine({
-        page: targetPage,
-        lineIdx: 0,
-        lineText: snippet.slice(0, 120),
-        matchType: 'lcs',
-        score: 0.7,
-      });
-    }
-  }
-
-  function handleTextSelection() {
-    if (typeof window === 'undefined') return;
-    const sel = window.getSelection()?.toString().trim() ?? '';
-    if (sel.length >= 3 && sel.length <= 360) {
-      setSelectionPopover({ text: sel });
-    }
-  }
-
-  function handleSyncScroll(source: 'en' | 'zh') {
-    if (!syncScroll) return;
-    const src = source === 'en' ? enPaneRef.current : zhPaneRef.current;
-    const dst = source === 'en' ? zhPaneRef.current : enPaneRef.current;
-    if (!src || !dst) return;
-    const ratio = src.scrollTop / Math.max(1, src.scrollHeight - src.clientHeight);
-    dst.scrollTop = ratio * (dst.scrollHeight - dst.clientHeight);
-  }
-
   const effectiveShowToc = showToc && !focusMode;
+  const busy = translating.length > 0 || wholeDocument;
+  const paragraphClass =
+    'min-w-0 whitespace-pre-wrap break-words rounded-lg border border-line bg-bg-soft p-2.5 text-sm leading-relaxed text-ink';
+  const readingLabel = (page: number) =>
+    abstractOnly ? '摘要' : pageLabel + ' ' + page + (isDemo ? '' : ' 页');
 
   return (
-    <div className="sw-enter flex flex-col gap-4">
-      {/* 顶部控制栏 */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-ink">
-            双语精读
-          </h1>
+    <div className="sw-enter flex min-w-0 flex-col gap-4">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <h1 className="m-0 text-[22px] font-semibold text-ink">双语精读</h1>
           <select
             aria-label="切换阅读文献"
             value={activePaper.id}
-            onChange={(e) => handleSwitchPaper(e.target.value)}
-            className="max-w-[280px] rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
+            onChange={(event) => setActivePaperId(event.target.value)}
+            className="w-full max-w-[280px] rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
           >
-            {papers.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.title} ({p.pageCount}p)
+            {papers.map((paper) => (
+              <option key={paper.id} value={paper.id}>
+                {paper.title}
+                {paper.source === 'demo'
+                  ? ' · 示例节选'
+                  : paper.hasBinary
+                    ? ' · ' + paper.pageCount + ' 页'
+                    : ' · 摘要'}
               </option>
             ))}
           </select>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             aria-pressed={focusMode}
-            onClick={() => setFocusMode((v) => !v)}
-            className={
-              focusMode
-                ? 'rounded-full bg-cta px-3 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]'
-                : 'rounded-full border border-line bg-card px-3 py-1.5 text-xs font-medium text-ink-2 transition-all duration-150 hover:border-line-strong hover:text-ink active:scale-[0.985]'
-            }
+            onClick={() => setFocusMode(!focusMode)}
+            className={buttonClass}
           >
             {focusMode ? '退出专注精读' : '专注精读'}
           </button>
           {!focusMode && (
             <button
               type="button"
-              onClick={() => setShowToc((v) => !v)}
-              className="rounded-full border border-line bg-card px-3 py-1.5 text-xs text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+              aria-pressed={showToc}
+              onClick={() => setShowToc(!showToc)}
+              className={buttonClass}
             >
               {showToc ? '隐藏目录树' : '展开目录树'}
             </button>
@@ -435,550 +566,447 @@ export function ReaderRagPage() {
             <button
               type="button"
               data-active={viewMode === 'bilingual'}
-              onClick={() => setViewMode('bilingual')}
               className="sw-segmented-btn"
+              onClick={() => setViewMode('bilingual')}
             >
               双语联动
             </button>
             <button
               type="button"
               data-active={viewMode === 'document'}
-              onClick={() => setViewMode('document')}
               className="sw-segmented-btn"
+              onClick={() => setViewMode('document')}
             >
-              原件与行级高亮
+              {activePaper.hasBinary ? '原件与行级高亮' : '原文与行级高亮'}
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
-      {/* 真实 arXiv PDF 原件一键载入提示条 */}
       {!activePaper.hasBinary && activePaper.arxivId && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-field bg-card px-4 py-2.5 text-xs shadow-card">
-          <div className="flex items-center gap-2 text-ink-2">
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-gold" />
-            <span>
-              当前为结构化精读视图 · 检测到 arXiv 编号{' '}
-              <code className="font-mono text-ink">{activePaper.arxivId}</code>
-              {pdfStatus ? ` · ${pdfStatus}` : ''}
-            </span>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-card p-3 text-xs text-ink">
+          <span>
+            {isDemo ? '当前阅读示例节选' : '当前阅读 arXiv 摘要'} · {activePaper.arxivId}
+            {pdfStatus ? ' · ' + pdfStatus : ''}
+          </span>
           <button
             type="button"
             disabled={loadingRealPdf}
             onClick={() => void handleLoadRealPdfIntoCanvas()}
-            className="rounded-lg bg-cta px-3 py-1.5 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-50"
+            className={buttonClass}
           >
-            {loadingRealPdf ? '正在拉取并解析 PDF 原件…' : '加载 15 页真实 PDF 原件画布 (arXiv)'}
+            {loadingRealPdf ? '正在加载 PDF 原件…' : '加载 arXiv PDF 原件'}
           </button>
         </div>
       )}
 
-      {/* 划词悬浮操作条 */}
-      {selectionPopover && (
-        <div className="flex flex-col gap-2 rounded-xl border border-teal/40 bg-teal-wash px-3.5 py-2.5 text-xs">
+      {selection && (
+        <div className="flex flex-col gap-2 rounded-xl border border-teal/40 bg-teal-wash p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="truncate text-ink">
-              已划词：<strong className="text-teal">“{selectionPopover.text.slice(0, 64)}”</strong>
+            <span className="min-w-0 break-words text-ink">
+              已划词：{selection.text.slice(0, 80)}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
-                onClick={() =>
-                  setSelectionPopover((prev) =>
-                    prev ? { ...prev, translation: quickAcademicTranslate(prev.text) } : null,
-                  )
-                }
-                className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
+                disabled={selectionBusy || !canTranslate}
+                onClick={() => void translateSelection()}
+                className={buttonClass}
               >
-                划词翻译
+                {selectionBusy ? '正在翻译…' : '划词翻译'}
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setQuestion(selectionPopover.text);
-                  setSelectionPopover(null);
+                  setQuestion(selection.text);
+                  setSelection(null);
                 }}
-                className="rounded-lg border border-line-field bg-card px-2.5 py-1 text-[11px] text-ink transition-colors hover:border-line-strong"
+                className={buttonClass}
               >
                 追问原文依据
               </button>
-              <button
-                type="button"
-                onClick={() => setSelectionPopover(null)}
-                className="px-1.5 text-ink-3 hover:text-ink"
-              >
-                ✕
+              <button type="button" onClick={() => setSelection(null)} className={buttonClass}>
+                关闭
               </button>
             </div>
           </div>
-          {selectionPopover.translation && (
-            <div className="whitespace-pre-wrap rounded-lg border border-line bg-card p-2 text-[11px] text-ink-2">
-              {selectionPopover.translation}
+          {!canTranslate && <span className="text-ink-2">连接云端模型或配置 BYOK 后可翻译。</span>}
+          {(selection.translation || selection.error) && (
+            <div
+              role="status"
+              className="whitespace-pre-wrap break-words rounded-lg border border-line bg-card p-2 text-ink"
+            >
+              {selection.translation || selection.error}
             </div>
           )}
         </div>
       )}
 
-      {/* 主体三栏：目录树 + 阅读画布 + 抗幻觉问答溯源 */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         {effectiveShowToc && (
-          <aside className="zhicheng-card flex flex-col gap-3 lg:col-span-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-ink">章节目录树</span>
-              <span className="text-[11px] text-ink-3 tabular-nums">{activePaper.outline.length} 项</span>
-            </div>
-            {activePaper.outline.length === 0 ? (
-              <p className="m-0 text-[11px] text-ink-3">未识别到编号标题，可直接在阅读区翻页。</p>
-            ) : (
-              <div className="ml-1 flex max-h-64 flex-col gap-0.5 overflow-y-auto border-l border-line pr-1">
-                {activePaper.outline.map((node) => {
-                  const isActiveHeading = currentPage === node.page && viewMode === 'document';
-                  return (
-                    <button
-                      key={node.id}
-                      type="button"
-                      onClick={() => {
-                        setViewMode('document');
-                        setCurrentPage(node.page);
-                      }}
-                      style={{ paddingLeft: `${(node.level - 1) * 10 + 10}px` }}
-                      className={`-ml-px flex items-center justify-between rounded-r-lg border-l-2 py-1.5 pr-2 text-left text-[11px] transition-colors duration-150 ${
-                        isActiveHeading
-                          ? 'border-teal bg-teal-wash/50 font-semibold text-teal'
-                          : 'border-transparent text-ink-2 hover:border-line-strong hover:bg-bg-soft/70 hover:text-ink'
-                      }`}
-                    >
-                      <span className="truncate">{node.title}</span>
-                      <span className="ml-1 shrink-0 font-mono text-[10px] text-ink-3 tabular-nums">
-                        P.{node.page}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+          <aside className="zhicheng-card flex min-w-0 flex-col gap-2 lg:col-span-2">
+            <h2 className="m-0 text-sm font-bold text-ink">章节目录</h2>
+            {activePaper.outline.length === 0 && (
+              <p className="m-0 text-xs text-ink-3">未识别到编号章节。</p>
             )}
-
+            <div className="flex max-h-48 flex-col gap-1 overflow-y-auto">
+              {activePaper.outline.map((node) => (
+                <button
+                  key={node.id}
+                  type="button"
+                  onClick={() => jumpPage(node.page)}
+                  className="flex justify-between gap-2 rounded-lg px-2 py-1 text-left text-xs text-ink hover:bg-bg-soft"
+                  style={{ paddingLeft: Math.max(0, node.level - 1) * 10 + 8 }}
+                >
+                  <span>{node.title}</span>
+                  <span className="shrink-0 text-ink-3">{readingLabel(node.page)}</span>
+                </button>
+              ))}
+            </div>
             {activePaper.captions.length > 0 && (
-              <div className="border-t border-line pt-2.5">
-                <div className="mb-1.5 text-xs font-bold text-ink">
-                  图表索引 ({activePaper.captions.length})
-                </div>
-                <div className="flex max-h-40 flex-col gap-1 overflow-y-auto">
-                  {activePaper.captions.map((cap, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => {
-                        setViewMode('document');
-                        setCurrentPage(cap.page);
-                      }}
-                      className="rounded-lg bg-bg-soft px-2 py-1.5 text-left text-[11px] text-ink-2 hover:text-ink"
-                    >
-                      <strong className="text-teal">{cap.label}</strong> (P.{cap.page})：{cap.caption.slice(0, 44)}
-                    </button>
-                  ))}
-                </div>
+              <div className="flex max-h-40 flex-col gap-1 overflow-y-auto border-t border-line pt-2">
+                <h3 className="m-0 text-xs font-bold text-ink">图表索引</h3>
+                {activePaper.captions.map((caption, index) => (
+                  <button
+                    key={index}
+                    type="button"
+                    onClick={() => jumpPage(caption.page)}
+                    className="rounded-lg px-2 py-1 text-left text-xs text-ink-2 hover:bg-bg-soft"
+                  >
+                    {caption.label} · {readingLabel(caption.page)} · {caption.caption.slice(0, 55)}
+                  </button>
+                ))}
               </div>
             )}
           </aside>
         )}
 
-        {/* 中央阅读区 */}
         <section
-          onMouseUp={handleTextSelection}
-          className={`zhicheng-card flex flex-col gap-3 ${
-            focusMode ? 'lg:col-span-8' : effectiveShowToc ? 'lg:col-span-5' : 'lg:col-span-7'
-          }`}
+          className={
+            'zhicheng-card flex min-w-0 flex-col gap-3 ' +
+            (effectiveShowToc ? 'lg:col-span-7' : 'lg:col-span-9')
+          }
         >
-          {/* 阅读进度条 */}
-          <div className="flex items-center gap-2.5">
-            <div
-              role="progressbar"
-              aria-label="阅读进度"
-              aria-valuenow={currentPage}
-              aria-valuemin={1}
-              aria-valuemax={Math.max(1, activePaper.pageCount)}
-              className="h-1 flex-1 overflow-hidden rounded-full bg-bg-soft"
-            >
-              <div
-                className="h-full rounded-full bg-teal transition-all duration-150"
-                style={{
-                  width: `${Math.min(
-                    100,
-                    Math.round((currentPage / Math.max(1, activePaper.pageCount)) * 100),
-                  )}%`,
-                }}
-              />
-            </div>
-            <span className="shrink-0 font-mono text-[10px] text-ink-3 tabular-nums">
-              {Math.min(100, Math.round((currentPage / Math.max(1, activePaper.pageCount)) * 100))}%
-            </span>
-          </div>
+          {loadingPages && (
+            <p role="status" className="m-0 text-xs text-ink-2">
+              正在加载文献原文…
+            </p>
+          )}
+          {!loadingPages && !availableTextPages && (
+            <p role="status" className="m-0 text-xs text-ink-2">
+              未找到可读文本。可查看 PDF 原件或重新解析。
+            </p>
+          )}
           {viewMode === 'bilingual' ? (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm font-bold text-ink">双语对照 · 划词直译与 [n] 跳转</span>
-                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-ink-2">
-                  <input
-                    type="checkbox"
-                    checked={syncScroll}
-                    onChange={(e) => setSyncScroll(e.target.checked)}
-                  />
-                  双栏同步滚动
-                </label>
-              </div>
-
-              <div
-                className="overflow-x-auto rounded-xl border border-line bg-bg-soft p-2.5 text-center"
-                dangerouslySetInnerHTML={{ __html: formulaHtml }}
-              />
-
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div
-                  ref={enPaneRef}
-                  onScroll={() => handleSyncScroll('en')}
-                  className="flex max-h-80 flex-col gap-2 overflow-y-auto pr-1"
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={
+                    !canTranslate || busy || !paragraphs.length || completed === paragraphs.length
+                  }
+                  className={buttonClass}
+                  onClick={() =>
+                    void translateParagraphs(
+                      paragraphs.filter((block) => !translations[block.index]),
+                      true,
+                    )
+                  }
                 >
-                  <div className="sticky top-0 bg-card/95 py-0.5 text-[11px] font-semibold text-ink-3">
-                    英文原文（划词可翻译/追问）
-                  </div>
-                  {bilingual.map((b) => (
-                    <div
-                      key={b.index}
-                      className={`rounded-xl border border-line bg-bg-soft p-2.5 text-ink ${
-                        focusMode ? 'text-[13.5px] leading-[1.75]' : 'text-xs leading-relaxed'
-                      }`}
-                    >
-                      <p className="m-0">{b.en}</p>
-                      {b.refNums.length > 0 && (
-                        <div className="mt-1.5 flex flex-wrap gap-1">
-                          {b.refNums.map((num) => (
-                            <button
-                              key={num}
-                              type="button"
-                              onClick={() => setSelectedRefNum(num)}
-                              className={
-                                selectedRefNum === num
-                                  ? 'rounded-full bg-teal px-2 py-0.5 text-[10px] font-semibold text-cta-ink'
-                                  : 'rounded-full border border-line bg-card px-2 py-0.5 text-[10px] text-teal'
-                              }
-                            >
-                              [{num}]
-                            </button>
-                          ))}
-                        </div>
+                  {isDemo
+                    ? '翻译全部节选'
+                    : abstractOnly
+                      ? '翻译摘要'
+                      : completed > 0 && completed < paragraphs.length
+                        ? '继续全文翻译'
+                        : '全文翻译'}
+                </button>
+                {busy && (
+                  <button
+                    type="button"
+                    className={buttonClass}
+                    onClick={() => documentController.current?.abort()}
+                  >
+                    停止翻译
+                  </button>
+                )}
+                <span role="status" className="text-xs text-ink-2">
+                  已完成 {completed} / {paragraphs.length} 段
+                </span>
+              </div>
+              {paragraphs.length > 0 && (
+                <progress
+                  aria-label="段落翻译进度"
+                  max={paragraphs.length}
+                  value={completed}
+                  className="h-1.5 w-full accent-teal"
+                />
+              )}
+              {activePaper.hasBinary && !loadingPages && availableTextPages < pageCount && (
+                <p className="m-0 text-xs text-ink-2">
+                  共 {pageCount} 页，其中 {availableTextPages} 页有可翻译的提取文本。
+                </p>
+              )}
+              <p className="m-0 text-xs text-ink-2">
+                {canTranslate
+                  ? '翻译会将所选原文发送到已配置的模型。'
+                  : '原文可离线阅读。翻译需要连接云端模型或配置 BYOK。'}
+              </p>
+              {translationStatus && (
+                <p role="status" className="m-0 text-xs text-ink-2">
+                  {translationStatus}
+                </p>
+              )}
+              <div
+                ref={paperTextRef}
+                className="flex max-h-[68vh] flex-col gap-2 overflow-y-auto scroll-smooth pr-1"
+              >
+                {paragraphs.map((block) => (
+                  <article
+                    key={block.index}
+                    id={domId + '-paragraph-' + block.index}
+                    tabIndex={-1}
+                    aria-label={readingLabel(block.page) + '，段落 ' + (block.index + 1)}
+                    className="grid min-w-0 gap-2 rounded-lg focus:ring-2 focus:ring-teal sm:grid-cols-2"
+                  >
+                    <div className={paragraphClass}>
+                      <div className="mb-1 select-none text-[10px] font-medium text-ink-3">
+                        {readingLabel(block.page)} · 原文
+                      </div>
+                      {renderLinkedText(block.text, block)}
+                    </div>
+                    <div className={paragraphClass}>
+                      <div className="mb-1 select-none text-[10px] font-medium text-ink-3">
+                        {translationTarget(block.text) === 'zh' ? '中文译文' : '英文译文'}
+                      </div>
+                      {translations[block.index] ? (
+                        renderLinkedText(translations[block.index]!, block)
+                      ) : translating.includes(block.index) ? (
+                        <span className="text-xs text-ink-3">正在翻译此段…</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className={buttonClass}
+                          disabled={busy || !canTranslate}
+                          onClick={() => void translateParagraphs([block], false)}
+                        >
+                          翻译此段
+                        </button>
                       )}
                     </div>
-                  ))}
-                </div>
-
-                <div
-                  ref={zhPaneRef}
-                  onScroll={() => handleSyncScroll('zh')}
-                  className="flex max-h-80 flex-col gap-2 overflow-y-auto pr-1"
-                >
-                  <div className="sticky top-0 bg-card/95 py-0.5 text-[11px] font-semibold text-ink-3">
-                    中文精译与要点对照
-                  </div>
-                  {bilingual.map((b) => (
-                    <div
-                      key={b.index}
-                      className={`rounded-xl border border-line bg-bg-soft p-2.5 text-ink-2 ${
-                        focusMode ? 'text-[13.5px] leading-[1.75]' : 'text-xs leading-relaxed'
-                      }`}
-                    >
-                      {b.zh}
-                    </div>
-                  ))}
-                </div>
+                  </article>
+                ))}
               </div>
-
-              <div className="border-t border-line pt-2.5">
-                <div className="mb-2 text-xs font-bold text-ink">
+              <div className="border-t border-line pt-2">
+                <h2 className="mb-2 text-sm font-bold text-ink">
                   参考文献 ({refIndex.references.length})
-                </div>
-                {refIndex.references.length === 0 ? (
-                  <p className="m-0 text-xs text-ink-3">当前文献未检测到标准 [n] 参考文献段落。</p>
-                ) : (
-                  <div className="flex max-h-44 flex-col gap-1.5 overflow-y-auto">
-                    {refIndex.references.map((ref) => {
-                      const occs = refIndex.byRefNum[ref.num] ?? [];
-                      const active = selectedRefNum === ref.num;
-                      return (
+                </h2>
+                {!refIndex.references.length && (
+                  <p className="m-0 text-xs text-ink-3">未检测到编号参考文献。</p>
+                )}
+                <div className="flex max-h-60 flex-col gap-2 overflow-y-auto pr-1">
+                  {refIndex.references.map((ref) => (
+                    <article
+                      key={ref.num}
+                      id={domId + '-reference-' + ref.num}
+                      tabIndex={-1}
+                      aria-label={'参考文献 ' + ref.num}
+                      className={
+                        'rounded-lg border p-2 text-xs text-ink ' +
+                        (selectedRefNum === ref.num
+                          ? 'border-teal bg-teal-wash'
+                          : 'border-line bg-bg-soft')
+                      }
+                    >
+                      <p className="m-0">
+                        [{ref.num}] {ref.raw}
+                      </p>
+                      {selectedRefNum === ref.num && returnParagraph !== null && (
                         <button
-                          key={ref.num}
                           type="button"
-                          onClick={() => setSelectedRefNum(ref.num)}
-                          className={
-                            active
-                              ? 'rounded-xl border border-teal bg-teal-wash/40 p-2.5 text-left text-xs'
-                              : 'rounded-xl border border-line bg-bg-soft p-2.5 text-left text-xs'
+                          className="my-1 text-xs font-semibold text-teal underline"
+                          onClick={() =>
+                            setScrollTarget({ kind: 'paragraph', index: returnParagraph })
                           }
                         >
-                          <div className="font-medium text-ink">
-                            [{ref.num}] {ref.raw}
-                          </div>
-                          {active &&
-                            occs.map((o) => (
-                              <div key={o.id} className="mt-1 text-teal">
-                                P.{o.page} · {o.sentence}
-                              </div>
-                            ))}
+                          返回引用段落
                         </button>
-                      );
-                    })}
-                  </div>
-                )}
+                      )}
+                      {refIndex.byRefNum[ref.num]?.map((occurrence) => (
+                        <button
+                          key={occurrence.id}
+                          type="button"
+                          className="mt-1 block w-full break-words text-left text-xs text-teal underline"
+                          onClick={() =>
+                            setScrollTarget({ kind: 'paragraph', index: occurrence.paragraphIndex })
+                          }
+                        >
+                          {readingLabel(occurrence.page)} · {occurrence.sentence}
+                        </button>
+                      ))}
+                    </article>
+                  ))}
+                </div>
               </div>
             </>
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={currentPage <= 1}
-                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-xs text-ink transition-colors duration-150 hover:border-line-strong disabled:opacity-40"
-                  >
-                    <kbd className="sw-kbd">←</kbd>
-                    <span>上一页</span>
-                  </button>
-                  <span className="text-xs text-ink-2 tabular-nums">
-                    第 {currentPage} / {Math.max(1, activePaper.pageCount)} 页
-                  </span>
-                  <button
-                    type="button"
-                    disabled={currentPage >= Math.max(1, activePaper.pageCount)}
-                    onClick={() => setCurrentPage((p) => Math.min(Math.max(1, activePaper.pageCount), p + 1))}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-bg-soft px-2.5 py-1 text-xs text-ink transition-colors duration-150 hover:border-line-strong disabled:opacity-40"
-                  >
-                    <span>下一页</span>
-                    <kbd className="sw-kbd">→</kbd>
-                  </button>
-                </div>
-
-                {activePaper.hasBinary && (
-                  <div className="flex items-center gap-1 text-[11px]">
-                    {[1, 1.25, 1.5].map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => setPdfScale(s)}
-                        className={
-                          pdfScale === s
-                            ? 'rounded bg-cta px-2 py-0.5 font-semibold text-cta-ink'
-                            : 'rounded border border-line bg-bg-soft px-2 py-0.5 text-ink-2'
-                        }
-                      >
-                        {Math.round(s * 100)}%
-                      </button>
-                    ))}
-                  </div>
-                )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={currentPage <= 1}
+                  onClick={() => jumpPage(currentPage - 1)}
+                  className={buttonClass}
+                >
+                  {isDemo ? '上一节' : '上一页'}
+                </button>
+                <span className="text-xs text-ink-2">
+                  {readingLabel(currentPage)}
+                  {abstractOnly ? '' : ' / ' + pageCount}
+                </span>
+                <button
+                  type="button"
+                  disabled={currentPage >= pageCount}
+                  onClick={() => jumpPage(currentPage + 1)}
+                  className={buttonClass}
+                >
+                  {isDemo ? '下一节' : '下一页'}
+                </button>
+                {activePaper.hasBinary &&
+                  [1, 1.25, 1.5].map((scale) => (
+                    <button
+                      key={scale}
+                      type="button"
+                      aria-pressed={pdfScale === scale}
+                      onClick={() => setPdfScale(scale)}
+                      className={buttonClass}
+                    >
+                      {Math.round(scale * 100)}%
+                    </button>
+                  ))}
               </div>
-
               {activePaper.hasBinary && (
-                <div className="flex flex-col gap-1.5">
-                  {pdfStatus && <span className="text-[11px] text-ink-3">{pdfStatus}</span>}
-                  <div className="relative max-h-[440px] overflow-auto rounded-xl border border-line bg-bg p-2">
-                    {/* Framer-Style Translucent Floating PDF Canvas Pill Toolbar */}
-                    <div className="sticky top-1.5 z-10 mx-auto mb-2 flex w-fit flex-wrap items-center gap-1.5 rounded-full border border-line-field bg-card/85 px-2.5 py-1 text-[11px] shadow-card backdrop-blur-md">
-                      <button
-                        type="button"
-                        disabled={currentPage <= 1}
-                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                        aria-label="画布上一页"
-                        className="rounded-full px-2 py-0.5 text-ink transition-colors hover:bg-bg-soft disabled:opacity-35"
-                      >
-                        ←
-                      </button>
-                      <span className="font-mono text-[10.5px] font-medium text-ink tabular-nums">
-                        P.{currentPage} / {Math.max(1, activePaper.pageCount)}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={currentPage >= Math.max(1, activePaper.pageCount)}
-                        onClick={() =>
-                          setCurrentPage((p) => Math.min(Math.max(1, activePaper.pageCount), p + 1))
-                        }
-                        aria-label="画布下一页"
-                        className="rounded-full px-2 py-0.5 text-ink transition-colors hover:bg-bg-soft disabled:opacity-35"
-                      >
-                        →
-                      </button>
-                      <span aria-hidden="true" className="mx-0.5 h-3 w-px bg-line-field" />
-                      {[1, 1.25, 1.5].map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() => setPdfScale(s)}
-                          className={
-                            pdfScale === s
-                              ? 'rounded-full bg-cta px-2 py-0.5 font-mono text-[10px] font-semibold text-cta-ink tabular-nums'
-                              : 'rounded-full px-2 py-0.5 font-mono text-[10px] text-ink-2 tabular-nums transition-colors hover:bg-bg-soft hover:text-ink'
-                          }
-                        >
-                          {Math.round(s * 100)}%
-                        </button>
-                      ))}
-                    </div>
-                    <canvas ref={canvasRef} className="mx-auto block max-w-full rounded" />
-                  </div>
-                </div>
-              )}
-
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-[11px] text-ink-3">
-                  <span>第 {currentPageObj.num} 页原文行</span>
-                  {highlightedLine && highlightedLine.page === currentPageObj.num && (
-                    <span className="text-gold-ink tabular-nums">
-                      已命中第 {highlightedLine.lineIdx + 1} 行 ({highlightedLine.matchType})
+                <>
+                  {pdfStatus && (
+                    <span role="status" className="text-xs text-ink-3">
+                      {pdfStatus}
                     </span>
                   )}
-                </div>
+                  <div className="max-h-[440px] overflow-auto rounded-xl border border-line bg-bg p-2">
+                    <canvas ref={canvasRef} className="mx-auto block max-w-full rounded" />
+                  </div>
+                </>
+              )}
+              {evidenceNotice && (
+                <p role="status" className="m-0 text-xs text-ink-2">
+                  {evidenceNotice}
+                </p>
+              )}
+              {currentPageObj && (
                 <div
-                  className={`flex max-h-80 flex-col gap-1 overflow-y-auto rounded-xl border border-line bg-bg-soft p-3 ${
-                    focusMode ? 'text-[13.5px] leading-[1.75]' : 'text-xs leading-relaxed'
-                  }`}
+                  ref={paperTextRef}
+                  className="flex max-h-80 flex-col gap-1 overflow-y-auto rounded-xl border border-line bg-bg-soft p-3 text-xs"
                 >
-                  {(currentPageObj.lines && currentPageObj.lines.length > 0
-                    ? currentPageObj.lines
-                    : currentPageObj.text.split(/\r?\n/).map((str) => ({ str, x: 0, y: 0 }))
-                  ).map((line, lineIdx) => {
-                    const isHit =
-                      highlightedLine !== null &&
-                      highlightedLine.page === currentPageObj.num &&
-                      highlightedLine.lineIdx === lineIdx;
-                    const key = `${currentPageObj.num}-${lineIdx}`;
+                  {currentPageObj.lines.map((line, index) => {
+                    const hit =
+                      highlightedLine?.page === currentPage && highlightedLine.lineIdx === index;
                     return (
                       <div
-                        key={key}
-                        ref={(el) => {
-                          lineRefs.current[key] = el;
-                        }}
+                        key={index}
+                        tabIndex={-1}
+                        id={domId + '-line-' + currentPage + '-' + index}
+                        aria-current={hit ? 'location' : undefined}
                         className={
-                          isHit
-                            ? 'rounded-md bg-gold-wash px-2 py-1 text-ink ring-1 ring-gold'
-                            : 'rounded-md px-2 py-0.5 text-ink-2 hover:bg-surface-hover/60'
+                          'break-words rounded-md px-2 py-1 ' +
+                          (hit ? 'bg-gold-wash text-ink ring-1 ring-gold' : 'text-ink-2')
                         }
                       >
-                        <span className="mr-2 select-none font-mono text-[10px] text-ink-3 tabular-nums">
-                          {lineIdx + 1}
-                        </span>
-                        <span>{line.str}</span>
+                        <span className="mr-2 select-none font-mono text-ink-3">{index + 1}</span>
+                        {line.str}
                       </div>
                     );
                   })}
                 </div>
-              </div>
+              )}
             </>
           )}
         </section>
 
-        {/* 右侧：抗幻觉 RAG 问答与行级溯源 */}
-        <section
-          className={`zhicheng-card flex flex-col gap-3 ${
-            focusMode ? 'lg:col-span-4' : effectiveShowToc ? 'lg:col-span-4' : 'lg:col-span-5'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-bold text-ink">原文溯源问答</span>
-            <div className="flex gap-1 text-[10px]">
-              <button
-                type="button"
-                onClick={() => setSearchScope('current')}
-                className={
-                  searchScope === 'current'
-                    ? 'rounded-full bg-cta px-2.5 py-0.5 font-semibold text-cta-ink'
-                    : 'rounded-full border border-line bg-bg-soft px-2.5 py-0.5 text-ink-2'
-                }
-              >
-                当前文献
-              </button>
-              <button
-                type="button"
-                onClick={() => setSearchScope('all')}
-                className={
-                  searchScope === 'all'
-                    ? 'rounded-full bg-cta px-2.5 py-0.5 font-semibold text-cta-ink'
-                    : 'rounded-full border border-line bg-bg-soft px-2.5 py-0.5 text-ink-2'
-                }
-              >
-                全库 ({papers.length}篇)
-              </button>
-            </div>
+        <section className="zhicheng-card flex min-w-0 flex-col gap-3 lg:col-span-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="m-0 text-sm font-bold text-ink">原文溯源问答</h2>
+            <button
+              type="button"
+              className={buttonClass}
+              onClick={() => setSearchScope(searchScope === 'current' ? 'all' : 'current')}
+            >
+              {searchScope === 'current' ? '当前文献' : '全库'}
+            </button>
           </div>
-
           <input
             aria-label="向文献库提问"
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="输入问题，例如：BLEU score / self-attention complexity…"
-            className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"
+            onChange={(event) => setQuestion(event.target.value)}
+            placeholder="输入问题以检索原文"
+            className="min-w-0 rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"
           />
-
-          <div className="rounded-xl border border-line bg-bg-soft p-3 text-xs leading-relaxed">
-            <div className="mb-1.5 flex items-center justify-between">
-              <span className="font-semibold text-ink">检索结论</span>
-              <span className={ragResult.refusedDueToInsufficientEvidence ? 'text-warn' : 'text-ok-ink'}>
+          {ragResult && (
+            <div className="rounded-xl border border-line bg-bg-soft p-3 text-xs leading-relaxed">
+              <strong className="text-ink">
+                {ragResult.refusedDueToInsufficientEvidence ? '证据不足' : '检索结论'}
+              </strong>
+              <p className="mb-0 whitespace-pre-wrap break-words text-ink-2">
                 {ragResult.refusedDueToInsufficientEvidence
-                  ? '证据不足已拒答'
-                  : `可信度 ${(ragResult.audit.groundednessScore * 100).toFixed(0)}%`}
-              </span>
-            </div>
-            <pre className="m-0 whitespace-pre-wrap font-sans text-ink-2">{ragResult.answer}</pre>
-          </div>
-
-          {ragResult.hits.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              {ragResult.hits.slice(0, 3).map((hit) => (
-                <button
-                  key={hit.chunk.id}
-                  type="button"
-                  onClick={() => {
-                    if (hit.chunk.paperId !== activePaper.id) {
-                      setActivePaperId(hit.chunk.paperId);
-                    }
-                    handleLocateEvidence(hit.chunk.text.slice(0, 90), hit.chunk.pageStart);
-                  }}
-                  className="rounded-xl border border-line bg-bg-soft p-2.5 text-left text-[11px] transition hover:border-gold/50 hover:bg-surface-hover/50"
-                >
-                  <div className="flex items-center justify-between font-semibold text-teal">
-                    <span>
-                      [P.{hit.chunk.pageStart} · {hit.chunk.section}]
-                    </span>
-                    <span className="text-[10px] text-gold-ink">定位原文行 →</span>
-                  </div>
-                  <p className="mt-1 mb-0 line-clamp-2 text-ink-2">{hit.chunk.text}</p>
-                </button>
-              ))}
+                  ? ragResult.answer
+                  : '在所选范围内匹配到 ' + ragResult.hits.length + ' 条原文片段。'}
+              </p>
             </div>
           )}
-
-          <div className="border-t border-line pt-2.5">
-            <div className="mb-1.5 text-xs font-bold text-ink">数值幻觉核验沙盒</div>
+          {ragResult?.hits.slice(0, 3).map(({ chunk }) => {
+            const paper = papers.find((item) => item.id === chunk.paperId);
+            return (
+              <button
+                key={chunk.id}
+                type="button"
+                onClick={() =>
+                  openCitationInReader({
+                    paperId: chunk.paperId,
+                    page: chunk.pageStart,
+                    snippet: chunk.text.slice(0, 120),
+                  })
+                }
+                className="rounded-xl border border-line bg-bg-soft p-2.5 text-left text-xs text-ink-2 hover:border-teal"
+              >
+                <strong className="block text-teal">
+                  {paper?.title} ·{' '}
+                  {paper?.source === 'demo'
+                    ? '节选 ' + chunk.pageStart
+                    : paper?.source === 'arxiv' && !paper.hasBinary
+                      ? '摘要'
+                      : '第 ' + chunk.pageStart + ' 页'}{' '}
+                  · 定位原文
+                </strong>
+                <span className="mt-1 block line-clamp-2">{chunk.text}</span>
+              </button>
+            );
+          })}
+          <label className="flex flex-col gap-2 border-t border-line pt-2 text-xs text-ink">
+            核验论断中的数字
             <textarea
               rows={2}
               value={customClaim}
-              onChange={(e) => setCustomClaim(e.target.value)}
-              className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 text-xs text-ink"
+              onChange={(event) => setCustomClaim(event.target.value)}
+              placeholder="先检索证据，再输入待核验的论断"
+              className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5"
             />
-            <div className="mt-2 text-xs">
-              <span
-                className={
-                  hallucinationAudit.verdict === 'grounded'
-                    ? 'font-semibold text-ok-ink'
-                    : 'font-semibold text-danger'
-                }
-              >
-                {hallucinationAudit.verdict === 'grounded'
-                  ? '全部数字可在原文核实'
-                  : `拦截未证实数字：${hallucinationAudit.unverifiedNumbers.join(', ')}`}
-              </span>
-            </div>
-          </div>
+          </label>
+          {hallucinationAudit && (
+            <span className="text-xs text-ink-2">
+              {hallucinationAudit.unverifiedNumbers.length
+                ? '未证实的数字：' + hallucinationAudit.unverifiedNumbers.join('、')
+                : '所检索的片段未发现可疑数字。'}
+            </span>
+          )}
         </section>
       </div>
     </div>
