@@ -521,6 +521,9 @@ function CitationCanvas({
               const onPath = Boolean(path?.includes(node.id));
               const dimmed = !selectedHere && !onPath && (path || (hasSearch && !match));
               const caption = captionFor(node);
+              // Budget for emphasized Latin aliases at the narrow pane's 11px size.
+              // Use the actual slot; a taller pane can change the number of columns.
+              const tightAlias = example && network && pos.labelWidth < caption.length * 5.8;
               const atHop = hop?.from === node.id || hop?.to === node.id;
               const color = ORBIT_COLORS[node.community] ?? ORBIT_COLORS[4];
               const neighbor = !path && links.has(node.id);
@@ -630,7 +633,9 @@ function CitationCanvas({
                     height="22"
                     y={pos.r + 5}
                   >
-                    <div className="sw-net-label">{caption}</div>
+                    <div className="sw-net-label" data-tight-alias={tightAlias || undefined}>
+                      {caption}
+                    </div>
                   </foreignObject>
                 </g>
               );

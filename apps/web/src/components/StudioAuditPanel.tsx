@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ArrowRight, MessagesSquare } from 'lucide-react';
 import '../styles/studio-tools.css';
 import type { ResearchAntibody } from '@scholarweave/research-engine';
@@ -163,6 +163,13 @@ function AuditPrompt({ audit }: { audit: PromptAuditRecord }) {
   );
 }
 
+// Show scope, not a promise of recall: matching also depends on this turn's evidence.
+function ruleSummary({ source, scope, rubricScore }: ResearchAntibody) {
+  if (source === 'seed') return `内置 · 评分 ${rubricScore}`;
+  if (scope) return `限关联文献 · 评分 ${rubricScore}`;
+  return '未关联文献 · 不参与问答';
+}
+
 export function StudioAuditPanel() {
   const { papers } = useLibrary();
   const {
@@ -187,6 +194,7 @@ export function StudioAuditPanel() {
     setResearchProfile,
   } = useRuntime();
 
+  const manualRuleHint = useId();
   const [newTrigger, setNewTrigger] = useState('');
   const [newAvoid, setNewAvoid] = useState('');
   const [newPrescription, setNewPrescription] = useState('');
@@ -556,8 +564,8 @@ export function StudioAuditPanel() {
         <div className="flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2">
             <span className="text-ink-2">
-              拦截未证实数字或虚假引用后自动蒸馏因果规则，并在后续推理前注入{' '}
-              <code>&lt;immune_memory&gt;</code>。
+              共 {antibodies.length}{' '}
+              条，实际调用见「审计」。开启记忆并找到证据时，问答会按关键词匹配规则，也可能从拦截结果中生成新规则。
             </span>
             <button
               type="button"
@@ -569,7 +577,11 @@ export function StudioAuditPanel() {
           </div>
 
           <div className="grid grid-cols-1 gap-2 rounded-2xl bg-surface-1 p-3 sm:grid-cols-3">
+            <p id={manualRuleHint} className="col-span-full text-xs text-ink-2">
+              手动添加的规则仅供本地查阅，不参与问答。
+            </p>
             <input
+              aria-describedby={manualRuleHint}
               value={newTrigger}
               onChange={(e) => setNewTrigger(e.target.value)}
               placeholder="触发关键词（空格或逗号分隔）"
@@ -590,6 +602,7 @@ export function StudioAuditPanel() {
               />
               <button
                 type="button"
+                aria-describedby={manualRuleHint}
                 onClick={handleAddAntibody}
                 className="shrink-0 rounded-xl bg-cta px-3 py-1.5 text-[11px] font-semibold text-cta-ink hover:bg-cta-hover"
               >
@@ -607,8 +620,8 @@ export function StudioAuditPanel() {
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono text-[11px] font-semibold text-ink">{ab.id}</span>
-                    <span className="rounded-full bg-gold-wash px-2 py-0.5 text-[10px] font-medium text-gold-ink tabular-nums">
-                      评分 {ab.rubricScore}
+                    <span className="rounded-full bg-gold-wash px-2 py-0.5 text-[12px] font-medium text-gold-ink tabular-nums">
+                      {ruleSummary(ab)}
                     </span>
                     <span className="text-[11px] text-ink-3">{ab.triggers.join(' / ')}</span>
                   </div>

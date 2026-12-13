@@ -640,6 +640,10 @@
     padding-inline: 1px;
     letter-spacing: -0.015em;
   }
+  .sw-net-frame[data-network='true'] .sw-net-label[data-tight-alias] {
+    padding-inline: 0;
+    letter-spacing: -0.06em;
+  }
 }
 @container (max-width:620px) {
   .net-switch {

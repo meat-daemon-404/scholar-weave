@@ -48,3 +48,37 @@ test('clearing a graph query lets the keyboard locate the next paper without a c
   await expect(layout).toBeFocused();
   expect(requests).toEqual([]);
 });
+
+test('narrow example graph keeps emphasized aliases intact before search', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/');
+  await page.getByRole('button', { name: '图谱', exact: true }).click();
+  await page.getByRole('button', { name: '查看示例图谱' }).click();
+  const chart = page.getByLabel('可滚动引用图谱');
+  const labels = chart.locator('.sw-net-label');
+  await expect(labels).toHaveCount(22);
+  const flash = chart.getByRole('button', { name: /^FlashAttention:/ });
+  await expect(flash).toHaveAttribute('data-adjacent', 'true');
+
+  // The five-column layout reaches a narrower slot just before switching to four.
+  for (const height of [640, 651]) {
+    await page.setViewportSize({ width: 320, height });
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      );
+    });
+    await expect
+      .poll(() =>
+        labels.evaluateAll((items) =>
+          items
+            .filter((item) => item.scrollWidth > item.clientWidth)
+            .map((item) => item.textContent),
+        ),
+      )
+      .toEqual([]);
+  }
+  await flash.getByText('FlashAttention', { exact: true }).click();
+  await expect(flash).toHaveAttribute('aria-pressed', 'true');
+});

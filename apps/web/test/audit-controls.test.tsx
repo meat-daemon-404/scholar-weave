@@ -119,3 +119,44 @@ it('seeds once, preserves deletions including the last rule, and still allows ex
   fireEvent.click(button('恢复默认'));
   expect(rules()).toHaveLength(n);
 });
+
+it('explains the manual rule boundary before adding and after reopening the library', () => {
+  const view = open();
+  fireEvent.click(button(/^免疫库/));
+  expect(button('添加')).toHaveAccessibleDescription('手动添加的规则仅供本地查阅，不参与问答。');
+  expect(screen.queryByText('未关联文献 · 不参与问答')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByPlaceholderText(/触发关键词/), { target: { value: 'Transformer' } });
+  fireEvent.change(screen.getByPlaceholderText(/避坑行为/), { target: { value: '忽略结构' } });
+  fireEvent.change(screen.getByPlaceholderText('标准处方'), {
+    target: { value: '逐条核对网络结构' },
+  });
+  fireEvent.click(button('添加'));
+  const check = () => {
+    expect(screen.getByText('未关联文献 · 不参与问答')).toBeVisible();
+    expect(screen.getByText('Transformer')).toBeVisible();
+    expect(screen.queryByText(/评分 92/)).not.toBeInTheDocument();
+  };
+  check();
+  view.unmount();
+  open();
+  fireEvent.click(button(/^免疫库/));
+  check();
+});
+
+it('distinguishes built-in, paper-scoped and unscoped records without guessing from their IDs', () => {
+  const seed = SEED_RESEARCH_ANTIBODIES[0]!;
+  const derived = { ...seed, source: 'distilled', rubricScore: 88 };
+  const records = [
+    seed,
+    { ...derived, id: 'ab-custom-scoped', scope: 'other-paper' },
+    { ...derived, id: 'legacy', rubricScore: 89 },
+  ];
+  const key = 'sw_immune_antibodies_v2';
+  localStorage.setItem(key, JSON.stringify(records));
+  open();
+  fireEvent.click(button(/^免疫库/));
+  expect(screen.getByText(/内置 · 评分/)).toBeVisible();
+  expect(screen.getByText('限关联文献 · 评分 88')).toBeVisible();
+  expect(screen.getByText('未关联文献 · 不参与问答')).toBeVisible();
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual(records);
+});
