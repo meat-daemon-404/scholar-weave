@@ -1,8 +1,8 @@
 import { parsePdfInWorker } from '../lib/research-worker-client';
-import type { WorkspacePaper } from '../lib/workspace-store';
+import type { WorkspacePaperInput } from '../lib/workspace-store';
 
 export interface LoadedArxivPdfResult {
-  paperInput: Omit<WorkspacePaper, 'outline' | 'captions' | 'chunks' | 'addedAt'>;
+  paperInput: WorkspacePaperInput;
   storageBuf: ArrayBuffer;
   numPages: number;
   mathLines: number;
@@ -86,6 +86,7 @@ export async function fetchAndParseArxivPdf(
       pageCount: parsed.numPages,
       text: parsed.fullText,
       pages: parsed.pages,
+      outline: parsed.bookmarks,
       mathLines: parsed.mathLines,
       ocrPagesRun: parsed.ocrPagesRun,
       hasBinary: true,

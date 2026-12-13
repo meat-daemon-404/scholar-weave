@@ -4,10 +4,15 @@ import {
   planOcrPages,
   extractTableRows,
   type PdfPage,
+  type OutlineNode,
   type PdfTextLine,
 } from '@scholarweave/research-engine';
 
+import { startOcr } from './start-ocr';
+import { pdfOutline } from './pdf-outline';
+
 export interface ParsedPdfDocument {
+  bookmarks: OutlineNode[];
   numPages: number;
   pages: PdfPage[];
   fullText: string;
@@ -22,6 +27,7 @@ export interface ParsePdfOptions {
   enableOcr?: boolean;
   retry?: { page: number; previous: PdfPage[] };
   parsedPages?: PdfPage[];
+  bookmarks?: OutlineNode[];
   /** 若调用方无需保留返回后的 storageBuf（或自行持有原件），设为 false 可彻底省去 1 次缓冲区克隆 */
   retainStorageBuffer?: boolean;
   onProgress?: (msg: string) => void;
@@ -61,7 +67,7 @@ export async function parsePdfBuffer(
         continue;
       }
       if (p === 1 || p % 15 === 0 || p === maxPages) {
-        opts.onProgress?.(`正在解析 ${label} · 第 ${p} / ${doc.numPages} 页…`);
+        opts.onProgress?.(`正在解析 ${label} · 第 ${p} / ${maxPages} 页…`);
         await new Promise((r) => setTimeout(r, 0));
       }
       const page = await doc.getPage(p);
@@ -116,17 +122,16 @@ export async function parsePdfBuffer(
           });
 
       if (ocrTargets.length > 0) {
-        opts.onProgress?.(`检测到 ${ocrTargets.length} 个扫描页，启动本地 Tesseract OCR…`);
-        const { createWorker } = await import('tesseract.js');
-        const worker = await createWorker('eng').catch(() => null);
+        opts.onProgress?.(`准备本地 OCR · ${ocrTargets.length} 页文字较少，正在加载识别资源…`);
+        const worker = await startOcr(opts.onProgress);
         let completed = 0;
         try {
           for (const target of ocrTargets) {
             const original = parsedPages[target.page - 1];
             if (!original) continue;
-            opts.onProgress?.(`OCR ${++completed} / ${ocrTargets.length} · 第 ${target.page} 页`);
             original.ocrStatus = 'failed';
             if (!worker) continue;
+            opts.onProgress?.(`OCR ${++completed} / ${ocrTargets.length} · 第 ${target.page} 页`);
             try {
               const page = await doc.getPage(target.page);
               const viewport = page.getViewport({ scale: 1.5 });
@@ -173,6 +178,7 @@ export async function parsePdfBuffer(
     return {
       numPages: doc.numPages,
       pages: parsedPages,
+      bookmarks: opts.bookmarks ?? (await pdfOutline(doc, maxPages)),
       fullText: parsedPages.map((p) => p.text).join('\f'),
       mathLines,
       ocrPagesRun: parsedPages.filter((p) => p.ocrStatus === 'recognized').length,

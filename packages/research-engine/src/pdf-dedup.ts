@@ -8,6 +8,8 @@
  * - 超长教材（500+ 页）章节→页→段落分层分块 (hierarchicalChunk)
  */
 
+import { readerParagraphs } from './ref-jump';
+
 export interface PdfTextLine {
   str: string;
   x: number;
@@ -56,6 +58,8 @@ export interface VersionDiffHunk {
   section: string;
   v1Text?: string;
   v2Text?: string;
+  v1Page?: number;
+  v2Page?: number;
 }
 
 export interface PaperDedupResult {
@@ -64,6 +68,7 @@ export interface PaperDedupResult {
   baseArxivId?: string;
   titleSimilarity: number;
   textSimilarity: number;
+  sampled?: boolean;
   recommendedKeepId: string;
   hunks: VersionDiffHunk[];
   summary: {
@@ -146,13 +151,27 @@ function mergeColumnLines(items: PdfTextLine[]): PdfTextLine[] {
     let maxRight = -Infinity;
     let maxH = 0;
     let hasMath = false;
+    let previous: PdfTextLine | undefined;
 
     for (const part of row) {
       const piece = part.str.trim();
       if (!piece) continue;
+      // In typeset numbers the integer, decimal point and fraction can
+      // use three fonts. Join a split fraction only for touching glyphs;
+      // a real space after a sentence or a list number must survive.
+      const decimalContinuation =
+        previous?.w &&
+        previous.h &&
+        part.h &&
+        /\d\.$/.test(combined) &&
+        previous.str.endsWith('.') &&
+        /^\d/.test(part.str) &&
+        Math.abs(part.x - (previous.x + previous.w)) <= Math.min(previous.h, part.h) * 0.06 &&
+        Math.abs(part.y - previous.y) <= Math.min(previous.h, part.h) * 0.1;
+      previous = part;
       if (!combined) {
         combined = piece;
-      } else if (/^[,.;:!?%)}\]]/.test(piece) || combined.endsWith('-')) {
+      } else if (decimalContinuation || /^[,.;:!?%)}\]]/.test(piece) || combined.endsWith('-')) {
         combined = `${combined}${piece}`;
       } else {
         combined = `${combined} ${piece}`;
@@ -217,6 +236,17 @@ export function orderLines(lines: PdfTextLine[]): PdfTextLine[] {
   if (lines.length === 0) return [];
   if (lines.length < 6) {
     return mergeColumnLines(lines);
+  }
+  // Short line endings and full-width body lines can have disjoint centres
+  // even on a single-column page. Repeated wide rows through the page rule
+  // out a central gutter. A single full-width title above two columns does not.
+  const spanX =
+    Math.max(...lines.map((l) => l.x + (l.w ?? 0))) - Math.min(...lines.map((l) => l.x));
+  const wide = lines.filter((l) => (l.w ?? 0) > spanX * 0.55);
+  if (wide.length >= 3) {
+    const height = (rows: PdfTextLine[]) =>
+      Math.max(...rows.map((l) => l.y)) - Math.min(...rows.map((l) => l.y));
+    if (height(wide) >= height(lines) * 0.25) return mergeColumnLines(lines);
   }
   const centers = lines.map((l) => l.x + (l.w ?? 0) / 2);
   const minC = Math.min(...centers);
@@ -322,58 +352,68 @@ function normalizeForCompare(s: string): string {
     .trim();
 }
 
-function trigrams(s: string): Set<string> {
+function characterGrams(s: string, size = 3): Set<string> {
   const compact = normalizeForCompare(s).replace(/ /g, '');
   const set = new Set<string>();
-  if (compact.length < 3) {
+  if (compact.length < size) {
     if (compact) set.add(compact);
     return set;
   }
-  for (let i = 0; i <= compact.length - 3; i++) {
-    set.add(compact.slice(i, i + 3));
+  for (let i = 0; i <= compact.length - size; i++) {
+    set.add(compact.slice(i, i + size));
   }
   return set;
 }
 
 export function trigramJaccard(a: string, b: string): number {
-  const ta = trigrams(a);
-  const tb = trigrams(b);
-  if (!ta.size || !tb.size) return 0;
-  let inter = 0;
-  for (const t of ta) {
-    if (tb.has(t)) inter += 1;
-  }
-  return inter / (ta.size + tb.size - inter);
+  return jaccardFromSets(characterGrams(a), characterGrams(b));
 }
 
 interface TaggedParagraph {
+  page: number;
   section: string;
   text: string;
   norm: string;
 }
 
 function splitTaggedParagraphs(text: string): TaggedParagraph[] {
-  const blocks = text
-    .split(/\n{2,}/)
-    .map((b) => b.trim())
-    .filter(Boolean);
+  // PDF.js emits one newline per visual row and a form feed between
+  // pages. Use the reader's passage boundaries and preserve both page maps.
+  // Ignore a running page counter only when it recurs at the bottom of many
+  // pages. Keep every original line in the reader and in the retrieval index.
+  const pages = text.split('\f');
+  const bodies = pages.map((body, index) => {
+    const footer = /\r?\n[ \t]*(\d+)\s*$/.exec(body);
+    return footer?.[1] === String(index + 1) ? body.slice(0, footer.index) : body;
+  });
+  const counters = bodies.filter((body, i) => body !== pages[i]).length;
+  const blocks = readerParagraphs(
+    counters >= 3 && counters * 2 >= pages.length ? bodies.join('\f') : text,
+  );
   let currentSection = 'Front Matter';
   const out: TaggedParagraph[] = [];
-  for (const block of blocks) {
-    const firstLine = (block.split('\n')[0] ?? '').trim();
-    if (
-      /^(?:\d+(?:\.\d+)*\s+[A-Z\u4e00-\u9fa5]|#{1,4}\s+|Abstract|Introduction|Conclusion|References)/i.test(
-        firstLine,
-      ) &&
-      firstLine.length < 100
-    ) {
-      currentSection = firstLine.replace(/^#+\s*/, '');
+  for (const { text: block, page } of blocks) {
+    const lines = block.split('\n');
+    let start = 0;
+    const flush = (end: number) => {
+      if (end <= start) return;
+      const passage = lines.slice(start, end).join('\n');
+      out.push({
+        section: currentSection,
+        page,
+        text: passage,
+        // Keep signs, punctuation, case and digits when deciding if a passage is unchanged.
+        norm: passage.replace(/\s+/g, ' '),
+      });
+      start = end;
+    };
+    for (const [i, row] of lines.entries()) {
+      const title = row.trim();
+      if (!headingLevel(title)) continue;
+      flush(i);
+      currentSection = title.replace(/^#+\s*/, '');
     }
-    out.push({
-      section: currentSection,
-      text: block,
-      norm: normalizeForCompare(block),
-    });
+    flush(lines.length);
   }
   return out;
 }
@@ -604,10 +644,16 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
     };
   }
 
-  const textSimilarity =
-    paperA.text.length + paperB.text.length <= 80_000
-      ? Number(trigramJaccard(paperA.text, paperB.text).toFixed(4))
-      : Number(Math.max(fpCmp.sketchJaccard, fpCmp.simhashSim * 0.85).toFixed(4));
+  // SimHash admits candidates, but word frequencies alone can match a textbook to a paper.
+  // For long inputs compare actual five-character spans in bounded opening, middle and end samples.
+  const sampled = paperA.text.length + paperB.text.length > 80_000;
+  const overlap = sampled
+    ? jaccardFromSets(
+        characterGrams(sampleTextForFingerprint(paperA.text), 5),
+        characterGrams(sampleTextForFingerprint(paperB.text), 5),
+      )
+    : trigramJaccard(paperA.text, paperB.text);
+  const textSimilarity = Number(overlap.toFixed(4));
 
   let reason: PaperDedupResult['reason'] = 'distinct';
   if (sameArxivBase && (textSimilarity >= 0.08 || !paperA.text.trim() || !paperB.text.trim()))
@@ -623,68 +669,62 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
       baseArxivId: undefined,
       titleSimilarity,
       textSimilarity,
+      sampled,
       recommendedKeepId,
       hunks: [],
       summary: { ...EMPTY_DIFF_SUMMARY },
     };
   }
 
-  // Stage 3: Only when isSameWork === true, precompute paragraph trigram Sets ONCE
+  // Reserve exact paragraphs before matching revisions. This also avoids a quadratic
+  // comparison for re-imported textbooks and repeated headers on multiple pages.
   const parasA = splitTaggedParagraphs(paperA.text);
   const parasB = splitTaggedParagraphs(paperB.text);
-  const trigramSetsA = parasA.map((p) => trigrams(p.text));
-  const trigramSetsB = parasB.map((p) => trigrams(p.text));
-  const matchedB = new Set<number>();
-  const hunks: VersionDiffHunk[] = [];
-
-  for (let i = 0; i < parasA.length; i++) {
-    const pa = parasA[i];
-    const setA = trigramSetsA[i];
-    if (!pa || !setA) continue;
-    let bestIdx = -1;
-    let bestSim = 0;
-    for (let j = 0; j < parasB.length; j++) {
-      if (matchedB.has(j)) continue;
-      const pb = parasB[j];
-      const setB = trigramSetsB[j];
-      if (!pb || !setB) continue;
-      if (pa.norm === pb.norm) {
-        bestIdx = j;
-        bestSim = 1;
-        break;
-      }
-      const sim = jaccardFromSets(setA, setB, Math.max(0.35, bestSim));
-      if (sim > bestSim) {
-        bestSim = sim;
-        bestIdx = j;
-      }
-    }
-    const matchedPara = bestIdx !== -1 ? parasB[bestIdx] : undefined;
-    if (matchedPara && bestSim >= 0.92) {
-      matchedB.add(bestIdx);
-      hunks.push({
-        kind: 'same',
-        section: matchedPara.section,
-        v1Text: pa.text,
-        v2Text: matchedPara.text,
-      });
-    } else if (matchedPara && bestSim >= 0.35) {
-      matchedB.add(bestIdx);
-      hunks.push({
-        kind: 'modified',
-        section: matchedPara.section,
-        v1Text: pa.text,
-        v2Text: matchedPara.text,
-      });
-    } else {
-      hunks.push({ kind: 'removed', section: pa.section, v1Text: pa.text });
-    }
+  const positions = new Map<string, number[]>();
+  for (let j = parasB.length - 1; j >= 0; j--) {
+    const key = parasB[j]!.norm;
+    const list = positions.get(key) ?? [];
+    list.push(j);
+    positions.set(key, list);
   }
-
-  for (let j = 0; j < parasB.length; j++) {
-    const pb = parasB[j];
-    if (!matchedB.has(j) && pb) {
-      hunks.push({ kind: 'added', section: pb.section, v2Text: pb.text });
+  const exact = parasA.map((p) => positions.get(p.norm)?.pop());
+  const matchedB = new Set(exact.filter((j) => j !== undefined));
+  const candidates = parasB.flatMap((p, j) =>
+    matchedB.has(j) ? [] : [{ j, grams: characterGrams(p.text) }],
+  );
+  const hunks: VersionDiffHunk[] = [];
+  for (const [i, pa] of parasA.entries()) {
+    let bestIdx = exact[i];
+    if (bestIdx === undefined && candidates.length) {
+      const grams = characterGrams(pa.text);
+      let bestSim = 0;
+      for (const { j, grams: other } of candidates) {
+        if (matchedB.has(j)) continue;
+        const score = jaccardFromSets(grams, other, Math.max(0.35, bestSim));
+        if (score >= 0.35 && score > bestSim) {
+          bestSim = score;
+          bestIdx = j;
+        }
+      }
+    }
+    const previous = { v1Text: pa.text, v1Page: pa.page };
+    if (bestIdx === undefined) {
+      hunks.push({ kind: 'removed', section: pa.section, ...previous });
+      continue;
+    }
+    const next = parasB[bestIdx]!;
+    matchedB.add(bestIdx);
+    hunks.push({
+      kind: pa.norm === next.norm ? 'same' : 'modified',
+      section: next.section,
+      ...previous,
+      v2Text: next.text,
+      v2Page: next.page,
+    });
+  }
+  for (const [j, pb] of parasB.entries()) {
+    if (!matchedB.has(j)) {
+      hunks.push({ kind: 'added', section: pb.section, v2Text: pb.text, v2Page: pb.page });
     }
   }
 
@@ -694,6 +734,7 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
     baseArxivId: sameArxivBase ? arxivA?.base : undefined,
     titleSimilarity,
     textSimilarity,
+    sampled,
     recommendedKeepId,
     hunks,
     summary: {
@@ -703,6 +744,25 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
       unchangedParagraphs: hunks.filter((h) => h.kind === 'same').length,
     },
   };
+}
+
+// Share the same boundaries between the outline, retrieval and version comparison.
+// The first token on a wrapped PDF line can also be a four-digit year or a footnote.
+function headingLevel(title: string): OutlineNode['level'] | null {
+  if (!title || title.length > 96) return null;
+  const hashes = title.match(/^(#{1,4})\s+\S/)?.[1];
+  if (hashes) return hashes.length === 1 ? 1 : hashes.length === 2 ? 2 : 3;
+  if (
+    /^(?:Chapter\s+\d+\b|第[一二三四五六七八九十\d]+章|Abstract\b|References\b|Bibliography\b|Appendix\b|参考文献|Introduction$|Conclusion$)/i.test(
+      title,
+    )
+  )
+    return 1;
+  if (/[.。]$/.test(title)) return null;
+  if (/^\d{1,3}\s+[A-Z\u4e00-\u9fa5]/.test(title)) return 1;
+  if (/^\d{1,3}\.\d+\s+\p{L}/u.test(title)) return 2;
+  if (/^\d{1,3}\.\d+\.\d+\s+\p{L}/u.test(title)) return 3;
+  return null;
 }
 
 /**
@@ -751,16 +811,16 @@ export function hierarchicalChunk(
     };
 
     for (const line of lines) {
-      if (/^(?:Chapter\s+\d+|第[一二三四五六七八九十\d]+章)\b/i.test(line)) {
-        flush();
-        currentChapter = line;
-        currentSection = line;
-        continue;
-      }
-      if (/^(?:\d+\.\d+(?:\.\d+)?\s+[\p{L}].*|#{1,3}\s+\S+)/u.test(line) && line.length < 100) {
+      const level = headingLevel(line);
+      if (level) {
         flush();
         currentSection = line.replace(/^#+\s*/, '');
-        continue;
+        if (/^(?:Chapter\s+\d+\b|第[一二三四五六七八九十\d]+章)/i.test(currentSection)) {
+          currentChapter = currentSection;
+          continue;
+        }
+        // A top-level heading stays in the source passage for line-level links.
+        if (level > 1 || line.startsWith('#')) continue;
       }
       if (buffer.length + line.length + 1 > maxChars && buffer.length > 0) {
         flush();
@@ -787,23 +847,8 @@ export function extractOutlineTree(fullText: string): OutlineNode[] {
       .filter(Boolean);
 
     for (const line of lines) {
-      if (line.length > 96) continue;
-      let level: 1 | 2 | 3 | null = null;
+      const level = headingLevel(line);
       const cleanTitle = line.replace(/^#{1,4}\s*/, '');
-
-      if (
-        /^(?:Chapter\s+\d+|第[一二三四五六七八九十\d]+章|Abstract|References|Bibliography|Appendix|参考文献)\b/i.test(
-          cleanTitle,
-        )
-      ) {
-        level = 1;
-      } else if (/^\d+\s+[A-Z\u4e00-\u9fa5]/.test(cleanTitle)) {
-        level = 1;
-      } else if (/^\d+\.\d+\s+\p{L}/u.test(cleanTitle)) {
-        level = 2;
-      } else if (/^\d+\.\d+\.\d+\s+\p{L}/u.test(cleanTitle)) {
-        level = 3;
-      }
 
       if (level) {
         const key = `${pageNum}:${cleanTitle.toLowerCase()}`;
@@ -929,14 +974,43 @@ function cleanFallbackTitle(fallbackTitle?: string): string {
   return cleaned || 'Untitled Paper';
 }
 
+// A reuse statement can wrap over several physical rows. Keep the arXiv
+// dateline before it and require a complete grant for a specific reuse action.
+function withoutReuseNotice(lines: string[]): string[] {
+  const start = lines.findIndex((line) => !HEADER_NOISE_RE.test(line));
+  if (start < 0) return lines;
+  const notice = lines.slice(start, start + 5);
+  const end = notice.findIndex((line) => /[.。]$/.test(line));
+  if (end < 0) return lines;
+  const text = notice
+    .slice(0, end + 1)
+    .join(' ')
+    .replace(/\s+/g, ' ');
+  const grant =
+    /^provided (?:proper )?attribution\b.*\bgrants? permission to /i.test(text) ||
+    /^permission is (?:hereby )?granted to /i.test(text) ||
+    /^permission to .+ is (?:hereby )?granted\b/i.test(text);
+  if (
+    !grant ||
+    !/\bto (?:reproduce|reprint|reuse|use|copy|make|distribute|publish|adapt)\b/i.test(text)
+  ) {
+    return lines;
+  }
+  return [...lines.slice(0, start), ...lines.slice(start + end + 1)];
+}
+
+const AUTHOR_NOTE_END = /[*†‡§∗]$/;
+
 function parseAuthorLine(line: string): string[] {
   const hasExplicitLabel = /^(?:authors?|作者)\s*[:：]/i.test(line);
   const withoutLabel = line.replace(/^(?:authors?|作者)\s*[:：]\s*/i, '').trim();
   if (!hasExplicitLabel && /(?:[a-z]{2,}\.|[!?。！？])$/.test(withoutLabel)) {
     return [];
   }
+  // PDF.js may emit the whole row as "First Name ∗ Second Name ∗".
+  // In a marked byline these notes separate names, not just decorations.
   const stripped = withoutLabel
-    .replace(/[*†‡§∗]+/g, '')
+    .replace(/[*†‡§∗]+/g, AUTHOR_NOTE_END.test(withoutLabel) ? ',' : '')
     .replace(/(?<=[A-Za-z\u4e00-\u9fa5])\d+(?:,\s*\d+)*/g, '')
     .replace(/\([^)]*\)/g, '')
     .trim();
@@ -963,7 +1037,7 @@ function parseAuthorLine(line: string): string[] {
       if (!/[A-Za-z]{2,}/.test(part)) continue;
       const validCap = words.every(
         (w) =>
-          /^[A-ZÀ-ÖØ-Þ]/.test(w) ||
+          /^\p{Lu}/u.test(w) ||
           /^(?:van|von|de|del|della|di|da|dos|du|la|le|el|al|bin|ibn)$/.test(w),
       );
       if (!validCap) continue;
@@ -1201,9 +1275,9 @@ export function extractPaperMetadata(
     .filter(Boolean);
 
   const bodyStartIdx = firstPageLines.findIndex((line) => BODY_START_RE.test(line));
-  const frontMatterLines = (
-    bodyStartIdx === -1 ? firstPageLines.slice(0, 12) : firstPageLines.slice(0, bodyStartIdx)
-  ).slice(0, 15);
+  const frontMatterLines = withoutReuseNotice(
+    firstPageLines.slice(0, bodyStartIdx === -1 ? 12 : Math.min(bodyStartIdx, 15)),
+  );
 
   let title = '';
   let titleLineIdx = -1;
@@ -1250,15 +1324,22 @@ export function extractPaperMetadata(
   }
 
   if (authors.length === 0 && titleLineIdx !== -1) {
+    let markedByline = false;
+    let afterAffiliation = false;
     for (let i = titleLineIdx + 1; i < frontMatterLines.length; i++) {
       const line = frontMatterLines[i];
       if (!line || HEADER_NOISE_RE.test(line)) continue;
       if (AFFILIATION_RE.test(line)) {
-        if (authors.length > 0) break;
+        if (authors.length > 0 && !markedByline) break;
+        afterAffiliation = authors.length > 0;
         continue;
       }
+      // Only cross affiliations when both bylines carry footnote marks.
+      if (afterAffiliation && !AUTHOR_NOTE_END.test(line)) break;
       const parsed = parseAuthorLine(line);
       if (parsed.length > 0) {
+        markedByline = AUTHOR_NOTE_END.test(line);
+        afterAffiliation = false;
         for (const name of parsed) {
           if (!authors.includes(name)) authors.push(name);
         }

@@ -52,6 +52,23 @@
 
 .viz-modes {
   grid-area: modes;
+  background: var(--surface-1);
+  padding: 4px;
+  gap: 3px;
+  border-radius: 12px;
+  justify-self: start;
+  max-width: 100%;
+}
+.viz-modes button {
+  min-height: 34px;
+  padding-inline: 12px;
+  font-weight: 550;
+  border-radius: 9px;
+}
+.viz-modes button[aria-pressed='true'] {
+  background: var(--card);
+  color: var(--accent);
+  box-shadow: var(--shadow);
 }
 
 .viz-exports {
@@ -83,9 +100,16 @@
 
 .viz-paper {
   grid-area: paper;
+  min-width: 0;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  overflow: hidden;
 }
 
 .viz-source {
+  border-bottom: 1px solid var(--line);
+  padding: 7px 12px 7px 18px;
   font-size: 12px;
   color: var(--ink-3);
 }
@@ -130,13 +154,31 @@
   outline: 2px solid var(--accent);
 }
 
+.viz-source-name[data-example='true'] {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.6;
+  background: var(--accent-soft);
+  border-radius: 7px;
+  padding: 3px 8px;
+}
+.viz-source button,
+.viz-import {
+  min-height: 33px;
+}
+.viz-paper > .viz-editor {
+  padding: 14px;
+}
+.viz-preview[data-zoomed='false'] svg {
+  max-height: clamp(280px, 50dvh, 565px);
+  height: auto;
+}
 .viz-preview {
-  margin-block: 10px;
   background: #fff;
   color: #172035;
   overflow: auto;
   overscroll-behavior-inline: contain;
-  border-radius: var(--r-md);
 }
 
 .viz-preview svg {
@@ -153,9 +195,12 @@
 }
 
 .viz-paper figcaption {
+  background: var(--surface-1);
+  padding: 13px 18px;
+  border-top: 1px solid var(--line);
   display: flex;
   gap: 10px;
-  align-items: start;
+  align-items: center;
   justify-content: space-between;
   font-size: 14px;
   line-height: 1.8;
@@ -165,6 +210,10 @@
 }
 
 .viz-paper figcaption button {
+  background: var(--card);
+  border: 1px solid var(--line);
+  min-width: 52px;
+  font-weight: 600;
   color: var(--accent);
   min-height: 32px;
   font-size: 12px;
@@ -173,6 +222,11 @@
 
 .viz-options {
   grid-area: options;
+  align-self: start;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-content: start;
@@ -223,8 +277,7 @@
 
 .viz-code {
   grid-area: code;
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
+  padding-top: 0;
 }
 
 .viz-code-actions {
@@ -338,7 +391,7 @@
   .viz-studio {
     grid-template-areas: 'modes exports' 'paper paper' 'options options' 'code code';
     grid-template-columns: minmax(0, 1fr) auto;
-    gap: 24px;
+    gap: 16px;
   }
 
   .viz-exports {
@@ -363,21 +416,126 @@
   .viz-studio {
     grid-template-areas: 'modes exports' 'paper options' 'code code';
     grid-template-columns: minmax(0, 1fr) clamp(248px, 24cqi, 300px);
-    column-gap: clamp(26px, 4cqi, 64px);
+    column-gap: 20px;
   }
 
   .viz-options {
     grid-template-columns: minmax(0, 1fr);
-    gap: 22px;
-    padding-left: clamp(20px, 3cqi, 40px);
-    border-left: 1px solid var(--line);
+    padding: 20px;
+    gap: 17px;
   }
-
-  .viz-preview {
-    margin-block: 16px;
+  .viz-studio :is(.viz-to-options, .viz-config button) {
+    display: none;
+  }
+  .viz-paper {
+    align-self: start;
   }
 
   .viz-paper figcaption {
     font-size: 15px;
+  }
+}
+
+.viz-paper figcaption button:hover {
+  border-color: var(--accent);
+}
+.viz-config,
+.viz-code-actions span {
+  display: flex;
+  align-items: center;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 620;
+  gap: 7px;
+  grid-column: 1/-1;
+}
+.viz-config svg,
+.viz-code-actions span svg {
+  color: var(--accent);
+}
+.viz-options .viz-config button {
+  margin-inline-start: auto;
+  color: var(--accent);
+  font-size: 12px;
+  min-height: 24px;
+}
+.viz-options :is(select, textarea) {
+  background-color: var(--card);
+  border: 1px solid var(--line-field);
+  min-height: 38px;
+}
+.viz-options select {
+  font-weight: 400;
+  padding-right: 26px;
+}
+.viz-code-actions button {
+  min-height: 35px;
+}
+@container (max-width:680px) {
+  .viz-source {
+    padding-inline: 10px;
+  }
+  .viz-source .viz-to-options span,
+  .viz-source .viz-dimensions {
+    display: none;
+  }
+  .viz-exports {
+    justify-content: end;
+  }
+  .viz-modes {
+    width: 100%;
+  }
+  .viz-modes button {
+    flex: 1;
+    padding-inline: 7px;
+  }
+}
+@container (max-width:480px) {
+  .viz-source {
+    gap: 2px;
+    padding: 4px 6px 4px 10px;
+  }
+  .viz-source button,
+  .viz-import {
+    min-width: 30px;
+    min-height: 39px;
+  }
+  .viz-source .viz-zoom {
+    min-width: 30px;
+    padding-inline: 4px;
+  }
+  .viz-studio .viz-modes button {
+    font-size: 13px;
+    min-height: 38px;
+  }
+  .viz-paper figcaption {
+    align-items: start;
+    padding: 10px 12px;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .viz-paper figcaption button {
+    padding-inline: 7px;
+    min-width: 39px;
+  }
+  .viz-paper figcaption button svg,
+  .viz-code-actions span svg {
+    display: none;
+  }
+  .viz-options {
+    gap: 9px;
+    padding: 12px;
+  }
+  .viz-code-actions button {
+    padding-inline: 6px;
+  }
+  .viz-code-actions span {
+    padding: 0;
+    font-size: 12px;
+  }
+}
+@container (max-width:370px) {
+  .viz-studio .viz-source :is(.viz-import, button:first-of-type) svg {
+    display: none;
   }
 }

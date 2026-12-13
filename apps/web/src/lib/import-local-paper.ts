@@ -40,6 +40,7 @@ export async function importLocalPaper(
       pageCount: parsed.numPages,
       text: parsed.fullText,
       pages: parsed.pages,
+      outline: parsed.bookmarks,
       mathLines: parsed.mathLines,
       ocrPagesRun: parsed.ocrPagesRun,
       hasBinary: true,

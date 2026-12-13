@@ -55,6 +55,11 @@ export interface WorkspacePaper {
   sha256?: string;
 }
 
+export type WorkspacePaperInput = Omit<
+  WorkspacePaper,
+  'outline' | 'captions' | 'chunks' | 'addedAt'
+> & { outline?: OutlineNode[] };
+
 export interface LlmConfig {
   mode: 'auto' | 'byok' | 'deterministic';
   baseUrl: string;
@@ -76,6 +81,8 @@ export interface ServerLlmStatus {
 }
 
 export interface CitationTarget {
+  /** Optional same-line context disambiguates a repeated value on one page. */
+  anchorLine?: string;
   paperId: string;
   page: number;
   snippet: string;
@@ -268,7 +275,7 @@ export interface LibraryContextValue {
   selectPapers: (ids: string[], selected: boolean) => void;
   setActivePaperId: (id: string) => void;
   addPaper: (
-    paper: Omit<WorkspacePaper, 'outline' | 'captions' | 'chunks' | 'addedAt'>,
+    paper: WorkspacePaperInput,
     binary?: ArrayBuffer,
   ) => Promise<{ paper: WorkspacePaper; duplicate: DuplicateMatch | null }>;
   removePaper: (id: string) => Promise<void>;
@@ -286,6 +293,8 @@ export interface StudioUiContextValue {
   setStudioTab: (tab: StudioTab | null) => void;
   auditSubTab: AuditSubTab;
   setAuditSubTab: (tab: AuditSubTab) => void;
+  selectedAuditId: string | null;
+  setSelectedAuditId: (id: string | null) => void;
   openModelSettings: () => void;
   studioExpanded: boolean;
   setStudioExpanded: (expanded: boolean) => void;
@@ -349,6 +358,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [activeCitationTarget, setActiveCitationTarget] = useState<CitationTarget | null>(null);
   const [comparison, setComparison] = useState<[string, string]>();
   const [studioTab, setStudioTab] = useState<StudioTab | null>(null);
+  const [selectedAuditId, setSelectedAuditId] = useState<string | null>(null);
   const [auditSubTab, setAuditSubTab] = useState<AuditSubTab>('audit');
   const [studioExpanded, setStudioExpanded] = useState(false);
 
@@ -545,7 +555,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const addPaper = useCallback(
     async (
-      input: Omit<WorkspacePaper, 'outline' | 'captions' | 'chunks' | 'addedAt'>,
+      input: WorkspacePaperInput,
       binary?: ArrayBuffer,
     ): Promise<{ paper: WorkspacePaper; duplicate: DuplicateMatch | null }> => {
       const sha256 =
@@ -605,7 +615,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         ...input,
         sha256,
         pages: input.pages ?? buildPagesFromText(input.text),
-        outline: analyzed.outline,
+        outline: input.outline?.length ? input.outline : analyzed.outline,
         captions: analyzed.captions,
         chunks: analyzed.chunks,
         fingerprint: analyzed.fingerprint,
@@ -690,10 +700,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const appendAuditLog = useCallback((record: PromptAuditRecord) => {
+    setSelectedAuditId(null);
     setAuditLogs((prev) => [record, ...prev].slice(0, 40));
   }, []);
 
   const clearAuditLogs = useCallback(() => {
+    setSelectedAuditId(null);
     setAuditLogs([]);
   }, []);
 
@@ -747,6 +759,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       studioTab,
       setStudioTab,
       auditSubTab,
+      selectedAuditId,
+      setSelectedAuditId,
       setAuditSubTab,
       openModelSettings,
       studioExpanded,
@@ -758,6 +772,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       comparison,
       studioTab,
       auditSubTab,
+      selectedAuditId,
       openModelSettings,
       studioExpanded,
     ],

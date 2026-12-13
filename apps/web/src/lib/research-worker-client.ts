@@ -163,7 +163,11 @@ export async function parsePdfInWorker(
       typeof document !== 'undefined' &&
       parsed.pages.some((page) => page.text.trim().length < 20)
     ) {
-      return parsePdfBuffer(rawBuf, { ...opts, parsedPages: parsed.pages });
+      return parsePdfBuffer(rawBuf, {
+        ...opts,
+        parsedPages: parsed.pages,
+        bookmarks: parsed.bookmarks,
+      });
     }
     return opts.retainStorageBuffer === false ? parsed : { ...parsed, storageBuf: rawBuf };
   } catch {

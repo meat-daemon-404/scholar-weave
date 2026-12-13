@@ -1,0 +1,312 @@
+/* The same composer is used at entry and while reading a response. */
+.chat-footer {
+  max-height: 56%;
+  overflow: auto;
+  padding-top: 13px;
+}
+.composer {
+  background: var(--card);
+  padding: 17px 19px 15px;
+  border: 1px solid var(--line-field);
+  border-radius: 19px;
+  box-shadow: var(--shadow-panel);
+  transition:
+    border-color 0.17s,
+    box-shadow 0.17s;
+}
+.composer:focus-within {
+  border-color: var(--accent);
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 9%, transparent),
+    var(--shadow-panel);
+}
+.composer-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  background: var(--surface-1);
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.composer-scope:hover {
+  background: var(--surface-hover);
+}
+.composer textarea {
+  display: block;
+  width: 100%;
+  outline: 0;
+  margin: 2px 0 14px;
+  resize: none;
+  padding: 0 3px;
+  line-height: 1.65;
+  min-height: 3.3em;
+  font-size: 16px;
+  max-height: 30dvh;
+  field-sizing: content;
+}
+.composer textarea:not(:first-child) {
+  margin-top: 10px;
+}
+.composer textarea::placeholder {
+  color: var(--ink-3);
+}
+.composer-tools,
+.composer-tools button,
+.composer-sources,
+.composer-note,
+.enter-hint {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.composer-tools {
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  gap: 8px;
+}
+.composer-tools button {
+  justify-content: center;
+  min-height: 36px;
+  border-radius: 10px;
+  padding-inline: 11px;
+}
+.composer-tools button:hover {
+  background: var(--surface-hover);
+}
+.composer-tools button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.composer-tools button[aria-pressed='true']:hover {
+  background: color-mix(in srgb, var(--accent) 14%, var(--accent-soft));
+}
+.composer-tools .send-button {
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+  border-radius: 13px;
+  flex: none;
+}
+.composer-tools .send-button:disabled {
+  opacity: 1;
+  background: var(--surface-2);
+  color: var(--ink-3);
+}
+.composer-tools .send-button:enabled:hover {
+  background: var(--cta-hover);
+}
+.send-button[aria-label='停止生成'] {
+  background: var(--danger);
+  color: var(--bg);
+}
+.composer-spacer {
+  flex: 1;
+}
+.enter-hint {
+  color: var(--ink-3);
+  font-size: 12px;
+  margin-right: 6px;
+  font-weight: 400;
+}
+.composer-note {
+  margin: 11px 2px 0;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.composer-note svg {
+  flex: none;
+}
+@container (max-width:350px) {
+  .composer-note {
+    min-height: 3.2em;
+    align-items: flex-start;
+  }
+}
+.source-picker {
+  position: relative;
+}
+.scope-short {
+  display: none;
+}
+.scope-menu {
+  position: fixed;
+  margin: 0;
+  width: min(312px, calc(100vw - 24px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  right: auto;
+  border-radius: 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-strong);
+  padding: 8px;
+  z-index: 5;
+  color: var(--ink);
+}
+
+.scope-menu > div,
+.scope-menu > label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+}
+.scope-menu > div {
+  justify-content: space-between;
+  padding-block: 0 5px;
+  background: var(--card);
+  position: sticky;
+  top: -8px;
+  z-index: 1;
+}
+.scope-menu > label {
+  cursor: pointer;
+  padding-block: 9px;
+  border-radius: 8px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+}
+.scope-menu > label:hover {
+  background: var(--surface-1);
+}
+.scope-menu input {
+  accent-color: var(--accent);
+}
+@media (max-height: 820px) and (min-width: 760px) {
+  .composer {
+    padding-block: 13px;
+  }
+  .composer textarea {
+    margin-bottom: 7px;
+    min-height: 2.9em;
+  }
+  .composer-note {
+    margin-top: 7px;
+  }
+}
+@container (min-width:445px) and (max-width:680px) {
+  .composer-tools button[aria-pressed] span {
+    display: inline;
+  }
+}
+.scope-menu button {
+  font-size: 12px;
+  color: var(--accent);
+  min-height: 30px;
+}
+@container (max-width:680px) {
+  .enter-hint,
+  .scope-long,
+  .composer-tools button[aria-pressed] span,
+  .composer-sources .composer-scope svg:last-child {
+    display: none;
+  }
+  .composer {
+    padding: 13px 12px 12px;
+    border-radius: 16px;
+  }
+  .scope-short {
+    display: block;
+  }
+  .composer-tools,
+  .composer-sources {
+    gap: 4px;
+  }
+  .composer-tools button {
+    padding-inline: 10px;
+    flex: none;
+  }
+  .composer-tools .send-button {
+    min-height: 36px;
+    width: 36px;
+    border-radius: 11px;
+  }
+  .composer textarea {
+    margin-bottom: 10px;
+  }
+  .composer-note {
+    font-size: 11.5px;
+    margin-top: 8px;
+    align-items: baseline;
+  }
+  .composer-note svg {
+    align-self: flex-start;
+    margin-top: 2px;
+  }
+}
+@container (max-width:358px) {
+  .composer-tools,
+  .composer-sources {
+    gap: 2px;
+  }
+  .composer-tools button {
+    padding-inline: 7px;
+  }
+}
+@media (max-width: 600px) {
+  .chat-footer {
+    padding-block: 8px max(12px, env(safe-area-inset-bottom));
+  }
+}
+.research-turn {
+  padding: 6px 4px 24px;
+  line-height: 1.8;
+}
+.question-bubble {
+  width: fit-content;
+  max-width: 86%;
+  margin: 0 0 24px auto;
+  white-space: pre-wrap;
+  padding: 11px 18px;
+  background: var(--surface-1);
+  border-radius: 19px 19px 4px;
+}
+.answer-head {
+  flex-wrap: wrap;
+  font-size: 14px;
+  margin-bottom: 12px;
+}
+.answer-status {
+  font-size: 12px;
+  color: var(--ok);
+}
+.answer-status[data-warning='true'] {
+  color: var(--warn);
+}
+.answer-process,
+.extracts,
+.answer-refs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-block: 14px;
+}
+.extract {
+  background: var(--surface-1);
+  border-left: 3px solid var(--accent);
+  padding: 12px 14px;
+  border-radius: 4px 14px 14px 4px;
+  font-size: 14px;
+  text-align: left;
+}
+.extract:hover {
+  background: var(--surface-2);
+}
+.extract :is(strong, small) {
+  display: block;
+}
+.answer-copy {
+  padding: 8px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.answer-copy:hover,
+.starter-heading button:hover {
+  color: var(--accent);
+}

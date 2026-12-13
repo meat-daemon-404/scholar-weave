@@ -1,6 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowDown,
+  CalendarDays,
+  Maximize2,
+  Minimize2,
+  Orbit,
   ArrowLeft,
   ArrowUp,
   ArrowUpRight,
@@ -32,10 +36,19 @@ import {
   type CitationGraphResult,
   type RecommendedArxivPaper,
 } from '@scholarweave/research-engine';
-import { useShelf } from '../components/AppShell';
+import { useShelf } from '../lib/shelf';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 import { loadPaperPages } from '../lib/pdf-idb';
 import { useWorkspace } from '../lib/workspace-store';
+import {
+  connectedFirst,
+  networkCurve,
+  placeNetwork,
+  ORBIT_LIMIT,
+  type PlotPoint,
+} from '../lib/graph-layout';
+import { CitationWalk } from '../components/CitationWalk';
+import { citationHops, type CitationHop } from '../lib/citation-path';
 import './discovery-graph.css';
 
 const COMMUNITY_COLORS: Record<number, string> = {
@@ -114,14 +127,20 @@ interface CanvasProps {
   matches: Set<string>;
   onSearch: (term: string) => void;
   onSelect: (id: string) => void;
-  onClearPath: () => void;
+  target: string;
+  steps: CitationHop[];
+  step: number;
+  onStep: (index: number) => void;
+  onTarget: (id: string, guided?: boolean) => void;
 }
 
-interface PlotPoint {
-  x: number;
-  y: number;
-  r: number;
-}
+const ORBIT_COLORS: Record<number, string> = {
+  0: '#80bdff',
+  1: '#50ead1',
+  2: '#ffc47b',
+  3: '#c99bff',
+  4: '#e0e9ff',
+};
 
 // Preserve the engine's chronological grid. Project its axes into the actual
 // pane, not the browser width. A portrait pane can read the same grid downwards.
@@ -155,6 +174,7 @@ function fitGrid(
       x: ((transpose ? row : column) + 0.5) * cellWidth,
       y: ((transpose ? column : row) + 0.5) * cellHeight - 6,
       r: 17 + Math.min(6, node.pageRank * 61),
+      labelWidth: cellWidth - 8,
     });
   }
   return { width, height, cellWidth, grid };
@@ -185,22 +205,83 @@ function CitationCanvas({
   matches,
   onSearch,
   onSelect,
-  onClearPath,
+  target,
+  steps,
+  step,
+  onStep,
+  onTarget,
 }: CanvasProps) {
+  const [projecting, setProjecting] = useState(false);
+  const screen = useRef<HTMLDialogElement>(null);
+  const projectionSwitch = useRef<HTMLButtonElement>(null);
+  const [previousZoom, setPreviousZoom] = useState(FIT);
+  const hop = steps[step];
+  const detail = (hop && nodes.find((node) => node.id === hop.to)) || selected;
+  const suggestion =
+    example && !target && nodes.length === DEMO_GRAPH_PAPERS.length
+      ? selected.id === 'mcculloch-1943'
+        ? 'transformer-2017'
+        : 'mcculloch-1943'
+      : '';
+  const captionFor = (paper: CitationGraphNode) =>
+    (example && EXAMPLE_LABELS[paper.id]) || paper.title;
   const viewport = useRef<HTMLDivElement>(null);
   const layout = useMemo(() => layoutCitationNodes(nodes), [nodes]);
   const [size, setSize] = useState({ width: layout.width, height: layout.height });
+  const [chronology, setChronology] = useState(false);
+  const network = !chronology && nodes.length <= ORBIT_LIMIT;
   const [zoomIndex, setZoomIndex] = useState(FIT);
   const [previewId, setPreviewId] = useState('');
   const preview = previewId ? nodes.find((node) => node.id === previewId) : undefined;
   const zoom = ZOOM_STEPS[zoomIndex] ?? 1;
-  const { width, height, cellWidth, grid } = useMemo(
-    () => fitGrid(nodes, layout, size),
-    [nodes, layout, size],
+  const { width, height, grid } = useMemo(
+    () => (network ? placeNetwork(nodes, edges, size) : fitGrid(nodes, layout, size)),
+    [network, nodes, edges, layout, size],
   );
-  const selectedPoint = grid.get(selected.id);
+  const lines = useMemo(
+    () =>
+      edges.flatMap((edge) => {
+        const from = grid.get(edge.source),
+          to = grid.get(edge.target);
+        if (!from || !to) return [];
+        return [
+          {
+            ...edge,
+            key: edge.source + '->' + edge.target,
+            curve: network ? networkCurve(from, to, grid, width, height) : citationCurve(from, to),
+          },
+        ];
+      }),
+    [edges, grid, width, height, network],
+  );
+  const links = useMemo(() => {
+    const ids = new Set<string>();
+    for (const edge of lines) {
+      if (edge.source === selected.id) ids.add(edge.target);
+      if (edge.target === selected.id) ids.add(edge.source);
+    }
+    return ids;
+  }, [lines, selected.id]);
+  const selectedPoint = grid.get(hop?.to ?? selected.id);
   const previewPoint = preview && grid.get(preview.id);
   const hasSearch = Boolean(search.trim());
+
+  useLayoutEffect(() => {
+    if (projecting) {
+      screen.current?.showModal();
+      viewport.current?.focus({ preventScroll: true });
+    } else if (screen.current?.open) {
+      screen.current.close();
+      projectionSwitch.current?.focus({ preventScroll: true });
+    }
+  }, [projecting]);
+
+  function toggleProjection() {
+    setPreviewId('');
+    if (!projecting) setPreviousZoom(zoomIndex);
+    setZoomIndex(projecting ? previousZoom : FIT);
+    setProjecting(!projecting);
+  }
 
   useLayoutEffect(() => {
     const el = viewport.current;
@@ -215,7 +296,7 @@ function CitationCanvas({
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [projecting]);
 
   useLayoutEffect(() => {
     const el = viewport.current;
@@ -241,9 +322,17 @@ function CitationCanvas({
       case '0':
         setZoomIndex(FIT);
         break;
+      case 'ArrowLeft':
+      case 'ArrowRight':
+        if (!steps.length) return;
+        onStep(
+          Math.max(0, Math.min(steps.length - 1, step + (event.key === 'ArrowRight' ? 1 : -1))),
+        );
+        break;
       case 'Escape':
-        if (path) onClearPath();
+        if (projecting) toggleProjection();
         else if (preview) setPreviewId('');
+        else if (target) onTarget('');
         else return;
         break;
       default:
@@ -252,8 +341,8 @@ function CitationCanvas({
     event.preventDefault();
   }
 
-  return (
-    <div className="sw-net-frame">
+  const frame = (
+    <div className="sw-net-frame" data-network={network} data-guided={!!hop}>
       <div className="sw-net-tools">
         <div className="sw-net-search">
           <Search size={16} aria-hidden />
@@ -268,7 +357,7 @@ function CitationCanvas({
               const next = ids[(ids.indexOf(selected.id) + 1) % ids.length];
               if (next) onSelect(next);
             }}
-            placeholder="定位文献 · 标题、年份、arXiv ID 或社区"
+            placeholder="定位标题、年份或社区"
           />
           {hasSearch && (
             <>
@@ -279,6 +368,36 @@ function CitationCanvas({
             </>
           )}
         </div>
+        {nodes.length > 2 && nodes.length <= ORBIT_LIMIT && (
+          <div role="group" className="net-switch" aria-label="图谱布局">
+            <button
+              type="button"
+              aria-label="引用关系布局"
+              aria-pressed={network}
+              title="按引用关系聚合"
+              onClick={() => {
+                setChronology(false);
+                setZoomIndex(FIT);
+              }}
+            >
+              <Orbit size={15} />
+              <span>关系</span>
+            </button>
+            <button
+              type="button"
+              aria-label="按年份排列"
+              aria-pressed={!network}
+              title="按发表年份排列"
+              onClick={() => {
+                setChronology(true);
+                setZoomIndex(FIT);
+              }}
+            >
+              <CalendarDays size={15} />
+              <span>年份</span>
+            </button>
+          </div>
+        )}
         <div role="group" aria-label="图谱缩放" className="sw-net-zoom">
           <button
             type="button"
@@ -308,6 +427,18 @@ function CitationCanvas({
             <Scan size={16} /> <span>适应画布</span>
           </button>
         </div>
+        <button
+          type="button"
+          ref={projectionSwitch}
+          className="sw-net-project"
+          title={projecting ? '退出专注看图 (Esc)' : '专注看图'}
+          aria-label={projecting ? '退出专注看图' : '专注看图'}
+          aria-haspopup={projecting ? undefined : 'dialog'}
+          onClick={toggleProjection}
+        >
+          {projecting ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          <span>{projecting ? '退出专注' : '专注看图'}</span>
+        </button>
       </div>
       <div className="sw-net-plot">
         <div
@@ -326,6 +457,13 @@ function CitationCanvas({
             style={{ width: `${100 * zoom}%`, height: `${100 * zoom}%` }}
           >
             <defs>
+              {network &&
+                Object.entries(ORBIT_COLORS).map(([key, color]) => (
+                  <radialGradient key={key} id={'glow-' + key}>
+                    <stop stopColor={color} stopOpacity=".38" />
+                    <stop offset="1" stopColor={color} stopOpacity="0" />
+                  </radialGradient>
+                ))}
               {['edge', 'link', 'path'].map((kind) => (
                 <marker
                   key={kind}
@@ -341,21 +479,26 @@ function CitationCanvas({
                 </marker>
               ))}
             </defs>
-            {edges.map((edge) => {
-              const from = grid.get(edge.source);
-              const to = grid.get(edge.target);
-              if (!from || !to) return null;
-              const key = `${edge.source}->${edge.target}`;
+            {lines.map((edge) => {
+              const key = edge.key;
               const related = edge.source === selected.id || edge.target === selected.id;
               const kind = pathEdges.has(key) ? 'path' : !path && related ? 'link' : 'edge';
+              const currentLink =
+                !!hop &&
+                ((edge.source === hop.from && edge.target === hop.to) ||
+                  (edge.target === hop.from && edge.source === hop.to));
               return (
                 <path
                   key={key}
-                  d={citationCurve(from, to)}
+                  d={edge.curve}
+                  data-current-link={currentLink}
+                  className={'net-line net-line-' + kind}
                   stroke={`var(--net-${kind})`}
                   fill="none"
-                  strokeWidth={kind === 'path' ? 2.7 : kind === 'link' ? 2 : 1.35}
-                  opacity={kind === 'edge' ? (path ? 0.28 : 0.84) : 1}
+                  strokeWidth={
+                    currentLink ? 3.4 : kind === 'path' ? 2.6 : kind === 'link' ? 1.9 : 1.3
+                  }
+                  opacity={kind === 'edge' ? (path ? 0.2 : network ? 0.55 : 0.72) : 1}
                   markerEnd={`url(#cite-${kind})`}
                 />
               );
@@ -367,7 +510,10 @@ function CitationCanvas({
               const match = matches.has(node.id);
               const onPath = Boolean(path?.includes(node.id));
               const dimmed = !selectedHere && !onPath && (path || (hasSearch && !match));
-              const caption = (example && EXAMPLE_LABELS[node.id]) || node.title;
+              const caption = captionFor(node);
+              const atHop = hop?.from === node.id || hop?.to === node.id;
+              const color = ORBIT_COLORS[node.community] ?? ORBIT_COLORS[4];
+              const neighbor = !path && links.has(node.id);
               const endpoint = path && (selectedHere || node.id === path.at(-1));
               return (
                 <g
@@ -379,7 +525,10 @@ function CitationCanvas({
                   aria-describedby={preview?.id === node.id ? 'sw-net-preview' : undefined}
                   transform={`translate(${pos.x} ${pos.y})`}
                   className="sw-net-node"
-                  opacity={dimmed ? 0.34 : 1}
+                  data-adjacent={neighbor}
+                  data-on-route={onPath}
+                  data-at-hop={atHop}
+                  opacity={hop ? (atHop ? 1 : onPath ? 0.56 : 0.21) : dimmed ? 0.34 : 1}
                   onClick={() => onSelect(node.id)}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' || event.key === ' ') {
@@ -397,31 +546,67 @@ function CitationCanvas({
                   onBlur={() => setPreviewId('')}
                 >
                   <circle r={pos.r + 7} fill="transparent" />
+                  {network && (
+                    <circle
+                      r={pos.r * (selectedHere ? 3 : 2.2)}
+                      pointerEvents="none"
+                      fill={'url(#glow-' + node.community + ')'}
+                    />
+                  )}
+                  {atHop && (
+                    <circle
+                      className="sw-net-halo"
+                      r={pos.r + 8}
+                      fill="none"
+                      stroke="var(--net-path)"
+                      strokeWidth={1.3}
+                      opacity=".65"
+                      pointerEvents="none"
+                    />
+                  )}
                   {(onPath || selectedHere || match) && (
                     <circle
                       r={pos.r + 4}
                       fill="none"
-                      stroke={match && !onPath ? 'var(--teal)' : 'var(--net-path)'}
+                      stroke={
+                        match && !onPath ? (network ? '#4df3c8' : 'var(--teal)') : 'var(--net-path)'
+                      }
                       strokeWidth="2.5"
                       strokeDasharray={match && !selectedHere ? '4 2' : undefined}
                     />
                   )}
-                  <circle
-                    r={pos.r}
-                    fill={COMMUNITY_COLORS[node.community]}
-                    stroke="var(--bg)"
-                    strokeWidth="2"
-                  />
-                  <text textAnchor="middle" y="3.75" fontSize="11" fontWeight="650" fill="white">
-                    {node.year || '·'}
-                  </text>
+                  {network ? (
+                    <>
+                      <circle r={pos.r} fill="#132b51" stroke={color} strokeWidth={1.5} />
+                      <circle r={pos.r - 2.5} fill={color} />
+                      <circle r={pos.r * 0.21} fill="#fff" opacity=".88" />
+                    </>
+                  ) : (
+                    <>
+                      <circle
+                        r={pos.r}
+                        fill={COMMUNITY_COLORS[node.community]}
+                        stroke="var(--bg)"
+                        strokeWidth="2"
+                      />
+                      <text
+                        textAnchor="middle"
+                        y="3.75"
+                        fontSize="11"
+                        fontWeight="650"
+                        fill="white"
+                      >
+                        {node.year || '·'}
+                      </text>
+                    </>
+                  )}
                   {endpoint && (
                     <g transform={`translate(${pos.r + 4} ${-pos.r + 2})`}>
                       <circle r="11" fill="var(--net-path)" stroke="var(--bg)" strokeWidth="2" />
                       <text
                         textAnchor="middle"
                         y="3.5"
-                        fill="var(--cta-ink)"
+                        fill={network ? '#051a34' : 'var(--cta-ink)'}
                         fontSize="11"
                         fontWeight="700"
                       >
@@ -430,8 +615,8 @@ function CitationCanvas({
                     </g>
                   )}
                   <foreignObject
-                    x={-cellWidth / 2 + 4}
-                    width={cellWidth - 8}
+                    x={-pos.labelWidth / 2}
+                    width={pos.labelWidth}
                     height="22"
                     y={pos.r + 5}
                   >
@@ -459,10 +644,124 @@ function CitationCanvas({
           </div>
         )}
       </div>
+      <CitationWalk
+        nodes={nodes}
+        start={selected}
+        target={target}
+        suggested={suggestion}
+        steps={steps}
+        current={step}
+        title={captionFor}
+        onStep={onStep}
+        onTrace={(id) => onTarget(id, true)}
+      />
       <span id="sw-net-keys" className="visually-hidden">
-        用加号或减号缩放，按 0 适应画布。按 Tab 切换文献，按回车或空格选中。
+        用加号或减号缩放，按 0 适应画布。按 Tab
+        切换文献，按回车或空格选中。有路径时用左右方向键逐跳查看。
       </span>
     </div>
+  );
+  return (
+    <>
+      {!projecting && frame}
+      <dialog
+        className="sw-net-theatre"
+        ref={screen}
+        aria-label="专注看图"
+        onCancel={(event) => {
+          event.preventDefault();
+          toggleProjection();
+        }}
+      >
+        {projecting && (
+          <>
+            <div className="sw-net-caption">
+              <Network size={20} aria-hidden />
+              <strong>{example ? '示例引用网络' : '工作区引用网络'}</strong>
+              <span>
+                {nodes.length} 篇 · {lines.length} 条引用
+              </span>
+              <small>{example ? '示例数据 · ' : ''}箭头指向被引文献</small>
+            </div>
+            {frame}
+            <div className="sw-net-project-info">
+              <div>
+                <strong title={detail.title}>{detail.title}</strong>
+                <span>
+                  {hop ? '本跳到达 · ' : ''}
+                  {detail.year || '年份未知'} · {detail.communityLabel} · 入度 {detail.inDegree} ·
+                  出度 {detail.outDegree}
+                </span>
+              </div>
+              {nodes.length > 1 && (
+                <select
+                  aria-label="选择专注视图的路径终点"
+                  value={target}
+                  onChange={(event) => onTarget(event.target.value)}
+                >
+                  <option value="">选择路径终点…</option>
+                  {nodes
+                    .filter((n) => n.id !== selected.id)
+                    .map((n) => (
+                      <option key={n.id} value={n.id}>
+                        {captionFor(n)} {n.year || ''}
+                      </option>
+                    ))}
+                </select>
+              )}
+            </div>
+          </>
+        )}
+      </dialog>
+    </>
+  );
+}
+
+// This preview uses the built-in example exclusively. Never render sample
+// edges inside the workspace chart, even before real documents finish loading.
+function ExamplePreview({ onOpen }: { onOpen: () => void }) {
+  const { nodes, edges, grid } = useMemo(() => {
+    const data = buildCitationGraph(DEMO_GRAPH_PAPERS);
+    const { grid } = placeNetwork(data.nodes, data.edges, { width: 720, height: 350 });
+    return { nodes: data.nodes, edges: data.edges, grid };
+  }, []);
+  return (
+    <button type="button" className="net-sample" aria-label="查看示例图谱" onClick={onOpen}>
+      <span className="net-sample-meta">
+        示例预览 · {nodes.length} 篇文献 · {edges.length} 条引用
+      </span>
+      <svg viewBox="0 0 720 350" aria-hidden="true">
+        {edges.map(({ source, target }) => {
+          const a = grid.get(source)!,
+            b = grid.get(target)!;
+          return (
+            <line
+              key={source + '-' + target}
+              x1={a.x}
+              y1={a.y}
+              x2={b.x}
+              y2={b.y}
+              stroke="#8ddfff"
+              strokeOpacity={0.6}
+              strokeWidth={2}
+            />
+          );
+        })}
+        {nodes.map((n) => {
+          const { x, y, r } = grid.get(n.id)!;
+          const color = ORBIT_COLORS[n.community] ?? ORBIT_COLORS[4];
+          return (
+            <g key={n.id}>
+              <circle cx={x} cy={y} r={r * 2.1} fill={color} opacity=".18" />
+              <circle cx={x} cy={y} r={r} stroke="#f5ffff" strokeWidth={1.8} fill={color} />
+            </g>
+          );
+        })}
+      </svg>
+      <span>
+        查看示例图谱 <ArrowUpRight size={16} />
+      </span>
+    </button>
   );
 }
 
@@ -473,9 +772,18 @@ export function DiscoveryGraphPage() {
   const { papers, addPaper, researchProfile, openCitationInReader } = useWorkspace();
 
   const [query, setQuery] = useState('');
-  const [showDemo, setShowDemo] = useState(false);
+  // Returning from a citation preserves the selected network. Importing a
+  // new source instead takes the reader back to their actual library.
+  const libraryKey = JSON.stringify(papers.map((p) => p.id));
+  const [demoLibrary, setDemoLibrary] = useState<string | null>(null);
+  const showDemo = demoLibrary === libraryKey;
   const [selectedNodeId, setSelectedNodeId] = useState('');
-  const [requestedTarget, setPathTargetId] = useState('');
+  const [requestedTarget, setRequestedTarget] = useState('');
+  const [walkStep, setWalkStep] = useState(-1);
+  function setPathTargetId(id: string, guided = false) {
+    setRequestedTarget(id);
+    setWalkStep(id && guided ? 0 : -1);
+  }
   const [requestedCommunity, setCommunityFilter] = useState<number | 'all'>('all');
   const [nodeSearch, setNodeSearch] = useState('');
   const [showSurvey, setShowSurvey] = useState(false);
@@ -483,6 +791,7 @@ export function DiscoveryGraphPage() {
   const [liveCandidates, setLiveCandidates] = useState<ArxivCandidate[]>([]);
   const [arxivStatus, setArxivStatus] = useState('输入研究关键词检索 arXiv。');
   const [searchRequest, setSearchRequest] = useState<{ query: string } | null>(null);
+  const handledSearch = useRef<typeof searchRequest>(null);
   const [watching, setWatching] = useState(false);
   const [feedback, setFeedback] = useState(readFeedback);
   const [importBusy, setImportBusy] = useState('');
@@ -571,11 +880,15 @@ export function DiscoveryGraphPage() {
         : graph.nodes.filter((n) => n.community === communityFilter),
     [graph.nodes, communityFilter],
   );
+  const primaryNode = useMemo(
+    () => connectedFirst(visibleNodes, graph.edges)[0],
+    [visibleNodes, graph.edges],
+  );
   const currentNode = nodeById.get(selectedNodeId);
   const selectedNode =
     currentNode && (communityFilter === 'all' || currentNode.community === communityFilter)
       ? currentNode
-      : visibleNodes[0];
+      : primaryNode;
   const selectedId = selectedNode?.id;
   const pathTargetId =
     nodeById.has(requestedTarget) && requestedTarget !== selectedId ? requestedTarget : '';
@@ -588,6 +901,7 @@ export function DiscoveryGraphPage() {
     return findShortestCitationPath(graph, selectedId, pathTargetId);
   }, [graph, selectedId, pathTargetId]);
 
+  const steps = useMemo(() => citationHops(shortestPath, graph.edges), [shortestPath, graph.edges]);
   const pathEdgeSet = useMemo(() => {
     const set = new Set<string>();
     if (!shortestPath) return set;
@@ -674,9 +988,11 @@ export function DiscoveryGraphPage() {
       } catch {
         if (!request.signal.aborted)
           setArxivStatus(`暂时无法更新“${query}”，可以重试或前往 arXiv 查看。`);
+      } finally {
+        if (!request.signal.aborted) handledSearch.current = searchRequest;
       }
     }
-    void refresh(searchRequest.query);
+    if (handledSearch.current !== searchRequest) void refresh(searchRequest.query);
     const timer = watching
       ? window.setInterval(() => void refresh(searchRequest.query), WATCH_INTERVAL_MS)
       : undefined;
@@ -796,7 +1112,7 @@ export function DiscoveryGraphPage() {
   );
 
   function toggleSource() {
-    setShowDemo(!showDemo);
+    setDemoLibrary(showDemo ? null : libraryKey);
     setSelectedNodeId('');
     setPathTargetId('');
     setCommunityFilter('all');
@@ -860,25 +1176,27 @@ export function DiscoveryGraphPage() {
           </p>
         ) : (
           !hasNodes && (
-            <div className="sw-net-empty">
-              <LibraryBig size={32} aria-hidden />
-              <h2>从文献库开始建图</h2>
-              <p>上传论文或从下方的 arXiv 检索导入 PDF。图谱只显示能在库内参考文献中核对的引用。</p>
-              <div className="sw-net-actions">
-                <button
-                  type="button"
-                  className={`${ACTION} sw-net-primary`}
-                  onClick={() => {
-                    shelf.open();
-                    requestAnimationFrame(() => {
-                      document.querySelector<HTMLButtonElement>('.shelf .shelf-import')?.focus();
-                    });
-                  }}
-                >
-                  打开文献库 <ArrowUpRight size={16} />
-                </button>
-                {exampleAction}
+            <div className="net-launch">
+              <div className="net-start">
+                <LibraryBig size={26} aria-hidden />
+                <h2>从文献库开始建图</h2>
+                <p>导入 PDF 或从下方检索 arXiv 论文。图谱只连接能从库内参考文献中核对的论文。</p>
+                <div className="sw-net-actions">
+                  <button
+                    type="button"
+                    className={`${ACTION} sw-net-primary`}
+                    onClick={() => {
+                      shelf.open();
+                      requestAnimationFrame(() => {
+                        document.querySelector<HTMLButtonElement>('.shelf .shelf-import')?.focus();
+                      });
+                    }}
+                  >
+                    打开文献库 <ArrowUpRight size={16} />
+                  </button>
+                </div>
               </div>
+              <ExamplePreview onOpen={toggleSource} />
             </div>
           )
         )}
@@ -917,9 +1235,14 @@ export function DiscoveryGraphPage() {
               onSearch={setNodeSearch}
               onSelect={(id) => {
                 setSelectedNodeId(id);
+                setWalkStep(-1);
                 if (id === pathTargetId) setPathTargetId('');
               }}
-              onClearPath={() => setPathTargetId('')}
+              target={pathTargetId}
+              steps={steps}
+              step={walkStep}
+              onStep={setWalkStep}
+              onTarget={setPathTargetId}
             />
             <div className="sw-net-legend" role="group" aria-label="按社区筛选">
               <button
@@ -994,7 +1317,8 @@ export function DiscoveryGraphPage() {
                     <ol>
                       {shortestPath.map((id, index) => (
                         <li key={id}>
-                          {index > 0 && <span>↔</span>} {nodeById.get(id)?.title ?? id}
+                          {index > 0 && <span>{steps[index - 1]?.arrow}</span>}{' '}
+                          {nodeById.get(id)?.title ?? id}
                         </li>
                       ))}
                     </ol>
@@ -1017,6 +1341,7 @@ export function DiscoveryGraphPage() {
                     <button
                       key={`${edge.source}->${edge.target}`}
                       type="button"
+                      data-reader-return="引用图谱"
                       onClick={() =>
                         openCitationInReader({
                           paperId: edge.source,
@@ -1053,7 +1378,7 @@ export function DiscoveryGraphPage() {
             </button>
           )}
         </div>
-        {showDemo && <p className="sw-net-note">检索结果可导入工作区，不会改变上方的示例图谱。</p>}
+        {showDemo && <p className="sw-net-note">导入检索结果后，图谱将切回工作区文献。</p>}
         <form
           className="sw-net-form"
           onSubmit={(event) => {
@@ -1171,6 +1496,7 @@ export function DiscoveryGraphPage() {
                     <button
                       type="button"
                       className={ACTION}
+                      data-reader-return="引用图谱"
                       onClick={() =>
                         openCitationInReader({ paperId: imported.id, page: 1, snippet: '' })
                       }
@@ -1220,6 +1546,7 @@ export function DiscoveryGraphPage() {
                 key={idx}
                 type="button"
                 className={`${ACTION} text-left`}
+                data-reader-return="引用图谱"
                 onClick={() => openCitationInReader(evidence)}
               >
                 {fw.proposal}
@@ -1242,6 +1569,7 @@ export function DiscoveryGraphPage() {
                       key={evidence.paperId}
                       type="button"
                       className={`${ACTION} text-left`}
+                      data-reader-return="引用图谱"
                       onClick={() => openCitationInReader(evidence)}
                     >
                       《{nodeById.get(evidence.paperId)?.title}》第 {evidence.page} 页 ·{' '}

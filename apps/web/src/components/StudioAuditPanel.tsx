@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, MessagesSquare } from 'lucide-react';
+import '../styles/studio-tools.css';
 import type { ResearchAntibody } from '@scholarweave/research-engine';
 import { useLibrary, useRuntime, useStudioUi, type AuditSubTab } from '../lib/workspace-store';
 
@@ -78,7 +80,14 @@ interface ProbeFeedback {
 
 export function StudioAuditPanel() {
   const { papers } = useLibrary();
-  const { auditSubTab: tab, setAuditSubTab: setTab } = useStudioUi();
+  const {
+    auditSubTab: tab,
+    setAuditSubTab: setTab,
+    selectedAuditId,
+    setSelectedAuditId,
+    setStudioTab,
+    setStudioExpanded,
+  } = useStudioUi();
   const {
     llmConfig,
     setLlmConfig,
@@ -96,7 +105,6 @@ export function StudioAuditPanel() {
   const [newTrigger, setNewTrigger] = useState('');
   const [newAvoid, setNewAvoid] = useState('');
   const [newPrescription, setNewPrescription] = useState('');
-  const [selectedAuditId, setSelectedAuditId] = useState<string | null>(null);
   const [newTopic, setNewTopic] = useState('');
   const [promptCopied, setPromptCopied] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
@@ -112,7 +120,9 @@ export function StudioAuditPanel() {
     };
   }, []);
 
-  const activeAudit = auditLogs.find((a) => a.id === selectedAuditId) ?? auditLogs[0] ?? null;
+  const activeAudit = selectedAuditId
+    ? auditLogs.find((a) => a.id === selectedAuditId)
+    : auditLogs[0];
 
   function handleCopyPrompt(text: string) {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -303,23 +313,30 @@ export function StudioAuditPanel() {
   }
 
   return (
-    <div className="sw-enter flex flex-col gap-4 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="sw-segmented">
+    <div className="sw-enter audit-view flex flex-col gap-4 text-xs">
+      <div className="audit-nav flex flex-wrap items-center justify-between gap-2">
+        <div className="sw-segmented" role="group" aria-label="审计与配置">
           {[
-            { id: 'audit', label: `Prompt 审计 (${auditLogs.length})` },
-            { id: 'immune', label: `免疫库 (${antibodies.length})` },
-            { id: 'llm', label: '模型配置' },
-            { id: 'profile', label: '学术画像' },
+            {
+              id: 'audit',
+              label: `Prompt 审计 (${auditLogs.length})`,
+              short: `审计 (${auditLogs.length})`,
+            },
+            { id: 'immune', label: `免疫库 (${antibodies.length})`, short: '免疫库' },
+            { id: 'llm', label: '模型配置', short: '模型' },
+            { id: 'profile', label: '学术画像', short: '画像' },
           ].map((item) => (
             <button
               key={item.id}
               type="button"
+              aria-label={item.label}
+              aria-pressed={tab === item.id}
               data-active={tab === item.id}
               onClick={() => setTab(item.id as AuditSubTab)}
               className="sw-segmented-btn tabular-nums"
             >
-              {item.label}
+              <span className="tab-long">{item.label}</span>
+              <span className="tab-short">{item.short}</span>
             </button>
           ))}
         </div>
@@ -328,9 +345,7 @@ export function StudioAuditPanel() {
       {tab === 'audit' && (
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-ink-2">
-              记录真实发送的 System Prompt、唤醒的免疫记忆、ReAct 工具轨迹与抗幻觉拦截结果。
-            </span>
+            <span className="text-ink-2">查看最近 40 轮的提示词、工具调用与证据核对结果。</span>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -361,16 +376,31 @@ export function StudioAuditPanel() {
           </div>
 
           {auditLogs.length === 0 ? (
-            <div className="rounded-2xl bg-surface-1 p-6 text-center text-ink-3">
-              尚无审计记录。在对话区发起一次提问，系统将自动记录完整的 Prompt 与核验链路。
+            <div className="audit-empty">
+              <span>
+                <MessagesSquare size={25} aria-hidden />
+              </span>
+              <h2>还没有问答记录</h2>
+              <p>提问后，你可以在这里核对每一步的原始记录。未通过核对的草稿会单独存放。</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setStudioTab(null);
+                  setStudioExpanded(false);
+                }}
+              >
+                返回问答 <ArrowRight size={16} aria-hidden />
+              </button>
             </div>
           ) : (
             <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap gap-1.5">
+              <div className="audit-history" role="group" aria-label="问答记录">
                 {auditLogs.map((rec) => (
                   <button
                     key={rec.id}
                     type="button"
+                    aria-pressed={activeAudit?.id === rec.id}
+                    title={rec.goal}
                     onClick={() => setSelectedAuditId(rec.id)}
                     className={`max-w-[240px] truncate rounded-xl px-3 py-1.5 text-left text-[11px] transition-colors ${
                       activeAudit?.id === rec.id
@@ -383,17 +413,28 @@ export function StudioAuditPanel() {
                 ))}
               </div>
 
+              {!activeAudit && selectedAuditId && (
+                <p role="status" className="text-sm text-ink-3">
+                  本轮记录已清除或已超出最近 40 条记录。
+                </p>
+              )}
               {activeAudit && (
-                <div className="flex flex-col gap-3 rounded-2xl bg-surface-1 p-4">
+                <div
+                  className="audit-entry flex flex-col gap-3 rounded-2xl bg-surface-1 p-4"
+                  data-isolated={!!activeAudit.isolatedDraft}
+                  key={activeAudit.id}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <strong className="text-sm text-ink">{activeAudit.goal}</strong>
                     <span className="font-mono text-[11px] text-ink-3 tabular-nums">
                       {activeAudit.modelUsed} · {activeAudit.latencyMs}ms
                     </span>
                   </div>
-                  <div className="flex flex-wrap gap-1.5 tabular-nums">
-                    <span className="rounded-full bg-ok-wash px-2.5 py-0.5 text-[11px] font-medium text-ok-ink">
-                      文本匹配参考值 {(activeAudit.groundednessScore * 100).toFixed(0)}%
+                  <div className="audit-labels flex flex-wrap gap-1.5 tabular-nums">
+                    <span className="rounded-full bg-card px-2.5 py-0.5 text-[11px] font-medium text-ink-2">
+                      {activeAudit.mode === 'llm-grounded'
+                        ? '文本匹配参考值 ' + (activeAudit.groundednessScore * 100).toFixed(0) + '%'
+                        : '本地结果'}
                     </span>
                     <span className="rounded-full bg-gold-wash px-2.5 py-0.5 text-[11px] font-medium text-gold-ink">
                       唤醒免疫 {activeAudit.recalledAntibodies.length} 条
@@ -411,9 +452,9 @@ export function StudioAuditPanel() {
                       )}
                   </div>
                   <p className="text-xs text-ink-2">
-                    {activeAudit.evidenceStatus} · 历史记忆
-                    {activeAudit.memoryEnabled === false ? '关' : '开'} ·
-                    分值只衡量文本匹配，不代表准确率。
+                    <strong>{activeAudit.evidenceStatus || '未记录核验状态'}</strong> · 历史记忆
+                    {activeAudit.memoryEnabled === false ? '关' : '开'}
+                    {activeAudit.mode === 'llm-grounded' && ' · 文本匹配度不能衡量回答的准确率。'}
                   </p>
                   {activeAudit.isolatedDraft && (
                     <details className="rounded-xl bg-gold-wash p-3 text-xs">
@@ -423,11 +464,28 @@ export function StudioAuditPanel() {
                       </div>
                     </details>
                   )}
+                  {activeAudit.toolTrace?.length > 0 && (
+                    <details className="audit-steps">
+                      <summary>本轮溯源轨迹 · {activeAudit.toolTrace.length} 步</summary>
+                      <ol>
+                        {activeAudit.toolTrace.map((step, index) => (
+                          <li key={index} data-warning={step.passed === false}>
+                            <strong>{step.title}</strong>
+                            <p>{step.detail}</p>
+                          </li>
+                        ))}
+                      </ol>
+                    </details>
+                  )}
                   <div className="sw-code-frame">
                     <div className="sw-code-frame-bar">
                       <div className="flex items-center gap-2">
                         <span className="font-mono text-[10.5px] font-semibold text-ink">
-                          System Prompt
+                          {activeAudit.mode === 'llm-grounded'
+                            ? 'System Prompt'
+                            : activeAudit.modelUsed === 'deterministic-fallback'
+                              ? '请求记录 · 本地回退'
+                              : '本地记录 · 未向模型发送'}
                         </span>
                         <span className="font-mono text-[10px] text-ink-3 tabular-nums">
                           {activeAudit.systemPrompt.split('\n').length} lines

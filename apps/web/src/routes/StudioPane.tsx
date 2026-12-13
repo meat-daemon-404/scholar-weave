@@ -1,5 +1,16 @@
-import { lazy, Suspense, useLayoutEffect, useRef } from 'react';
-import { Maximize2, Minimize2, X } from 'lucide-react';
+import {
+  Activity,
+  lazy,
+  Suspense,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
+import { RenderBoundary } from '../components/RenderBoundary';
+import { ArrowLeft, Maximize2, Minimize2, X } from 'lucide-react';
 import { useStudioUi, useLibrary, type StudioTab } from '../lib/workspace-store';
 import type { CsvAttachment } from '../lib/use-paper-imports';
 
@@ -39,20 +50,92 @@ const STUDIO_TITLES: Record<StudioTab, string> = {
   audit: '审计与配置',
 };
 
+function ToolBody({ name, children }: { name: StudioTab; children: ReactNode }) {
+  const { setStudioTab, setStudioExpanded } = useStudioUi();
+  return (
+    <div className="studio-scroll" data-tool={name}>
+      <div className="studio-content @container">
+        <RenderBoundary
+          title={STUDIO_TITLES[name]}
+          onBack={() => {
+            setStudioExpanded(false);
+            setStudioTab(null);
+          }}
+        >
+          <Suspense fallback={<StudioPaneSkeleton />}>{children}</Suspense>
+        </RenderBoundary>
+      </div>
+    </div>
+  );
+}
+
+// Preserve an in-progress figure, manuscript or selected graph path when
+// following evidence. Unopened tools stay lazy. Hidden effects (including
+// arXiv subscriptions) are suspended until the pane is visible again.
+function VisitedTool({
+  active,
+  name,
+  children,
+}: {
+  active: boolean;
+  name: 'graph' | 'viz' | 'dedup';
+  children: ReactNode;
+}) {
+  const [opened, setOpened] = useState(active);
+  if (!opened) {
+    if (!active) return null;
+    setOpened(true);
+  }
+  return (
+    <Activity mode={active ? 'visible' : 'hidden'}>
+      <ToolBody name={name}>{children}</ToolBody>
+    </Activity>
+  );
+}
+
+interface ReaderOrigin {
+  tool: 'graph' | 'dedup';
+  label: string;
+  button: HTMLButtonElement;
+  expanded: boolean;
+  scrollTop: number;
+}
+
 interface StudioProps {
   attachedCsv: CsvAttachment | null;
   setAttachedCsv: (csv: CsvAttachment | null) => void;
-  setInput: (value: string) => void;
+  setInput: Dispatch<SetStateAction<string>>;
 }
 export function StudioPane({ attachedCsv, setAttachedCsv, setInput }: StudioProps) {
   const { studioTab, setStudioTab, studioExpanded, setStudioExpanded } = useStudioUi();
   const { papers, activePaper } = useLibrary();
   const heading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const [origin, setOrigin] = useState<ReaderOrigin | null>(null);
+  const returning = useRef<ReaderOrigin | null>(null);
+  // A top-level tab change starts a new visit. Only explicit evidence links
+  // inside the preserved tools have a path to retrace.
+  if (origin && studioTab !== 'reader') setOrigin(null);
+
+  function back() {
+    if (!origin) return close();
+    returning.current = origin;
+    setStudioExpanded(origin.expanded);
+    setStudioTab(origin.tool);
+  }
 
   // Keep keyboard navigation in the new pane, then return to the invoking control.
   useLayoutEffect(() => {
     const current = document.activeElement;
+    const previous = returning.current;
+    returning.current = null;
+    if (previous && previous.tool === studioTab && previous.button.isConnected) {
+      const scroll = previous.button.closest<HTMLElement>('.studio-scroll');
+      if (scroll) scroll.scrollTop = previous.scrollTop;
+      previous.button.focus({ preventScroll: true });
+      previous.button.scrollIntoView?.({ block: 'nearest' });
+      if (document.activeElement === previous.button) return;
+    }
     if (studioTab) {
       if (
         current instanceof HTMLElement &&
@@ -71,9 +154,9 @@ export function StudioPane({ attachedCsv, setAttachedCsv, setInput }: StudioProp
     }
   }, [studioTab]);
 
-  if (!studioTab) return null;
-  const title =
-    studioTab === 'reader' && !activePaper.hasBinary
+  const title = !studioTab
+    ? ''
+    : studioTab === 'reader' && !activePaper.hasBinary
       ? activePaper.source === 'demo'
         ? '示例精读'
         : '摘要精读'
@@ -83,8 +166,52 @@ export function StudioPane({ attachedCsv, setAttachedCsv, setInput }: StudioProp
     setStudioExpanded(false);
   }
   return (
-    <aside aria-label="科研工作台右侧面板" className="studio" data-expanded={studioExpanded}>
+    <aside
+      aria-label="科研工作台右侧面板"
+      className="studio"
+      hidden={!studioTab}
+      data-expanded={studioExpanded}
+      onClick={(event) => {
+        if ((studioTab !== 'dedup' && studioTab !== 'graph') || !(event.target instanceof Element))
+          return;
+        const button = event.target.closest<HTMLButtonElement>('button[data-reader-return]');
+        if (!button?.dataset.readerReturn) return;
+        setOrigin({
+          tool: studioTab,
+          label: button.dataset.readerReturn,
+          button,
+          expanded: studioExpanded,
+          scrollTop: button.closest('.studio-scroll')?.scrollTop ?? 0,
+        });
+      }}
+      onKeyDown={(event) => {
+        if (
+          !origin ||
+          event.key !== 'Escape' ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          !(event.target instanceof HTMLElement) ||
+          event.target.isContentEditable ||
+          event.target.closest('dialog,input,textarea,select,[role="combobox"]')
+        )
+          return;
+        event.preventDefault();
+        back();
+      }}
+    >
       <div className="studio-bar">
+        {studioTab === 'reader' && (
+          <button
+            className="studio-back"
+            type="button"
+            onClick={back}
+            aria-keyshortcuts="Escape"
+            title="返回 (Esc)"
+          >
+            <ArrowLeft size={15} aria-hidden />
+            返回{origin?.label ?? '问答'}
+          </button>
+        )}
         <h2 ref={heading} tabIndex={-1}>
           {title}
         </h2>
@@ -109,40 +236,47 @@ export function StudioPane({ attachedCsv, setAttachedCsv, setInput }: StudioProp
           type="button"
           className="icon-action"
           aria-label="关闭"
-          aria-keyshortcuts="Escape"
-          title="关闭 (Esc)"
+          aria-keyshortcuts={origin ? undefined : 'Escape'}
+          title={origin ? '关闭工作台' : '关闭 (Esc)'}
           onClick={close}
         >
           <X />
         </button>
       </div>
-      <div className="studio-scroll" key={studioTab} data-tool={studioTab}>
-        <div className="studio-content @container">
-          <Suspense fallback={<StudioPaneSkeleton />}>
-            {studioTab === 'reader' && <LazyReaderRagPage />}
-            {studioTab === 'dedup' && (
-              <LazyIngestDedupPage
-                onAsk={(paperId, page, text) => {
-                  const original = papers.find((p) => p.id === paperId)?.hasBinary;
-                  setInput(
-                    '请解释' +
-                      (original ? '第 ' + page + ' 页' : '节选') +
-                      '的这行原文，并核对上下文和单位：' +
-                      text,
-                  );
-                  setStudioExpanded(false);
-                  setStudioTab(null);
-                }}
-              />
-            )}
-            {studioTab === 'graph' && <LazyDiscoveryGraphPage />}
-            {studioTab === 'viz' && (
-              <LazyCopilotVizPage attachedCsv={attachedCsv} onCsvChange={setAttachedCsv} />
-            )}
-            {studioTab === 'audit' && <LazyStudioAuditPanel />}
-          </Suspense>
-        </div>
-      </div>
+      <VisitedTool name="graph" active={studioTab === 'graph'}>
+        <LazyDiscoveryGraphPage />
+      </VisitedTool>
+      <VisitedTool name="viz" active={studioTab === 'viz'}>
+        <LazyCopilotVizPage attachedCsv={attachedCsv} onCsvChange={setAttachedCsv} />
+      </VisitedTool>
+      <VisitedTool name="dedup" active={studioTab === 'dedup'}>
+        <LazyIngestDedupPage
+          onAsk={(paperId, page, text) => {
+            const paper = papers.find((p) => p.id === paperId);
+            const source = paper?.hasBinary
+              ? '第 ' + page + ' 页'
+              : paper?.source === 'demo'
+                ? '节选 ' + page
+                : '摘要';
+            setInput(
+              (draft) =>
+                (draft.trim() ? draft + '\n\n' : '') +
+                '请解释' +
+                source +
+                '的这行原文，并核对上下文和单位：' +
+                text,
+            );
+            setStudioExpanded(false);
+            setStudioTab(null);
+          }}
+        />
+      </VisitedTool>
+      {(studioTab === 'reader' || studioTab === 'audit') && (
+        <ToolBody name={studioTab} key={studioTab}>
+          {studioTab === 'reader' && <LazyReaderRagPage />}
+          {studioTab === 'audit' && <LazyStudioAuditPanel />}
+        </ToolBody>
+      )}
     </aside>
   );
 }

@@ -5,6 +5,7 @@ export interface EvidenceRef {
   label: string;
   evidenceId: number;
   original: boolean;
+  origin?: 'demo' | 'arxiv' | 'upload';
   paperId: string;
   page: number;
   section: string;

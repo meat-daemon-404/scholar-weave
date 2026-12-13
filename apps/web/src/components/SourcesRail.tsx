@@ -10,7 +10,7 @@ import {
   FileText,
   Library,
   LoaderCircle,
-  Plus,
+  Upload,
   Search,
   Trash2,
   X,
@@ -18,15 +18,25 @@ import {
 import { extractPaperMetadata, formatAcademicCitation } from '@scholarweave/research-engine';
 import { useLibrary, useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
 import type { PaperImports } from '../lib/use-paper-imports';
-import { useShelf } from './AppShell';
+import { useShelf } from '../lib/shelf';
 
 export function ImportNotice({ upload }: { upload: PaperImports }) {
   const { busyMsg, importing, dismiss } = upload;
   if (!busyMsg) return null;
+  const progress = importing && busyMsg.match(/(?:第|OCR) (\d+) \/ (\d+) (?:页|·)/);
   return (
     <div role="status" className="import-notice">
       {importing && <LoaderCircle className="animate-spin" size={15} />}
-      <span>{busyMsg}</span>
+      <span>
+        {busyMsg}
+        {progress && (
+          <progress
+            aria-label={busyMsg.startsWith('OCR') ? '文字识别进度' : 'PDF 解析进度'}
+            value={Number(progress[1])}
+            max={Number(progress[2])}
+          />
+        )}
+      </span>
       {!importing && (
         <button type="button" aria-label="关闭导入提示" onClick={dismiss}>
           <X size={15} />
@@ -51,8 +61,10 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
   const [feedback, setFeedback] = useState('');
   const checked = selectedPaperIds.includes(p.id);
   const title = p.title.replace(/^示例节选 · /, '');
+  const version = p.source === 'demo' ? p.arxivId?.match(/v\d+$/)?.[0] : undefined;
   const demo = p.source === 'demo';
   const book = demo && !p.arxivId;
+  const display = demo ? title.replace(/\s+\((?:v\d+|541p 教材节选)\)$/, '') : title;
   const active = p.id === activePaperId;
   async function copy() {
     try {
@@ -87,11 +99,13 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
           if (drawer) close();
         }}
       >
-        <span className="paper-title">{title}</span>
+        <span className="paper-title">{display}</span>
         <span className="paper-info">
-          {book ? <BookOpen size={14} /> : <FileText size={14} />}
+          {book ? <BookOpen size={14} /> : !demo && <FileText size={14} />}
+          {version && <b>{version}</b>}
           {demo ? (book ? '教材节选' : '示例节选') : p.hasBinary ? 'PDF 原件' : '摘要'}
-          <i /> {p.pageCount} 页{p.ocrPagesRun > 0 && <span>OCR {p.ocrPagesRun} 页</span>}
+          <i /> {p.pageCount} {demo ? '段' : '页'}
+          {p.ocrPagesRun > 0 && <span>OCR {p.ocrPagesRun} 页</span>}
         </span>
         {p.pages?.some((pg) => pg.ocrStatus === 'failed') && (
           <span className="text-xs text-danger">OCR 部分失败，可在去重面板重试</span>
@@ -136,7 +150,6 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
 
 function ShelfContents({ upload }: { upload: PaperImports }) {
   const { papers, selectedPaperIds, selectPapers, archivedPapers, restorePaper } = useLibrary();
-  const { setStudioTab, setComparison } = useStudioUi();
   const { drawer, close } = useShelf();
   const {
     importing,
@@ -158,7 +171,7 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
     <div className="library">
       <div className="shelf-head">
         <div className="shelf-title">
-          <Library size={19} />
+          <Library size={19} aria-hidden="true" />
           <h2>文献源 ({papers.length})</h2>
           {drawer && (
             <button className="icon-action" type="button" onClick={close} aria-label="关闭">
@@ -172,7 +185,7 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
           className="shelf-import"
           onClick={() => input.current?.click()}
         >
-          <Plus size={18} /> 导入文献 <span>PDF / CSV</span>
+          <Upload size={17} /> 导入文献 <span>PDF / CSV</span>
         </button>
         <input
           ref={input}
@@ -189,6 +202,7 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
         <div className="paper-search">
           <Search size={16} />
           <input
+            type="search"
             aria-label="搜索文献"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -207,7 +221,11 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
           <div className="dup-notice">
             <div className="flex justify-between gap-2">
               <strong>
-                检测到同源版本（相似度 {(lastDup.match.diff.textSimilarity * 100).toFixed(0)}%）
+                {lastDup.match.diff.reason === 'arxiv_base_match'
+                  ? 'arXiv 同源文献'
+                  : '疑似重复文献'}
+                （{lastDup.match.diff.sampled ? '抽样' : ''}相似度{' '}
+                {(lastDup.match.diff.textSimilarity * 100).toFixed(0)}%）
               </strong>
               <button type="button" onClick={dismissDuplicate} aria-label="关闭重复提示">
                 <X size={16} />
@@ -217,11 +235,7 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
               <button
                 type="button"
                 className="rounded-lg bg-card px-3 py-2 text-ink"
-                onClick={() => {
-                  setComparison([lastDup.match.existingId, lastDup.newPaperId]);
-                  setStudioTab('dedup');
-                  if (drawer) close();
-                }}
+                onClick={upload.openComparison}
               >
                 查看差异
               </button>
@@ -273,29 +287,33 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
         )}
         <div className="sample-papers">
           <div>
-            <Files size={16} />
-            <strong>Transformer 原始论文</strong>
+            <Files size={17} />
+            <strong>Transformer 原件</strong>
           </div>
-          {demo && <p>当前使用示例节选。导入原件后，将切换到你的文献库。</p>}
+          {demo && <p>当前为示例节选，导入原件后切换到个人文献库。</p>}
           <button
             disabled={importing}
+            aria-label="载入 15 页 Transformer 原件"
+            title="从 arXiv 加载 v7 完整 PDF"
             type="button"
             onClick={() => {
               setSearch('');
               void handleQuickArxiv('1706.03762v7', 'Attention Is All You Need (1706.03762v7)');
             }}
           >
-            载入 15 页 Transformer 原件 <ArrowUpRight size={15} />
+            载入 v7 原件 · 15 页 <ArrowUpRight size={15} />
           </button>
           <button
             disabled={importing}
+            aria-label="载入 v1 验证去重"
+            title="从 arXiv 加载 v1 完整 PDF"
             type="button"
             onClick={() => {
               setSearch('');
               void handleQuickArxiv('1706.03762v1', 'Attention Is All You Need (1706.03762v1)');
             }}
           >
-            载入 v1 验证去重 <ChevronRight size={15} />
+            载入 v1 对比版本 <ChevronRight size={15} />
           </button>
         </div>
       </div>

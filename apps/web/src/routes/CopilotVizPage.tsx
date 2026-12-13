@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChartColumn,
+  SlidersHorizontal,
+  Languages,
+  FileCode2,
   FilePenLine,
   Workflow,
   Download,
@@ -89,6 +92,8 @@ export function CopilotVizPage({
   const [translating, setTranslating] = useState(false);
   const translationAbort = useRef<AbortController | null>(null);
   const codePanel = useRef<HTMLElement>(null);
+  const options = useRef<HTMLElement>(null);
+  const preview = useRef<HTMLDivElement>(null);
 
   useEffect(() => () => translationAbort.current?.abort(), []);
 
@@ -448,12 +453,16 @@ export function CopilotVizPage({
             {exportStatus && <span role="status">{exportStatus}</span>}
           </div>
 
-          <div className="viz-paper">
+          <div className="viz-paper" ref={preview}>
             <div className="viz-source">
               {isChart ? (
                 <>
                   <span className="viz-figure-label">Fig. 1</span>
-                  <span className="viz-source-name" title={csvSource?.name}>
+                  <span
+                    className="viz-source-name"
+                    data-example={!csvSource}
+                    title={csvSource?.name}
+                  >
                     {csvSource?.name ?? '演示数据'}
                   </span>
                   <span className="viz-dimensions">
@@ -485,6 +494,19 @@ export function CopilotVizPage({
               ) : (
                 <span className="viz-source-name">Mermaid 流程图</span>
               )}
+              <button
+                type="button"
+                className="viz-to-options"
+                onClick={() => {
+                  options.current?.scrollIntoView?.({ block: 'nearest' });
+                  options.current?.querySelector('select')?.focus({ preventScroll: true });
+                }}
+                title="图表设置"
+                aria-label="图表设置"
+              >
+                <SlidersHorizontal size={15} aria-hidden />
+                <span>设置</span>
+              </button>
               <button
                 type="button"
                 className="viz-zoom"
@@ -539,6 +561,7 @@ export function CopilotVizPage({
                     onClick={() => setEnglish(!english)}
                     aria-label={english ? '查看中文图注' : '查看英文图注'}
                   >
+                    <Languages size={15} aria-hidden />
                     {english ? '中文' : 'EN'}
                   </button>
                 </figcaption>
@@ -546,7 +569,17 @@ export function CopilotVizPage({
             </figure>
           </div>
 
-          <section className="viz-options" aria-label="图表设置">
+          <section ref={options} className="viz-options" aria-label="图表设置">
+            <h2 className="viz-config">
+              <SlidersHorizontal aria-hidden size={16} />
+              {isChart ? '图表设置' : '流程图设置'}
+              <button
+                type="button"
+                onClick={() => preview.current?.scrollIntoView?.({ block: 'start' })}
+              >
+                返回预览 ↑
+              </button>
+            </h2>
             {isChart && (
               <label>
                 图表类型
@@ -643,7 +676,10 @@ export function CopilotVizPage({
           <section ref={codePanel} className="viz-code" aria-label="图表代码">
             {isChart && (
               <div className="viz-code-actions">
-                <span>代码</span>
+                <span>
+                  <FileCode2 size={16} aria-hidden />
+                  代码
+                </span>
                 {(
                   [
                     { id: 'tikz', label: 'TikZ' },

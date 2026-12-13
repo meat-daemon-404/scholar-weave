@@ -2,10 +2,32 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { ocrAssets } from '../../scripts/ocr-assets.ts';
+
+const ocrFiles = ocrAssets(import.meta.url);
 
 export default defineConfig({
   plugins: [
     react(),
+    {
+      name: 'local-ocr-engines',
+      generateBundle() {
+        for (const { name, read } of ocrFiles)
+          this.emitFile({
+            type: 'asset',
+            fileName: 'ocr/' + name,
+            source: read(),
+          });
+      },
+      configureServer(server) {
+        server.middlewares.use('/ocr/', (req, res, next) => {
+          const file = ocrFiles.find(({ name }) => req.url === '/' + name);
+          if (!file) return next();
+          res.setHeader('Content-Type', file.name === 'LICENSE' ? 'text/plain' : 'text/javascript');
+          res.end(file.read());
+        });
+      },
+    },
     tailwindcss(),
     VitePWA({
       selfDestroying: true,

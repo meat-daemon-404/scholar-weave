@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { focusTerms, focusLine, excerptWindow } from './excerpt-focus';
 import { useLibrary, useRuntime } from './workspace-store';
 import type { CsvAttachment } from './use-paper-imports';
 import type { EvidenceRef } from '../components/AnswerView';
@@ -19,6 +20,8 @@ interface TraceStep {
   title: string;
   detail: string;
   passed?: boolean;
+  tool?: string;
+  evidenceIds?: number[];
 }
 
 export interface ChatTurn {
@@ -33,6 +36,8 @@ export interface ChatTurn {
   mode: 'llm-grounded' | 'deterministic';
   modelUsed: string;
   status?: string;
+  isolated?: boolean;
+  stopped?: boolean;
   canCopy?: boolean;
   excerpts?: { source: EvidenceRef; text: string }[];
   notice?: string;
@@ -116,7 +121,20 @@ export function useResearchChat() {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     flushStreamBuffers();
-    setTurns((prev) => prev.map((t) => (t.streaming ? { ...t, streaming: false } : t)));
+    setTurns((prev) =>
+      prev.map((t) =>
+        t.streaming
+          ? {
+              ...t,
+              streaming: false,
+              stopped: true,
+              canCopy: false,
+              renderedAnswer: '已停止生成。',
+              status: '已停止 · 未核验',
+            }
+          : t,
+      ),
+    );
   }, [flushStreamBuffers]);
 
   async function streamLiveLlm(
@@ -353,8 +371,8 @@ export function useResearchChat() {
       original: papers.some((p) => p.id === c.paperId && p.hasBinary),
     }));
     const shown = new Set(ragHits.map((_, i) => i + 1));
+    const terms = focusTerms(trimmed);
     const allSnippets: EvidenceRef[] = evidenceChunks.map((chunk, i) => {
-      const quoteLine = chunk.text.split(/\n+/).find((line) => line.trim().length >= 15);
       const paper = papers.find((p) => p.id === chunk.paperId);
       return {
         evidenceId: i + 1,
@@ -363,7 +381,8 @@ export function useResearchChat() {
         section: chunk.section,
         label: paper?.arxivId || paper?.title.slice(0, 28) || chunk.paperId,
         original: !!evidence[i]?.original,
-        snippet: (quoteLine ?? chunk.text).slice(0, 140),
+        origin: paper?.source,
+        snippet: focusLine(chunk.text, terms),
       };
     });
 
@@ -389,7 +408,7 @@ export function useResearchChat() {
       detail:
         ragHits.length > 0
           ? `命中 ${ragHits.length} 条原文证据（首条 ${evidence[0]?.original ? 'P.' : '片段 #'}${ragHits[0]?.chunk.pageStart ?? 1} · ${ragHits[0]?.chunk.section ?? ''}）`
-          : '本地已勾选文献未直接命中，将结合学术知识与实时 arXiv 工具作答',
+          : '所选文献中没有直接匹配的片段。',
       passed: true,
     });
 
@@ -557,9 +576,18 @@ export function useResearchChat() {
                     : '工具执行完成',
               passed: ev.status !== 'error',
             };
+            nextStep.tool = ev.name;
+            nextStep.evidenceIds = Array.from(
+              new Set((ev.ids ?? []).filter((id) => Number.isInteger(id) && !!allSnippets[id - 1])),
+            );
             mergedSteps.push(nextStep);
+            const available = allSnippets.filter((s) => shown.has(s.evidenceId));
             setTurns((prev) =>
-              prev.map((t) => (t.id === turnId ? { ...t, steps: [...t.steps, nextStep] } : t)),
+              prev.map((t) =>
+                t.id === turnId
+                  ? { ...t, steps: [...t.steps, nextStep], evidenceSnippets: available }
+                  : t,
+              ),
             );
           },
         },
@@ -585,6 +613,8 @@ export function useResearchChat() {
     }
 
     const stopped = controller.signal.aborted;
+    if (!stopped && hasLiveLlm && usedMode === 'deterministic')
+      modelUsed = 'deterministic-fallback';
     if (usedMode === 'deterministic') finalFullText = fallbackText;
     const delivered = allSnippets.filter((ev) => shown.has(ev.evidenceId));
     const reviewed = evidenceChunks.flatMap((chunk, i) =>
@@ -653,7 +683,7 @@ export function useResearchChat() {
       phase: 'reflection',
       title: status,
       detail: isolated ? '原稿独立存放，正式回答与复制操作均不包含原稿。' : '请以原始资料为准。',
-      passed: !isolated && !stopped,
+      passed: !isolated && !stopped && (!!csvAnswer || !!ragHits.length),
     });
 
     setTurns((prev) =>
@@ -662,6 +692,8 @@ export function useResearchChat() {
           ? {
               ...t,
               streaming: false,
+              isolated: !!isolated,
+              stopped,
               steps: mergedSteps,
               evidenceSnippets: delivered,
               renderedAnswer: safeText,
@@ -672,7 +704,7 @@ export function useResearchChat() {
                 (isolated || usedMode === 'deterministic')
                   ? evidenceSnippets.map((source, i) => ({
                       source,
-                      text: quote(ragHits[i]!.chunk.text),
+                      text: excerptWindow(ragHits[i]!.chunk.text, source.snippet),
                     }))
                   : undefined,
               notice: isolated

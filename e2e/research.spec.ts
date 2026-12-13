@@ -82,6 +82,113 @@ async function fitsScreen(page: Page) {
   ).toBeTruthy();
 }
 
+test('a likely match opens both sources directly and exposes one changed number', async ({
+  page,
+  isMobile,
+}) => {
+  if (!isMobile) await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('/');
+  await upload(page, harvest);
+  await upload(
+    page,
+    fixture('Updated Record', [
+      [
+        'Harvest Measurements',
+        'OrchidDelta trial. Trees produced 79 fruits in group Alpine and 42 fruits in group',
+        'Coast. Weather conditions were recorded separately.',
+      ],
+    ]),
+  );
+  if (isMobile) {
+    await closeLibrary(page);
+    await page.getByRole('button', { name: '发现相似文献，查看对比' }).click();
+  } else {
+    await page.getByRole('button', { name: '查看差异' }).click();
+  }
+  await expect(page.getByRole('heading', { name: '疑似重复文献' })).toBeVisible();
+  await expect(page.getByLabel(/基准版本/).locator('option:checked')).toContainText('Field Record');
+  await expect(page.getByLabel(/目标版本/).locator('option:checked')).toContainText(
+    'Updated Record',
+  );
+  await page.getByRole('button', { name: '修订 1' }).click();
+  await expect(page.locator('.version-hunk mark')).toHaveText(['6', '9']);
+  const search = page.getByRole('searchbox', { name: '搜索对比段落' });
+  await search.fill('79 FRUITS');
+  await expect(page.locator('.version-hit')).toHaveText('79 fruits');
+  await expect(page.locator('.version-hit mark')).toHaveText('9');
+  await search.fill('no matching passage');
+  await expect(page.getByText('当前筛选下没有匹配段落', { exact: false })).toBeVisible();
+  await search.fill('fruits');
+  await fitsScreen(page);
+  for (const [side, name, value] of [
+    ['A', 'Field Record', '76 fruits'],
+    ['B', 'Updated Record', '79 fruits'],
+  ]) {
+    const source = page.getByRole('button', { name: '查看版本 ' + side + ' 的第 1 页' });
+    await source.click();
+    const context = page.getByRole('region', { name: '引用上下文' });
+    await expect(context).toContainText(name!);
+    await expect(context.locator('[aria-current=location]')).toContainText(value!);
+    const original = context.getByRole('region', { name: /PDF 原件第 1 页，.*高亮/ });
+    await expect(original).toBeInViewport();
+    const reflected = original.locator('.pdf-line-mark');
+    await expect(reflected).toBeInViewport({ ratio: 0.98 });
+    // The fixture starts at y=730 with a 22 point leading and a 12 pt font.
+    const position = await reflected.evaluate((el) => {
+      const mark = el.getBoundingClientRect();
+      const sheet = el.parentElement!.getBoundingClientRect();
+      return [
+        (mark.left - sheet.left) / sheet.width,
+        (mark.top + mark.height / 2 - sheet.top) / sheet.height,
+      ];
+    });
+    expect(position[0]).toBeCloseTo(44 / 612, 2);
+    expect(position[1]).toBeCloseTo((792 - 708 - 4) / 792, 2);
+    const magnify = page.getByRole('button', { name: '放大原页' });
+    await magnify.click();
+    const popup = page.getByRole('dialog', { name: '原页对照' });
+    await expect(popup).toContainText(value!);
+    await expect(popup.locator('.pdf-line-mark')).toBeInViewport({ ratio: 0.96 });
+    await popup.getByRole('button', { name: '适合整页' }).click();
+    await expect(popup.locator('canvas')).toBeInViewport({ ratio: 0.98 });
+    await popup.getByRole('button', { name: '定位原页高亮' }).click();
+    await expect(popup.locator('.pdf-line-mark')).toBeInViewport({ ratio: 0.96 });
+    await page.keyboard.press('Escape');
+    await expect(popup).toBeHidden();
+    await expect(magnify).toBeFocused();
+    if (side === 'A') await page.keyboard.press('Escape');
+    else await page.getByRole('button', { name: '返回版本对比' }).click();
+    await expect(source).toBeFocused();
+    await expect(source).toBeInViewport();
+    await expect(search).toHaveValue('fruits');
+    await expect(page.getByRole('button', { name: '修订 1' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  }
+});
+
+test('the cover only offers v1 to v7 comparison when both are in scope', async ({
+  page,
+  isMobile,
+}) => {
+  if (!isMobile) await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('/');
+  const starters = page.getByRole('region', { name: '研究起点' });
+  await expect(starters).toContainText('v1 和 v7');
+  await upload(page, { ...harvest, name: '1706.03762v1.pdf' });
+  await upload(page, { ...harvest, name: '1706.03762v1 copy.pdf' });
+  await closeLibrary(page);
+  await expect(starters).toContainText('理解公式');
+  await expect(starters).not.toContainText('v1 和 v7');
+  await (await library(page)).getByRole('button', { name: '取消全选', exact: true }).click();
+  await closeLibrary(page);
+  await starters.getByRole('button', { name: /选择文献/ }).click();
+  const shelf = isMobile ? page.getByRole('dialog', { name: '文献源列表' }) : await library(page);
+  if (isMobile) await expect(shelf).toBeVisible();
+  else await expect(shelf.getByRole('checkbox').first()).toBeFocused();
+});
+
 test('source scope and reader preserve the draft on laptop and phone', async ({
   page,
   isMobile,
@@ -204,7 +311,13 @@ test.describe('workspace consent and grounded results', () => {
     await page.route('**/api/research/agent/stream', (r) => r.fulfill({ status: 503 }));
     await query(page, 'OrchidDelta Alpine fruits');
     await page.getByRole('button', { name: /打开证据 E1/ }).click();
-    await expect(page.locator('[aria-current=location]')).toContainText('Harvest Measurements');
+    const context = page.getByRole('region', { name: '引用上下文' });
+    await expect(context).toContainText('Field Record');
+    await expect(context).toContainText('Harvest Measurements');
+    const line = context.locator('[aria-current=location]');
+    await expect(line).toBeFocused();
+    await expect(line.locator('mark')).toContainText('Trees produced 76 fruits in group Alpine');
+    await expect(line).toBeInViewport();
   });
   test('an actual reference can be opened from the graph', async ({ page }) => {
     await upload(
@@ -226,5 +339,43 @@ test.describe('workspace consent and grounded results', () => {
       .first()
       .click();
     await expect(page.locator('[aria-current=location]')).toContainText('Harvest Measurements');
+    await page.getByRole('button', { name: '返回引用图谱' }).click();
+    await expect(
+      page.getByRole('button', { name: /Method Paper → Field Record/ }).first(),
+    ).toBeFocused();
+    await expect(page.getByRole('button', { name: '追踪路径' })).toHaveCount(0);
   });
+});
+
+test('dropping a PDF into the library preserves the draft and opens the actual source without sample translations', async ({
+  page,
+  isMobile,
+}) => {
+  if (!isMobile) await page.setViewportSize({ width: 1366, height: 768 });
+  await page.goto('/');
+  const draft = page.getByLabel('输入科研目标或问题');
+  await draft.fill('Compare the measurements');
+  await page.getByRole('button', { name: '去重', exact: true }).click();
+  const transfer = await page.evaluateHandle(
+    ({ name, data }) => {
+      const files = new DataTransfer();
+      files.items.add(new File([new Uint8Array(data)], name, { type: 'application/pdf' }));
+      return files;
+    },
+    { name: harvest.name, data: Array.from(harvest.buffer) },
+  );
+  const drop = page.getByText('点击选择或拖入 PDF', { exact: true });
+  await drop.dispatchEvent('dragover', { dataTransfer: transfer });
+  await page.getByText('松开以导入 PDF').dispatchEvent('drop', { dataTransfer: transfer });
+  await transfer.dispose();
+  await page.getByRole('button', { name: '在精读器打开原件' }).click();
+  await expect(page.getByText(/PDF 原件渲染就绪/)).toBeVisible();
+  await page.getByRole('button', { name: '双语联动' }).click();
+  await expect(page.getByRole('article', { name: '第 1 页，段落 1' })).toContainText(
+    'Harvest Measurements',
+  );
+  await expect(page.getByText('示例译文', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '问答', exact: true }).click();
+  await expect(draft).toHaveValue('Compare the measurements');
+  await fitsScreen(page);
 });

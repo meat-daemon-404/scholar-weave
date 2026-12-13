@@ -1,7 +1,5 @@
 import { Link } from '@tanstack/react-router';
 import {
-  createContext,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -10,27 +8,29 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { ChevronDown, Menu, PanelLeftClose, PanelLeftOpen, Settings2 } from 'lucide-react';
+import {
+  BookOpen,
+  ChartNoAxesCombined,
+  ChevronDown,
+  Files,
+  Menu,
+  MessagesSquare,
+  Network,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings2,
+} from 'lucide-react';
 import { useLibrary, useRuntime, useStudioUi, type StudioTab } from '../lib/workspace-store';
+import { Shelf } from '../lib/shelf';
 import { ThemeSegmentedControl } from './ThemeSegmentedControl';
 
 const tools = [
-  { id: null, label: '问答', title: '向文献提问' },
-  { id: 'reader', label: '精读', title: '阅读、翻译与核对原文' },
-  { id: 'dedup', label: '去重', title: '解析文献与比对版本' },
-  { id: 'graph', label: '图谱', title: '追踪引用与检索 arXiv' },
-  { id: 'viz', label: '制图', title: '科研制图与写作' },
+  { id: null, icon: MessagesSquare, label: '问答', title: '向文献提问' },
+  { id: 'reader', icon: BookOpen, label: '精读', title: '阅读、翻译与核对原文' },
+  { id: 'dedup', icon: Files, label: '去重', title: '解析文献与比对版本' },
+  { id: 'graph', icon: Network, label: '图谱', title: '追踪引用与检索 arXiv' },
+  { id: 'viz', icon: ChartNoAxesCombined, label: '制图', title: '科研制图与写作' },
 ] as const;
-
-const Shelf = createContext({
-  inline: true,
-  drawer: false,
-  open: () => {},
-  close: () => {},
-});
-export function useShelf() {
-  return useContext(Shelf);
-}
 
 function useFitsShelf(split: boolean) {
   const query = split ? '(min-width: 1640px)' : '(min-width: 1000px)';
@@ -130,6 +130,17 @@ export function AppShell({ children }: { children: ReactNode }) {
         </a>
         <header className="workspace-bar">
           <div className="brand-block">
+            <Link
+              to="/"
+              className="brand-wordmark"
+              aria-label="智阅织程 ScholarWeave 首页"
+              onClick={() => showTool(null)}
+            >
+              <img alt="" width="35" height="35" src="/icon.svg" />
+              <span>
+                智阅织程<em>ScholarWeave</em>
+              </span>
+            </Link>
             <button
               className="icon-action shelf-toggle"
               type="button"
@@ -141,18 +152,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               {fits ? inline ? <PanelLeftClose /> : <PanelLeftOpen /> : <Menu />}
             </button>
-            <Link
-              to="/"
-              className="brand-wordmark"
-              aria-label="智阅织程 ScholarWeave 首页"
-              onClick={() => showTool(null)}
-            >
-              <img alt="" width="29" height="29" src="/icon.svg" />
-              智阅织程 <em>ScholarWeave</em>
-            </Link>
           </div>
           <nav aria-label="工作区面板" className="workspace-nav">
-            {tools.map(({ id, label, title }) => (
+            {tools.map(({ id, label, title, icon: Icon }) => (
               <button
                 type="button"
                 key={label}
@@ -160,6 +162,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 aria-pressed={studioTab === id}
                 onClick={() => showTool(id)}
               >
+                <Icon size={17} aria-hidden="true" />
                 {label}
               </button>
             ))}

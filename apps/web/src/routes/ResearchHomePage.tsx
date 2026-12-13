@@ -1,21 +1,14 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
-import {
-  ArrowUp,
-  Brain,
-  ChevronDown,
-  Library,
-  MessageSquarePlus,
-  Paperclip,
-  Square,
-  X,
-} from 'lucide-react';
-import { useShelf } from '../components/AppShell';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { UploadCloud } from 'lucide-react';
+import { ResearchComposer } from '../components/ResearchComposer';
+import { useShelf } from '../lib/shelf';
 import { ResearchStart, Welcome } from '../components/ResearchStart';
 import { ResearchTurn } from '../components/ResearchTurn';
-import { ImportNotice, SourcesRail } from '../components/SourcesRail';
+import { SourcesRail } from '../components/SourcesRail';
 import { usePaperImports } from '../lib/use-paper-imports';
 import { useResearchChat } from '../lib/use-research-chat';
-import { useLibrary, useStudioUi, type StudioTab } from '../lib/workspace-store';
+import { useStudioUi, type StudioTab } from '../lib/workspace-store';
+import { RenderBoundary } from '../components/RenderBoundary';
 import { StudioPane } from './StudioPane';
 
 interface ResearchHomePageProps {
@@ -27,9 +20,16 @@ export function ResearchHomePage({
   initialStudioTab,
   initialExpanded = false,
 }: ResearchHomePageProps) {
-  const { studioTab, setStudioTab, studioExpanded, setStudioExpanded, openCitationInReader } =
-    useStudioUi();
-  const { selectedPaperIds, papers } = useLibrary();
+  const {
+    studioTab,
+    setStudioTab,
+    studioExpanded,
+    setStudioExpanded,
+    openCitationInReader,
+    setAuditSubTab,
+    setSelectedAuditId,
+  } = useStudioUi();
+  const [dragging, setDragging] = useState(false);
   const shelf = useShelf();
   const chat = useResearchChat();
   const upload = usePaperImports(chat.setAttachedCsv, () => {
@@ -40,7 +40,6 @@ export function ResearchHomePage({
   const follow = useRef(true);
   const citationOrigin = useRef<HTMLButtonElement | null>(null);
   const empty = chat.turns.length === 0;
-  const scope = papers.filter((p) => selectedPaperIds.includes(p.id));
   const attach = () => file.current?.click();
   const ask = (prompt: string) => {
     if (!chat.streaming && !upload.importing) void chat.sendGoal(prompt);
@@ -89,130 +88,30 @@ export function ResearchHomePage({
     }
   }, [studioTab, studioExpanded]);
 
-  function chooseSources() {
+  const openAudit = useCallback(
+    (id: string) => {
+      setSelectedAuditId(id);
+      setAuditSubTab('audit');
+      setStudioTab('audit');
+    },
+    [setSelectedAuditId, setAuditSubTab, setStudioTab],
+  );
+  const chooseSources = useCallback(() => {
     if (!shelf.inline) return shelf.open();
-    const checkbox = document.querySelector<HTMLInputElement>(
-      '.shelf .check-paper input, .shelf input[type="search"]',
-    );
+    const checkbox = document.querySelector<HTMLInputElement>('.shelf .check-paper input');
     if (checkbox) checkbox.focus();
-    else document.querySelector<HTMLButtonElement>('.shelf-import')?.focus();
-  }
+    else document.querySelector<HTMLInputElement>('.shelf input[type="search"]')?.focus();
+  }, [shelf]);
 
   const composer = (
-    <form
-      className="composer"
-      onSubmit={(event) => {
-        event.preventDefault();
-        ask(chat.input);
-      }}
-    >
-      {chat.attachedCsv && (
-        <button
-          type="button"
-          className="composer-scope max-w-full"
-          aria-label="移除 CSV 附件"
-          onClick={() => {
-            chat.setAttachedCsv(null);
-            upload.dismiss();
-          }}
-        >
-          <span className="truncate">{chat.attachedCsv.name}</span>
-          <X size={14} />
-        </button>
-      )}
-      {!shelf.inline && !shelf.drawer && <ImportNotice upload={upload} />}
-      {!shelf.inline && upload.lastDup && (
-        <button type="button" className="composer-scope" onClick={shelf.open}>
-          发现相似文献，查看对比
-        </button>
-      )}
-      <textarea
-        rows={2}
-        aria-label="输入科研目标或问题"
-        value={chat.input}
-        onChange={(e) => chat.setInput(e.target.value)}
-        placeholder={
-          chat.attachedCsv ? '询问表格数据，或核对文献中的结论…' : '提问或粘贴需要核实的结论…'
-        }
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-            e.preventDefault();
-            ask(chat.input);
-          }
-        }}
-      />
-      <div className="composer-tools">
-        <div className="composer-sources">
-          <button
-            className="composer-scope"
-            type="button"
-            onClick={chooseSources}
-            title={scope.map((p) => p.title).join('\n') || '打开文献库'}
-          >
-            <Library size={16} /> {scope.length ? '已选 ' + scope.length + ' 篇文献' : '选择文献'}
-            <ChevronDown size={14} />
-          </button>
-          <button
-            type="button"
-            disabled={upload.importing}
-            onClick={attach}
-            aria-label="上传 PDF 或 CSV"
-            title="上传 PDF 或 CSV"
-          >
-            <Paperclip size={17} />
-            <span>上传 PDF 或 CSV</span>
-          </button>
-        </div>
-        <button
-          type="button"
-          aria-pressed={chat.enableThinking}
-          onClick={() => chat.setEnableThinking((v) => !v)}
-        >
-          <Brain size={16} />
-          深度思考
-        </button>
-        <button
-          type="button"
-          aria-pressed={chat.memoryEnabled}
-          title="使用并学习历史错误，帮助核对结论"
-          onClick={() => chat.setMemoryEnabled((v) => !v)}
-        >
-          记忆
-        </button>
-        {!empty && (
-          <button type="button" aria-label="新对话" title="新对话" onClick={chat.reset}>
-            <MessageSquarePlus size={17} />
-          </button>
-        )}
-        {chat.streaming ? (
-          <button
-            className="send-button"
-            key="stop"
-            type="button"
-            aria-label="停止生成"
-            title="停止生成"
-            onClick={chat.stop}
-          >
-            <Square size={15} fill="currentColor" />
-          </button>
-        ) : (
-          <button
-            className="send-button"
-            key="send"
-            type="submit"
-            aria-label="发送"
-            disabled={!chat.input.trim() || upload.importing}
-          >
-            <ArrowUp size={20} />
-          </button>
-        )}
-      </div>
-      {chat.online && (
-        <p className="composer-note">联网问答会将问题、研究方向和已选文献的相关片段发送给模型。</p>
-      )}
-    </form>
+    <ResearchComposer
+      chat={chat}
+      upload={upload}
+      attach={attach}
+      ask={ask}
+      chooseSources={chooseSources}
+    />
   );
-
   return (
     <div className="workspace" data-split={studioTab !== null} data-expanded={studioExpanded}>
       <SourcesRail upload={upload} />
@@ -221,14 +120,28 @@ export function ResearchHomePage({
         aria-label="科研对话区"
         data-empty={empty}
         onDragOver={(e) => {
-          if (e.dataTransfer.types.includes('Files')) e.preventDefault();
+          if (e.dataTransfer.types.includes('Files')) {
+            e.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)))
+            setDragging(false);
         }}
         onDrop={(e) => {
+          setDragging(false);
           if (!e.dataTransfer.files.length) return;
           e.preventDefault();
           void upload.handleFileUpload(e.dataTransfer.files);
         }}
       >
+        {dragging && (
+          <div role="status" className="drop-mask">
+            <UploadCloud size={42} />
+            松开以导入 PDF 或 CSV
+          </div>
+        )}
         <input
           hidden
           type="file"
@@ -246,7 +159,7 @@ export function ResearchHomePage({
           onClickCapture={(event) => {
             if (!(event.target instanceof Element)) return;
             const button = event.target.closest<HTMLButtonElement>(
-              '.cover-proof button, button[aria-label^="打开证据 E"], .answer-refs button',
+              '.cover-proof :is(.cover-link, .cover-measure, .cover-quote-link), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
             );
             if (!button) return;
             if (citationOrigin.current) delete citationOrigin.current.dataset.citationActive;
@@ -261,13 +174,25 @@ export function ResearchHomePage({
           <div className="chat-content">
             {empty ? (
               <>
-                <Welcome csv={!!chat.attachedCsv} />
+                <Welcome csv={chat.attachedCsv?.name} chooseSources={chooseSources} />
                 {composer}
-                <ResearchStart ask={ask} csv={!!chat.attachedCsv} attach={attach} />
+                <ResearchStart
+                  ask={ask}
+                  csv={!!chat.attachedCsv}
+                  attach={attach}
+                  chooseSources={chooseSources}
+                />
               </>
             ) : (
               chat.turns.map((turn) => (
-                <ResearchTurn key={turn.id} turn={turn} onOpenCitation={openCitationInReader} />
+                <RenderBoundary key={turn.id} title="本轮回答">
+                  <ResearchTurn
+                    turn={turn}
+                    onOpenCitation={openCitationInReader}
+                    onReview={openAudit}
+                    onSources={chooseSources}
+                  />
+                </RenderBoundary>
               ))
             )}
           </div>

@@ -1,14 +1,20 @@
-import { useState } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowUpRight,
+  ArrowRight,
+  BookOpen,
   BookOpenText,
   ChartColumn,
+  ChevronLeft,
+  ChevronRight,
   FileSearch,
+  FileSpreadsheet,
   FileText,
   GitCompare,
   Library,
   Network,
   RefreshCw,
+  ScanLine,
   ShieldCheck,
   Sigma,
   TextSearch,
@@ -16,82 +22,244 @@ import {
 } from 'lucide-react';
 import { DEMO_PAPER_V7 } from '@scholarweave/research-engine';
 import { useLibrary, useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
-import { useShelf } from './AppShell';
+import { PaperCover } from './PaperCover';
+import { EvidenceSky } from './EvidenceSky';
 import './research-cover.css';
 
-// This figure quotes the selected teaching excerpt, never a user's paper.
-// The claim, quote and reader target come from the same line; omit the
-// figure if the example changes or the source is no longer in scope.
-function trainingExample(paper?: WorkspacePaper) {
-  if (!paper?.pages) return;
-  for (const page of paper.pages) {
-    for (const line of page.lines) {
-      const match = line.str.match(
-        /(Our big Transformer model achieves )(\d+(?:\.\d+)?) (BLEU)( on WMT 2014 English-to-German)\b/,
-      );
-      if (!match) continue;
-      const [snippet, before, score, unit, after] = match;
-      return {
-        title: paper.title.replace(/^示例节选 · /, ''),
-        target: { paperId: paper.id, page: page.num, snippet },
-        before,
-        score,
-        unit,
-        after,
-      };
+// Each annotation is literally part of the selected example, including its units.
+// The exact same string is sent to the reader for highlighting.
+function trainingExamples(paper?: WorkspacePaper) {
+  const pages = paper?.pages;
+  if (!paper || !pages) return [];
+  const metrics = [
+    {
+      label: 'WMT 2014 · 英译德',
+      short: '英译德',
+      re: /(Our big Transformer model achieves )(\d+(?:\.\d+)?) (BLEU)( on WMT 2014 English-to-German)\b/,
+    },
+    {
+      label: 'WMT 2014 · 英译法',
+      short: '英译法',
+      re: /(and )(\d+(?:\.\d+)?) (BLEU)( on WMT 2014 English-to-French)\b/,
+    },
+    {
+      label: '训练时长 · 8 张 P100',
+      short: '训练时长',
+      re: /(after training for )(\d+(?:\.\d+)?) (days)( on 8 P100 GPUs)\b/,
+    },
+  ];
+  return metrics.flatMap(({ label, short, re }) => {
+    for (const page of pages) {
+      for (const line of page.lines) {
+        const match = line.str.match(re);
+        if (!match) continue;
+        const [snippet, before, score, unit, after] = match;
+        return [
+          {
+            label,
+            short,
+            title: paper.title.replace(/^示例节选 · /, ''),
+            target: { paperId: paper.id, page: page.num, snippet },
+            before,
+            score,
+            unit,
+            after,
+          },
+        ];
+      }
     }
-  }
+    return [];
+  });
 }
 
-export function Welcome({ csv }: { csv: boolean }) {
-  const { papers, selectedPaperIds } = useLibrary();
-  const { openCitationInReader } = useStudioUi();
-  const example =
-    !csv &&
-    trainingExample(
-      papers.find(
-        (p) => p.source === 'demo' && p.id === DEMO_PAPER_V7.id && selectedPaperIds.includes(p.id),
-      ),
-    );
+export function Welcome({ csv, chooseSources }: { csv?: string; chooseSources: () => void }) {
+  const { papers, selectedPaperIds, activePaper, setActivePaperId } = useLibrary();
+  const { studioTab, openCitationInReader, setStudioTab, setActiveCitationTarget } = useStudioUi();
+  const [index, setIndex] = useState(0);
+  const touch = useRef<{ x: number; y: number } | null>(null);
+  const anchors = useRef<HTMLDivElement>(null);
+  const selected = papers.filter((p) => selectedPaperIds.includes(p.id));
+  const source = selected.find((p) => p.source === 'demo' && p.id === DEMO_PAPER_V7.id);
+  const examples = trainingExamples(source);
+  const current = index % Math.max(1, examples.length);
+  const example = !csv && examples[current];
+  const paper = selected.find((p) => p.id === activePaper.id) ?? selected[0];
+  function selectExample(next: number) {
+    const position = (next + examples.length) % examples.length;
+    const item = examples[position];
+    if (!item || current === position) return;
+    setIndex(position);
+    // Only follow the cover while reading this same sample in the split pane.
+    if (studioTab === 'reader' && activePaper.id === item.target.paperId)
+      openCitationInReader(item.target);
+  }
+
+  function navigateExample(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const positions: Record<string, number> = {
+      ArrowLeft: current - 1,
+      ArrowRight: current + 1,
+      Home: 0,
+      End: examples.length - 1,
+    };
+    const next = positions[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    selectExample(next);
+    const group = anchors.current;
+    if (group?.contains(event.currentTarget)) {
+      const position = (next + examples.length) % examples.length;
+      group.querySelectorAll('button')[position]?.focus({ preventScroll: true });
+    }
+  }
+
+  function openDocument() {
+    if (csv) return setStudioTab('viz');
+    if (!paper) return chooseSources();
+    setActivePaperId(paper.id);
+    setActiveCitationTarget(null);
+    setStudioTab('reader');
+  }
+
   return (
-    <header className="research-cover">
-      <h1>
-        每个结论，
-        <span>
-          都能回到<em>原文</em>
-        </span>
-      </h1>
+    <header className="research-cover" data-example={!!example} data-compact={!!studioTab}>
+      {!studioTab && <EvidenceSky />}
       {example ? (
-        <figure className="cover-proof">
-          <div className="cover-measure">
-            <strong>
-              {example.score} <small>{example.unit}</small>
-            </strong>
-            <span>WMT 2014 · 英译德</span>
-          </div>
+        <figure
+          className="cover-proof"
+          data-index={current}
+          onTouchStart={(event) => {
+            const start = event.touches[0];
+            touch.current =
+              event.touches.length === 1 && start && !(event.target as Element).closest('button')
+                ? { x: start.clientX, y: start.clientY }
+                : null;
+          }}
+          onTouchCancel={() => {
+            touch.current = null;
+          }}
+          onTouchEnd={(event) => {
+            const start = touch.current;
+            touch.current = null;
+            const end = event.changedTouches[0];
+            if (!start || !end || event.touches.length) return;
+            const dx = end.clientX - start.x;
+            if (Math.abs(dx) > Math.max(44, Math.abs(end.clientY - start.y) * 1.6))
+              selectExample(current + (dx < 0 ? 1 : -1));
+          }}
+        >
+          <figcaption>
+            <span>
+              <BookOpen size={15} /> 示例节选 {example.target.page}
+            </span>
+            <cite lang="en">{example.title}</cite>
+          </figcaption>
+          <h1>
+            每个结论，
+            <wbr />
+            都能回到<em>原文</em>
+          </h1>
           <blockquote lang="en">
-            “{example.before}
-            <mark>
-              {example.score} {example.unit}
-            </mark>
+            “{current !== 0 && '…'}
+            {example.before}
+            <button
+              type="button"
+              className="cover-quote-link"
+              aria-label={`查看 ${example.score} ${example.unit} 的示例原句`}
+              onClick={() => openCitationInReader(example.target)}
+            >
+              <mark>
+                {example.score} {example.unit}
+              </mark>
+            </button>
             {example.after}…”
           </blockquote>
-          <figcaption>
-            <span>示例节选 {example.target.page}</span>
-            <cite lang="en">{example.title}</cite>
-            <button type="button" onClick={() => openCitationInReader(example.target)}>
-              查看示例原文 <ArrowUpRight size={17} />
+          <div className="cover-actions">
+            <button
+              type="button"
+              className="cover-link"
+              onClick={() => openCitationInReader(example.target)}
+            >
+              查看示例原文 <ArrowRight size={17} />
             </button>
-          </figcaption>
+            {examples.length > 1 && (
+              <div className="proof-switch" role="group" aria-label="切换示例证据">
+                <button
+                  type="button"
+                  onKeyDown={navigateExample}
+                  onClick={() => selectExample(current - 1)}
+                  aria-label="上一条证据"
+                >
+                  <ChevronLeft size={17} />
+                </button>
+                <span aria-live="polite" aria-atomic="true">
+                  <span className="visually-hidden">
+                    {example.label} · {example.score} {example.unit}，
+                  </span>
+                  {current + 1} / {examples.length}
+                </span>
+                <button
+                  type="button"
+                  onKeyDown={navigateExample}
+                  onClick={() => selectExample(current + 1)}
+                  aria-label="下一条证据"
+                >
+                  <ChevronRight size={17} />
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="cover-constellation">
+            <button
+              className="cover-measure"
+              type="button"
+              onClick={() => openCitationInReader(example.target)}
+              aria-label={`定位示例原句 · ${example.label} · ${example.score} ${example.unit}`}
+            >
+              <strong key={example.label}>
+                {example.score} <small>{example.unit}</small>
+              </strong>
+              <ArrowUpRight size={18} aria-hidden />
+              <span>{example.label}</span>
+            </button>
+            <div className="cover-points" ref={anchors} role="group" aria-label="选择证据指标">
+              {examples.map((item, i) => (
+                <button
+                  key={item.short}
+                  type="button"
+                  aria-label={`${item.short} · ${item.score} ${item.unit}`}
+                  aria-pressed={current === i}
+                  tabIndex={current === i ? 0 : -1}
+                  onClick={() => selectExample(i)}
+                  onKeyDown={navigateExample}
+                >
+                  <span>{item.short}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         </figure>
+      ) : !csv && paper?.hasBinary ? (
+        <PaperCover key={paper.id} paper={paper} count={selected.length} />
       ) : (
-        <p>
-          {csv
-            ? '向表格提问，或在「制图」中绘制图表。'
-            : selectedPaperIds.length
-              ? '向已选文献提问，点击回答中的引用核对原文。'
-              : '先勾选文献，或导入自己的 PDF 和实验数据。'}
-        </p>
+        <div className="cover-work">
+          <div className="cover-caption">
+            {csv ? <FileSpreadsheet size={16} /> : <ScanLine size={16} />}
+            {csv ? '实验数据' : paper ? '文献问答' : '文献库'}
+          </div>
+          <h1>{csv ? '从数据到图表' : paper ? '向所选文献提问' : '从一篇文献开始'}</h1>
+          <p title={csv || paper?.title}>
+            {csv ||
+              (paper
+                ? paper.title.replace(/^示例节选 · /, '') +
+                  (selected.length > 1 ? ' 等 ' + selected.length + ' 篇文献' : '')
+                : '勾选已有文献，或把 PDF 和 CSV 拖到这里。')}
+          </p>
+          <button className="cover-link" type="button" onClick={openDocument}>
+            {csv ? '打开实验制图' : paper ? '打开精读' : '选择文献源'}
+            <ArrowRight size={17} />
+          </button>
+        </div>
       )}
     </header>
   );
@@ -107,26 +275,36 @@ export function ResearchStart({
   ask,
   csv,
   attach,
+  chooseSources,
 }: {
   ask: (prompt: string) => void;
   csv: boolean;
   attach: () => void;
+  chooseSources: () => void;
 }) {
-  const { papers, selectedPaperIds, activePaper } = useLibrary();
-  const { setStudioTab } = useStudioUi();
-  const shelf = useShelf();
+  const { papers, selectedPaperIds, activePaper, setActivePaperId } = useLibrary();
+  const { setStudioTab, setActiveCitationTarget } = useStudioUi();
   const [alternate, setAlternate] = useState(false);
   const scope = papers.filter((p) => selectedPaperIds.includes(p.id));
   const first = scope.find((p) => p.id === activePaper.id) ?? scope[0];
-  const transformer = scope.some((p) => p.arxivId?.startsWith('1706.03762'));
-  const pair = scope.filter((p) => p.arxivId?.startsWith('1706.03762')).length > 1;
-  const topic = first?.chunks[0]?.section?.slice(0, 32) || first?.title.slice(0, 32);
+  const ids = new Set(scope.map((p) => p.arxivId));
+  const transformer = scope.some((p) => /^1706\.03762(?:v\d+)?$/.test(p.arxivId ?? ''));
+  const pair = ids.has('1706.03762v1') && ids.has('1706.03762v7');
+  const section = first?.chunks.find(
+    (chunk) => chunk.section && chunk.section !== 'Overview',
+  )?.section;
+  const topic = (section || first?.title)?.slice(0, 32);
   const tools: Starter[] = [
     {
       icon: BookOpenText,
       label: '精读原文',
       text: '按章节阅读，查看段落和参考文献',
-      action: () => setStudioTab('reader'),
+      action: () => {
+        if (!first) return chooseSources();
+        setActivePaperId(first.id);
+        setActiveCitationTarget(null);
+        setStudioTab('reader');
+      },
     },
     {
       icon: Network,
@@ -152,13 +330,13 @@ export function ResearchStart({
           {
             icon: ShieldCheck,
             label: '核验结论',
-            text: '原文支持“训练使用了 512 块 TPU”这一说法吗？请核对 Training。',
+            text: '论文提到用 512 块 TPU 训练吗？请核对原文。',
           },
           pair
             ? {
                 icon: GitCompare,
                 label: '对比版本',
-                text: '对比 v1 和 v7 中关于 Attention 的描述，有哪些差异？',
+                text: 'v1 和 v7 对 Attention 的描述有何差异？',
               }
             : { icon: Sigma, label: '理解公式', text: 'Attention 公式中的 Q、K 和 V 分别指什么？' },
         ]
@@ -182,20 +360,31 @@ export function ResearchStart({
               },
         ]
     : [
-        { icon: Library, label: '选择文献', text: '勾选本次提问使用的文献', action: shelf.open },
+        { icon: Library, label: '选择文献', text: '勾选本次提问使用的文献', action: chooseSources },
         { icon: FileText, label: '导入文件', text: '从设备添加 PDF 或 CSV', action: attach },
         tools[2]!,
       ];
   if (csv)
-    prompts.splice(0, 1, {
-      icon: ChartColumn,
-      label: '分析数据',
-      text: '计算 CSV 中各数值列的平均值和标准差。',
-    });
+    prompts.splice(
+      0,
+      prompts.length,
+      {
+        icon: ChartColumn,
+        label: '分析数据',
+        text: '计算 CSV 中各数值列的平均值和标准差。',
+      },
+      tools[2]!,
+      {
+        icon: FileSpreadsheet,
+        label: '更换数据',
+        text: '从设备重新选择实验 CSV 文件',
+        action: attach,
+      },
+    );
   return (
     <section className="starters cover-starters" aria-label="研究起点">
       <div className="starter-heading">
-        <h2>{alternate ? '研究工具' : first || csv ? '试试这样问' : '开始研究'}</h2>
+        <h2>{alternate ? '研究工具' : first || csv ? '从一个问题开始' : '开始研究'}</h2>
         <button type="button" onClick={() => setAlternate(!alternate)}>
           <RefreshCw size={14} />
           换一组

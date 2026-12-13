@@ -13,7 +13,7 @@ export function usePaperImports(
   closeDrawer: () => void,
 ) {
   const { papers, addPaper, removePaper, setActivePaperId } = useLibrary();
-  const { setStudioTab, setActiveCitationTarget } = useStudioUi();
+  const { setStudioTab, setActiveCitationTarget, setComparison } = useStudioUi();
   const [importing, setImporting] = useState(false);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   const [lastDup, setLastDup] = useState<{
@@ -132,6 +132,12 @@ export function usePaperImports(
     importing,
     busyMsg,
     lastDup: visibleDuplicate,
+    openComparison: () => {
+      if (!visibleDuplicate) return;
+      setComparison([visibleDuplicate.match.existingId, visibleDuplicate.newPaperId]);
+      setStudioTab('dedup');
+      closeDrawer();
+    },
     handleFileUpload,
     handleQuickArxiv,
     handleKeepRecommended,
