@@ -226,6 +226,43 @@ test('the cover only offers v1 to v7 comparison when both are in scope', async (
   else await expect(shelf.getByRole('checkbox').first()).toBeFocused();
 });
 
+test('arrow keys in the source sidebar or drawer preserve the PDF citation', async ({
+  page,
+  isMobile,
+}) => {
+  // At 1640px the sources stay inline even with the reader open.
+  if (!isMobile) await page.setViewportSize({ width: 1640, height: 900 });
+  await page.route('**/api/research/health', (route) =>
+    route.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.goto('/');
+  await upload(
+    page,
+    fixture('Field Notes', [
+      ['Study design and controls.'],
+      ['OrchidDelta produced 76 Alpine fruits.'],
+      ['Weather conditions and limitations.'],
+    ]),
+  );
+  await query(page, 'OrchidDelta Alpine fruits');
+  await page.getByRole('button', { name: /^打开证据 E1\b/ }).press('Enter');
+  const line = page.locator('[aria-current="location"]');
+  await expect(line).toBeFocused();
+  await expect(line).toContainText('OrchidDelta');
+
+  const rail = await library(page);
+  await rail.getByRole('button', { name: /导入文献/ }).press('ArrowRight');
+  await expect(line).toHaveCount(1);
+  await rail.getByRole('button', { name: 'Field Notes 的更多操作' }).press('ArrowLeft');
+  await closeLibrary(page);
+  await expect(line).toBeInViewport();
+  await expect(line).toContainText('OrchidDelta');
+  await expect(page.getByLabel('跳至页码')).toHaveValue('2');
+
+  await line.press('ArrowRight');
+  await expect(page.getByRole('region', { name: '逐行文本' })).toContainText('Weather conditions');
+});
+
 test('source scope and reader preserve the draft on laptop and phone', async ({
   page,
   isMobile,

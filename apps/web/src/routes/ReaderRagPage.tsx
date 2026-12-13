@@ -419,7 +419,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
       if (
         event.target instanceof Element &&
         event.target.closest(
-          '.reader-page-jump, input, textarea, select, [contenteditable], [role="combobox"]',
+          '.shelf, .reader-page-jump, input, textarea, select, [contenteditable], [role="combobox"]',
         )
       )
         return;
