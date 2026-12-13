@@ -366,3 +366,34 @@ test('a long model name stays accessible on a narrow screen and the browser tint
   await expect(page.getByRole('dialog', { name: '专注展示' })).toBeVisible();
   expect(requests).toEqual([]);
 });
+
+test('search in a long revision keeps all matched words and opens the original text', async ({
+  page,
+}) => {
+  await button(page, '去重').click();
+  await button(page, '跨版本对比').click();
+  const search = page.getByRole('searchbox', { name: '搜索对比段落' });
+  await search.fill('significantly');
+  const first = page.locator('.version-hunk').first();
+  const hits = first.locator('.version-hit');
+  await expect(hits).toHaveText(['significantly', 'significantly']);
+  await expect(first).not.toContainText('The dominant sequence');
+  const show = first.getByRole('button', { name: '展开整段' });
+  await show.press('Enter');
+  await expect(first).toContainText('The dominant sequence');
+  await expect(hits).toHaveText(['significantly', 'significantly']);
+  const close = first.getByRole('button', { name: '收起整段' });
+  await expect(close).toBeFocused();
+  await close.click();
+  await expect(first).not.toContainText('The dominant sequence');
+  await search.fill('attention mechanism');
+  await expect(hits).toHaveCount(3);
+  await expect(first.locator('.version-hit mark')).toContainText('attention mechanism');
+  await first.getByRole('button', { name: /查看版本 B/ }).click();
+  await expect(page.locator('[aria-current=location]')).toContainText('attention mechanism');
+  await button(page, '返回版本对比').click();
+  await expect(search).toHaveValue('attention mechanism');
+  await search.clear();
+  await expect(first).toContainText('The dominant sequence');
+  await expect(first.locator('.version-skip')).toHaveCount(0);
+});

@@ -1,6 +1,6 @@
 import { versionRanges, type Change } from '../lib/version-ranges';
 import { Fragment, useMemo, useState } from 'react';
-import { ArrowUpRight, GitCompareArrows, Search } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, GitCompareArrows, Search } from 'lucide-react';
 import { useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
 import type { comparePaperVersions } from '@scholarweave/research-engine';
 
@@ -10,7 +10,7 @@ type Kind = keyof typeof kinds;
 
 // Keep the search highlight across a revision boundary, e.g. when only
 // the final digit of a value changes. The underlying source stays selectable.
-function highlighted(text: string, query: string, changes: Change[] = []) {
+function highlighted(text: string, query: string, changes: Change[] = [], compact = false) {
   let first = 0;
   function fragment(from: number, to: number) {
     if (to <= from) return null;
@@ -38,7 +38,35 @@ function highlighted(text: string, query: string, changes: Change[] = []) {
       </>
     );
   }
-  if (!query) return fragment(0, text.length);
+  if (!query) return { content: fragment(0, text.length), clipped: false };
+  // Shorten only the gaps between hits. Keep every hit, all change offsets
+  // and the full source text used by the two PDF anchors.
+  let clipped = false;
+  function context(from: number, to: number) {
+    if (!compact || text.length < 180 || (from === 0 && to === text.length)) {
+      return fragment(from, to);
+    }
+    const left = from === 0 ? from : from + 72;
+    const right = to === text.length ? to : to - 52;
+    if (right - left < 48) return fragment(from, to);
+    // Prefer a nearby word boundary. Never split a surrogate pair in CJK/OCR text.
+    const suffix = text.slice(left, left + 16).match(/^[\p{L}\p{N}]+(?=\s)/u);
+    const prefix = text.slice(right - 16, right).match(/\s([\p{L}\p{N}]+)$/u);
+    let end = left === from ? left : left + (suffix?.[0].length ?? 0);
+    let start = right === to ? right : right - (prefix?.[1]?.length ?? 0);
+    if (/[\uDC00-\uDFFF]/.test(text.charAt(end))) end++;
+    if (/[\uDC00-\uDFFF]/.test(text.charAt(start))) start--;
+    clipped = true;
+    return (
+      <>
+        {fragment(from, end)}
+        <span className="version-skip" aria-label="省略部分原文">
+          …
+        </span>
+        {fragment(start, to)}
+      </>
+    );
+  }
   const parts = [];
   const lower = text.toLowerCase();
   let from = 0;
@@ -46,18 +74,22 @@ function highlighted(text: string, query: string, changes: Change[] = []) {
     const to = i + query.length;
     parts.push(
       <Fragment key={i}>
-        {fragment(from, i)}
+        {context(from, i)}
         <span className="version-hit">{fragment(i, to)}</span>
       </Fragment>,
     );
     from = to;
   }
-  return (
-    <>
-      {parts}
-      {fragment(from, text.length)}
-    </>
-  );
+  const tail = context(from, text.length);
+  return {
+    content: (
+      <>
+        {parts}
+        {tail}
+      </>
+    ),
+    clipped,
+  };
 }
 
 function SourceButton({
@@ -128,6 +160,17 @@ function VersionRow({
         : { left: [], right: [] },
     [h],
   );
+  const [open, setOpen] = useState<{ row: typeof h; query: string } | null>(null);
+  const expanded = open?.row === h && open.query === query;
+  const modified = h.kind === 'modified';
+  const a = highlighted(
+    modified ? (h.v1Text ?? '') : (h.v2Text ?? h.v1Text ?? ''),
+    query,
+    ranges.left,
+    !expanded,
+  );
+  const b = modified ? highlighted(h.v2Text ?? '', query, ranges.right, !expanded) : null;
+  const collapsible = expanded || a.clipped || b?.clipped;
   return (
     <article data-kind={h.kind} className="version-hunk">
       <div className="version-line">
@@ -136,9 +179,20 @@ function VersionRow({
             <i aria-hidden />
             {kinds[h.kind]}
           </span>
-          {highlighted(h.section === 'Front Matter' ? '文献开头' : h.section, query)}
+          {highlighted(h.section === 'Front Matter' ? '文献开头' : h.section, query).content}
         </h3>
         <div className="version-sources">
+          {collapsible && (
+            <button
+              type="button"
+              className="version-expand"
+              aria-expanded={expanded}
+              onClick={() => setOpen(expanded ? null : { row: h, query })}
+            >
+              <ChevronDown size={14} aria-hidden />
+              {expanded ? '收起整段' : '展开整段'}
+            </button>
+          )}
           {h.v1Page && (
             <SourceButton
               side="A"
@@ -165,15 +219,15 @@ function VersionRow({
         <div className="version-columns">
           <p>
             <strong>A · 基准版本</strong>
-            {highlighted(h.v1Text ?? '', query, ranges.left)}
+            {a.content}
           </p>
           <p>
             <strong>B · 目标版本</strong>
-            {highlighted(h.v2Text ?? '', query, ranges.right)}
+            {b?.content}
           </p>
         </div>
       ) : (
-        <p>{highlighted(h.v2Text ?? h.v1Text ?? '', query)}</p>
+        <p>{a.content}</p>
       )}
     </article>
   );
