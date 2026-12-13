@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowDown,
+  ArrowDownLeft,
   CalendarDays,
   Maximize2,
   Minimize2,
@@ -654,7 +655,7 @@ function CitationCanvas({
               {preview.year || '年份未知'} · {preview.communityLabel}
             </span>
             <span>
-              入 {preview.inDegree} / 出 {preview.outDegree} · PageRank {preview.pageRank}
+              被引用 {preview.inDegree} · 引用了 {preview.outDegree} · PageRank {preview.pageRank}
             </span>
           </div>
         )}
@@ -749,25 +750,45 @@ function ExamplePreview({ onOpen }: { onOpen: () => void }) {
         {edges.map(({ source, target }) => {
           const a = grid.get(source)!,
             b = grid.get(target)!;
+          const active = source === 'transformer-2017' || target === 'transformer-2017';
           return (
-            <line
+            <path
               key={source + '-' + target}
-              x1={a.x}
-              y1={a.y}
-              x2={b.x}
-              y2={b.y}
-              stroke="#8ddfff"
-              strokeOpacity={0.6}
-              strokeWidth={2}
+              d={networkCurve(a, b, grid, 720, 350)}
+              fill="none"
+              stroke={active ? '#97eeff' : '#8ddfff'}
+              strokeOpacity={active ? 0.97 : 0.53}
+              strokeWidth={active ? 3 : 1.8}
             />
           );
         })}
         {nodes.map((n) => {
           const { x, y, r } = grid.get(n.id)!;
           const color = ORBIT_COLORS[n.community] ?? ORBIT_COLORS[4];
+          const primary = n.id === 'transformer-2017';
+          const label = primary || n.id === 'alexnet-2012' || n.id === 'rag-2020';
           return (
             <g key={n.id}>
               <circle cx={x} cy={y} r={r * 2.1} fill={color} opacity=".18" />
+              {primary && (
+                <circle cx={x} cy={y} r={r + 6} stroke="#fff3ac" strokeWidth={3} fill="none" />
+              )}
+              {label && (
+                <text
+                  x={x}
+                  y={y + r + 32}
+                  textAnchor="middle"
+                  fontWeight={650}
+                  fontSize={23}
+                  style={{ paintOrder: 'stroke' }}
+                  stroke="#0c244a"
+                  strokeWidth={8}
+                  strokeLinejoin="round"
+                  fill={primary ? '#fff3ac' : '#e9f6ff'}
+                >
+                  {EXAMPLE_LABELS[n.id]}
+                </text>
+              )}
               <circle cx={x} cy={y} r={r} stroke="#f5ffff" strokeWidth={1.8} fill={color} />
             </g>
           );
@@ -1126,6 +1147,32 @@ export function DiscoveryGraphPage() {
     [graph.edges, selectedId, pathEdgeSet],
   );
 
+  const neighbors = useMemo(() => {
+    const references: CitationGraphNode[] = [];
+    const citations: CitationGraphNode[] = [];
+    for (const edge of graph.edges) {
+      if (edge.source !== selectedId && edge.target !== selectedId) continue;
+      const outgoing = edge.source === selectedId;
+      const other = nodeById.get(outgoing ? edge.target : edge.source);
+      if (other) (outgoing ? references : citations).push(other);
+    }
+    return { references, citations };
+  }, [graph.edges, nodeById, selectedId]);
+
+  function followCitation(node: CitationGraphNode) {
+    if (communityFilter !== 'all' && node.community !== communityFilter) setCommunityFilter('all');
+    setNodeSearch('');
+    setSelectedNodeId(node.id);
+    setPathTargetId('');
+    requestAnimationFrame(() => {
+      const plot = graphStart.current
+        ?.closest('section')
+        ?.querySelector<HTMLElement>('.sw-net-viewport');
+      plot?.focus({ preventScroll: true });
+      plot?.scrollIntoView?.({ block: 'center' });
+    });
+  }
+
   function toggleSource() {
     setDemoLibrary(showDemo ? null : libraryKey);
     setSelectedNodeId('');
@@ -1195,7 +1242,7 @@ export function DiscoveryGraphPage() {
               <div className="net-start">
                 <LibraryBig size={26} aria-hidden />
                 <h2>从文献库开始建图</h2>
-                <p>导入 PDF 或从下方检索 arXiv 论文。图谱只连接能从库内参考文献中核对的论文。</p>
+                <p>导入 PDF，或检索 arXiv 论文。系统会核对参考文献，连接库内有引用关系的论文。</p>
                 <div className="sw-net-actions">
                   <button
                     type="button"
@@ -1343,6 +1390,40 @@ export function DiscoveryGraphPage() {
                 )}
               </div>
             )}
+            {!pathTargetId &&
+              (neighbors.references.length > 0 || neighbors.citations.length > 0) && (
+                <div className="net-neighbors" role="group" aria-label="相邻文献">
+                  {(['references', 'citations'] as const).map((direction) => {
+                    const outgoing = direction === 'references';
+                    const papers = neighbors[direction];
+                    const heading = outgoing ? '引用了' : '被引用';
+                    return (
+                      papers.length > 0 && (
+                        <div key={direction}>
+                          <span>
+                            {outgoing ? <ArrowUpRight size={15} /> : <ArrowDownLeft size={15} />}
+                            {heading} {papers.length}
+                          </span>
+                          <div>
+                            {papers.map((paper) => (
+                              <button
+                                type="button"
+                                key={paper.id}
+                                title={paper.title}
+                                aria-label={`沿${outgoing ? '参考文献' : '被引文献'}跳转至 ${paper.title}`}
+                                onClick={() => followCitation(paper)}
+                              >
+                                <i style={{ backgroundColor: COMMUNITY_COLORS[paper.community] }} />
+                                <span>{(showDemo && EXAMPLE_LABELS[paper.id]) || paper.title}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )
+                    );
+                  })}
+                </div>
+              )}
             {!showDemo && (
               <div className="sw-net-evidence">
                 <h2>引用依据</h2>

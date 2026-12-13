@@ -175,14 +175,24 @@ export function ResearchComposer({ chat, upload, attach, ask, chooseSources }: C
           <X size={14} />
         </button>
       )}
-      {!shelf.inline && !shelf.drawer && <ImportNotice upload={upload} />}
+      {!shelf.inline &&
+        !shelf.drawer &&
+        (chat.attachedCsv &&
+        !upload.importing &&
+        upload.busyMsg === '已添加表格 ' + chat.attachedCsv.name ? (
+          <span className="sr-only" role="status">
+            {upload.busyMsg}
+          </span>
+        ) : (
+          <ImportNotice upload={upload} />
+        ))}
       {!shelf.inline && upload.lastDup && (
         <button type="button" className="composer-scope" onClick={upload.openComparison}>
           发现相似文献，查看对比
         </button>
       )}
       <textarea
-        rows={2}
+        rows={empty ? 2 : 1}
         aria-label="输入科研目标或问题"
         value={chat.input}
         onChange={(e) => chat.setInput(e.target.value)}
@@ -190,7 +200,9 @@ export function ResearchComposer({ chat, upload, attach, ask, chooseSources }: C
         placeholder={
           chat.attachedCsv
             ? '询问表格数据，或核对文献中的结论…'
-            : '向文献提问，或粘贴一段需要核实的结论…'
+            : empty
+              ? '向文献提问，或粘贴一段需要核实的结论…'
+              : '继续追问，或核对新的结论…'
         }
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {

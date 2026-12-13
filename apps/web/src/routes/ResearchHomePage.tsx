@@ -9,6 +9,7 @@ import { usePaperImports } from '../lib/use-paper-imports';
 import { useResearchChat } from '../lib/use-research-chat';
 import { useStudioUi, type StudioTab } from '../lib/workspace-store';
 import { RenderBoundary } from '../components/RenderBoundary';
+import { WorkspaceDivider } from '../components/WorkspaceDivider';
 import { StudioPane } from './StudioPane';
 
 interface ResearchHomePageProps {
@@ -84,6 +85,20 @@ export function ResearchHomePage({
       if (!studioTab) origin.focus({ preventScroll: true });
     }
     if (!studioTab || studioTab === 'reader') {
+      const card = origin.closest<HTMLElement>('.extract');
+      const pane = scroll.current;
+      if (card && pane && pane.clientHeight) {
+        // Keep the excerpt, its source and the selected number together if they fit.
+        const region = pane.getBoundingClientRect();
+        const box = card.getBoundingClientRect();
+        const gap = 58;
+        if (box.height + gap + 10 <= region.height) {
+          if (box.top < region.top + gap) pane.scrollTop += box.top - region.top - gap;
+          else if (box.bottom > region.bottom - 10)
+            pane.scrollTop += box.bottom - region.bottom + 10;
+          return;
+        }
+      }
       origin.scrollIntoView?.({ block: 'nearest' });
     }
   }, [studioTab, studioExpanded]);
@@ -116,6 +131,7 @@ export function ResearchHomePage({
     <div className="workspace" data-split={studioTab !== null} data-expanded={studioExpanded}>
       <SourcesRail upload={upload} />
       <section
+        id="conversation"
         className="chat-pane"
         aria-label="科研对话区"
         data-empty={empty}
@@ -174,7 +190,7 @@ export function ResearchHomePage({
           <div className="chat-content">
             {empty ? (
               <>
-                <Welcome csv={chat.attachedCsv?.name} chooseSources={chooseSources} />
+                <Welcome attachment={chat.attachedCsv} chooseSources={chooseSources} />
                 {composer}
                 <ResearchStart
                   ask={(prompt) => ask(prompt, 'starter')}
@@ -199,6 +215,7 @@ export function ResearchHomePage({
         </div>
         {!empty && <div className="chat-footer">{composer}</div>}
       </section>
+      {studioTab && <WorkspaceDivider />}
       <StudioPane
         attachedCsv={chat.attachedCsv}
         setAttachedCsv={chat.setAttachedCsv}

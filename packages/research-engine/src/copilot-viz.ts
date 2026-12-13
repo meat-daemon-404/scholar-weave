@@ -79,6 +79,11 @@ const THEME_PALETTES: Record<FigureTheme, string[]> = {
   okabeIto: ['#0072B2', '#E69F00', '#009E73', '#CC79A7', '#56B4E9'],
 };
 
+/** Keep the editor swatches and exported figures on the same palette. */
+export function figurePalette(theme: FigureTheme): readonly string[] {
+  return [...THEME_PALETTES[theme]];
+}
+
 /** 解析 CSV/TSV 数据集 */
 export function parseCsvDataset(csvText: string): CsvDataset {
   const input = csvText.replace(/^\uFEFF/, '').trim();
@@ -957,6 +962,10 @@ const BLUEPRINT_SECTIONS = [
   },
 ];
 
+export const WRITING_SECTIONS: readonly string[] = Object.freeze(
+  BLUEPRINT_SECTIONS.map((section) => section.name),
+);
+
 const REFERENCE_HEADING =
   /^\s*(?:#{1,6}\s+)?(?:\d+[.)、]\s*)?(?:参考文献|references|bibliography)\s*[:：]?\s*$/im;
 const REFERENCE_ENTRY = /^\s*(?:[-*]\s+)?\[(\d+)\]\s+(.+)$/gm;
@@ -990,9 +999,7 @@ export function auditWritingDraft(
   const matchedSections = BLUEPRINT_SECTIONS.filter((section) =>
     headings.some((line) => section.re.test(line)),
   ).map((section) => section.name);
-  const missingSections = BLUEPRINT_SECTIONS.map((section) => section.name).filter(
-    (name) => !matchedSections.includes(name),
-  );
+  const missingSections = WRITING_SECTIONS.filter((name) => !matchedSections.includes(name));
   const numbers = Array.from(body.matchAll(/\[(\d+)\](?!\()/g), (match) => Number(match[1]));
   const normalize = (text: string) =>
     text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();

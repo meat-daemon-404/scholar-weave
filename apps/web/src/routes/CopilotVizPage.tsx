@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChartColumn,
+  ChartLine,
+  Radar,
+  Table2,
   ChartScatter,
   SlidersHorizontal,
   Languages,
@@ -21,6 +24,7 @@ import {
   prepareVizData,
   planVizChart,
   describeVizChart,
+  figurePalette,
   renderVizCode,
   renderVizSvg,
   splitWritingReferences,
@@ -30,7 +34,17 @@ import {
 } from '@scholarweave/research-engine';
 import { translateAcademicText, translationAvailable } from '../lib/academic-translation';
 import { useWorkspace, type WorkspacePaper } from '../lib/workspace-store';
+import { WritingChecklist } from '../components/WritingChecklist';
+import { FigureStage } from '../components/FigureStage';
+import { FigureDataTable } from '../components/FigureDataTable';
 import '../styles/copilot-viz.css';
+
+const CHARTS = [
+  { id: 'bar', label: '柱状图', Icon: ChartColumn },
+  { id: 'line', label: '折线图', Icon: ChartLine },
+  { id: 'scatter', label: '散点图', Icon: ChartScatter },
+  { id: 'radar', label: '多维雷达图', Icon: Radar },
+] as const;
 
 // Illustrative values, not attributed to products or published model results.
 const EXAMPLE_CSV = `Group,BLEU,Params_M,Latency_ms
@@ -120,6 +134,7 @@ export function CopilotVizPage({
   const [mode, setMode] = useState<'chart' | 'mermaid'>('chart');
   const [writing, setWriting] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [tableOpen, setTableOpen] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const [english, setEnglish] = useState(false);
@@ -135,7 +150,10 @@ export function CopilotVizPage({
   const [summaryRow, setSummaryRow] = useState(true);
   const [codeTab, setCodeTab] = useState<'tikz' | 'table' | 'mermaid'>('tikz');
   const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
+  const draftEditor = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
+  const [translationSource, setTranslationSource] = useState('');
+  const [priorDraft, setPriorDraft] = useState('');
   const [idea, setIdea] = useState('');
   const [writingStatus, setWritingStatus] = useState('');
   const [translation, setTranslation] = useState('');
@@ -219,6 +237,12 @@ export function CopilotVizPage({
     }
   }
 
+  function chooseMetric(column: string) {
+    if (column === viz.yColumn) return;
+    setYCol(column);
+    setDirection(undefined);
+  }
+
   function changeCsv(value: AttachedCsv | null) {
     if (!value) {
       setYCol('');
@@ -229,12 +253,26 @@ export function CopilotVizPage({
     onCsvChange?.(value);
   }
 
+  function appendSection(name: string) {
+    const { body, bibliography } = splitWritingReferences(draft);
+    const prefix = (body.trimEnd() ? body.trimEnd() + '\n\n' : '') + '## ' + name + '\n\n';
+    setDraft(prefix + (bibliography ? '\n\n' + bibliography : ''));
+    setWritingStatus('');
+    setPriorDraft('');
+    requestAnimationFrame(() => {
+      const editor = draftEditor.current;
+      editor?.focus();
+      editor?.setSelectionRange(prefix.length, prefix.length);
+    });
+  }
+
   function generateOutline() {
     const outline = buildGroundedWritingOutline(idea, library, citationEntry);
     if (!outline) {
       setWritingStatus('未找到与想法匹配的文献原文。请导入相关论文，或改用论文中的关键词。');
       return;
     }
+    setPriorDraft(draft);
     setDraft(outline);
     setWritingStatus('提纲已引用文献原文与页码。请结合自己的实验补写结果。');
   }
@@ -243,6 +281,7 @@ export function CopilotVizPage({
     const controller = new AbortController();
     translationAbort.current = controller;
     setTranslating(true);
+    setTranslationSource(draft);
     setTranslation('');
     setWritingStatus('');
     try {
@@ -270,7 +309,8 @@ export function CopilotVizPage({
     a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
-    setExportStatus({ kind: 'success', message: `已导出 ${filename}` });
+    if (writing) setWritingStatus(`已导出 ${filename}`);
+    else setExportStatus({ kind: 'success', message: `已导出 ${filename}` });
   }
 
   function downloadHighResPng() {
@@ -324,6 +364,8 @@ export function CopilotVizPage({
   }
 
   function insertCitationFromLibrary(paper: WorkspacePaper) {
+    setWritingStatus('');
+    setPriorDraft('');
     setDraft((previous) => {
       const { body, bibliography, entries } = splitWritingReferences(previous);
       const reference = citationEntry(paper);
@@ -372,122 +414,153 @@ export function CopilotVizPage({
 
       {writing ? (
         <section className="viz-writing" aria-label="学术写作蓝图自查">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-            <h2>学术写作自查</h2>
-            {draft.trim() && (
-              <span className="text-teal">
-                结构与引用 {writingAudit.score}/100 · {writingAudit.validCitationCount} 条已匹配文献
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap gap-2">
-            <input
-              value={idea}
-              onChange={(e) => setIdea(e.target.value)}
-              aria-label="研究想法"
-              placeholder="输入研究想法或文献关键词"
-              className="min-w-0 flex-[1_1_220px] rounded-lg border border-line-field bg-bg-soft p-2 text-sm"
-            />
-            <button
-              type="button"
-              onClick={generateOutline}
-              disabled={!idea.trim() || translating}
-              className="rounded-lg border border-line px-2 py-1 text-sm disabled:opacity-50"
-            >
-              {draft.trim() ? '以文献提纲替换草稿' : '从文献生成提纲'}
-            </button>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
-            {library.length ? (
-              <select
-                aria-label="从文献库插入引用"
-                value=""
-                onChange={(event) => {
-                  const paper = library.find((entry) => entry.id === event.target.value);
-                  if (paper) insertCitationFromLibrary(paper);
-                }}
-                className="w-full min-w-0 rounded-lg border border-line-field bg-bg-soft p-1.5"
-              >
-                <option value="">从文献库插入引用</option>
-                {library.map((paper) => (
-                  <option key={paper.id} value={paper.id}>
-                    {paper.title}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <span className="text-ink-3">导入并勾选论文后即可生成提纲和插入引用。</span>
-            )}
-          </div>
-          <textarea
-            aria-label="学术草稿"
-            rows={12}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="在此编辑草稿，或从文献生成带参考文献的提纲。"
-            className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 text-sm text-ink"
-          />
-          {draft.trim() && writingAudit.missingSections.length > 0 && (
-            <p className="m-0 text-[13px] text-warn">
-              待补全章节 · {writingAudit.missingSections.join(' · ')}
-            </p>
-          )}
-          {writingAudit.unresolvedCitations.length > 0 && (
-            <p className="m-0 text-[13px] text-warn">
-              未匹配文献库条目 ·{' '}
-              {writingAudit.unresolvedCitations.map((number) => `[${number}]`).join('、')}
-            </p>
-          )}
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            {(
-              [
-                { target: 'en', label: '学术中译英' },
-                { target: 'zh', label: '学术英译中' },
-              ] as const
-            ).map(({ target, label }) => (
+          <div className="writing-editor">
+            <header>
+              <h2>学术写作自查</h2>
+              <span>{writingAudit.wordCount} 字符</span>
               <button
-                key={target}
                 type="button"
-                onClick={() => void translateDraft(target)}
-                disabled={
-                  !draft.trim() || translating || !translationAvailable(llmConfig, serverLlm)
+                className="writing-save"
+                onClick={() =>
+                  downloadFile('ScholarWeave-draft.md', draft, 'text/markdown;charset=utf-8')
                 }
-                className="rounded-lg border border-line px-2 py-1 disabled:opacity-50"
+                disabled={!draft.trim()}
               >
-                {label}
+                <Download size={15} />
+                下载草稿
               </button>
-            ))}
-            {translating && (
+            </header>
+            <div className="writing-outline">
+              <input
+                value={idea}
+                onChange={(e) => setIdea(e.target.value)}
+                aria-label="研究想法"
+                placeholder="输入研究想法或文献关键词"
+                className="min-w-0 flex-[1_1_220px] rounded-lg border border-line-field bg-bg-soft p-2 text-sm"
+              />
               <button
                 type="button"
-                onClick={() => translationAbort.current?.abort()}
-                className="rounded-lg border border-line px-2 py-1"
+                onClick={generateOutline}
+                disabled={!library.length || !idea.trim() || translating}
+                className="rounded-lg border border-line px-2 py-1 text-sm disabled:opacity-50"
               >
-                取消翻译
+                {draft.trim() ? '以文献提纲替换草稿' : '从文献生成提纲'}
+              </button>
+            </div>
+            <div className="writing-sources">
+              {library.length ? (
+                <select
+                  aria-label="从文献库插入引用"
+                  value=""
+                  onChange={(event) => {
+                    const paper = library.find((entry) => entry.id === event.target.value);
+                    if (paper) insertCitationFromLibrary(paper);
+                  }}
+                  className="w-full min-w-0 rounded-lg border border-line-field bg-bg-soft p-1.5"
+                >
+                  <option value="">从文献库插入引用</option>
+                  {library.map((paper) => (
+                    <option key={paper.id} value={paper.id}>
+                      {paper.title}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-ink-3">导入并勾选论文后即可生成提纲和插入引用。</span>
+              )}
+            </div>
+            <textarea
+              ref={draftEditor}
+              aria-label="学术草稿"
+              rows={10}
+              value={draft}
+              onChange={(e) => {
+                setPriorDraft('');
+                setWritingStatus('');
+                setDraft(e.target.value);
+              }}
+              placeholder="在这里写下研究内容，或从章节清单添加标题…"
+              className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 text-sm text-ink"
+            />
+            {priorDraft && (
+              <button
+                className="writing-undo"
+                type="button"
+                onClick={() => {
+                  setDraft(priorDraft);
+                  setPriorDraft('');
+                  setWritingStatus('已恢复替换前的草稿。');
+                }}
+              >
+                撤销替换草稿
               </button>
             )}
-            {!translationAvailable(llmConfig, serverLlm) && (
-              <span className="text-ink-3">连接可用的语言模型后可翻译。</span>
+            <div className="writing-translate">
+              {(
+                [
+                  { target: 'en', label: '学术中译英' },
+                  { target: 'zh', label: '学术英译中' },
+                ] as const
+              ).map(({ target, label }) => (
+                <button
+                  key={target}
+                  type="button"
+                  onClick={() => void translateDraft(target)}
+                  disabled={
+                    !draft.trim() || translating || !translationAvailable(llmConfig, serverLlm)
+                  }
+                  className="rounded-lg border border-line px-2 py-1 disabled:opacity-50"
+                >
+                  {label}
+                </button>
+              ))}
+              {translating && (
+                <button
+                  type="button"
+                  onClick={() => translationAbort.current?.abort()}
+                  className="rounded-lg border border-line px-2 py-1"
+                >
+                  取消翻译
+                </button>
+              )}
+              {!translationAvailable(llmConfig, serverLlm) && (
+                <span className="text-ink-3">连接可用的语言模型后可翻译。</span>
+              )}
+            </div>
+            {writingStatus && (
+              <p role="status" className="m-0 text-sm text-ink-2">
+                {writingStatus}
+              </p>
+            )}
+            {translation && translationSource !== draft && (
+              <p className="writing-warning">草稿已修改，以下译文对应修改前的内容。</p>
+            )}
+            {translation && (
+              <textarea
+                aria-label="学术翻译结果"
+                readOnly
+                rows={7}
+                value={translation}
+                className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 text-sm"
+              />
             )}
           </div>
-          {writingStatus && (
-            <p role="status" className="m-0 text-sm text-ink-2">
-              {writingStatus}
-            </p>
-          )}
-          {translation && (
-            <textarea
-              aria-label="学术翻译结果"
-              readOnly
-              rows={7}
-              value={translation}
-              className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 text-sm"
-            />
-          )}
+          <WritingChecklist
+            started={!!draft.trim()}
+            audit={writingAudit}
+            onAppend={appendSection}
+          />
         </section>
       ) : (
         <>
           <div className="viz-exports">
+            <FigureStage
+              title={isChart ? '实验图表' : '方法架构图'}
+              source={isChart ? (csvSource?.name ?? '演示数据') : 'Mermaid'}
+              svg={activeSvg}
+              captions={isChart ? captions : undefined}
+              disabled={!svgAvailable}
+            />
             <button
               type="button"
               disabled={!svgAvailable}
@@ -528,9 +601,27 @@ export function CopilotVizPage({
                   </div>
                   <button
                     type="button"
+                    className="viz-table-toggle"
+                    title={tableOpen ? '收起数据表' : '查看数据表'}
+                    aria-label={tableOpen ? '收起数据表' : '查看数据表'}
+                    aria-controls={tableOpen ? 'viz-table' : undefined}
+                    aria-expanded={tableOpen}
+                    onClick={() => {
+                      setTableOpen(!tableOpen);
+                      setEditing(false);
+                    }}
+                  >
+                    <Table2 size={16} />
+                    <span>数据表</span>
+                  </button>
+                  <button
+                    type="button"
                     aria-expanded={editing}
                     aria-controls={editing ? 'viz-data-editor' : undefined}
-                    onClick={() => setEditing(!editing)}
+                    onClick={() => {
+                      setEditing(!editing);
+                      setTableOpen(false);
+                    }}
                   >
                     {editing ? <Check size={14} /> : <Pencil size={14} />}
                     {editing ? '完成编辑' : '编辑数据'}
@@ -578,6 +669,13 @@ export function CopilotVizPage({
               </button>
             </div>
 
+            {isChart && tableOpen && (
+              <FigureDataTable
+                dataset={data.dataset}
+                metric={chartKind === 'radar' ? undefined : viz.yColumn}
+                onMetric={chartKind === 'radar' ? undefined : chooseMetric}
+              />
+            )}
             {isChart && editing && (
               <div id="viz-data-editor" className="viz-editor">
                 <textarea
@@ -624,6 +722,7 @@ export function CopilotVizPage({
                       type="button"
                       onClick={() => {
                         setEditing(true);
+                        setTableOpen(false);
                         requestAnimationFrame(() => csvEditor.current?.focus());
                       }}
                     >
@@ -699,22 +798,46 @@ export function CopilotVizPage({
               </button>
             </h2>
             {isChart && (
-              <label>
-                图表类型
-                <select
-                  aria-label="图表类型"
-                  value={chartKind}
-                  onChange={(e) => setChartKind(e.target.value as ChartKind)}
-                >
-                  <option value="bar">柱状图</option>
-                  <option value="line">折线图</option>
-                  <option value="scatter">散点图</option>
-                  <option value="radar">多维雷达图</option>
-                </select>
-              </label>
+              <div className="viz-chart-picker">
+                <label>
+                  图表类型
+                  <select
+                    aria-label="图表类型"
+                    value={chartKind}
+                    onChange={(e) => setChartKind(e.target.value as ChartKind)}
+                  >
+                    {CHARTS.map(({ id, label }) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <div role="group" aria-label="快速切换图形">
+                  {CHARTS.map(({ id, label, Icon }) => (
+                    <button
+                      type="button"
+                      key={id}
+                      title={label}
+                      aria-pressed={chartKind === id}
+                      aria-label={`切换为${label}`}
+                      onClick={() => setChartKind(id)}
+                    >
+                      <Icon size={19} />
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
             <label>
-              {isChart ? '期刊主题' : '配色主题'}
+              <span className="viz-theme-title">
+                {isChart ? '期刊主题' : '配色主题'}
+                <span className="viz-swatches" aria-hidden="true">
+                  {figurePalette(theme).map((color) => (
+                    <i key={color} style={{ backgroundColor: color }} />
+                  ))}
+                </span>
+              </span>
               <select
                 aria-label={isChart ? '期刊主题' : '配色主题'}
                 value={theme}
@@ -733,10 +856,7 @@ export function CopilotVizPage({
                   <select
                     aria-label="指标列"
                     value={viz.yColumn ?? ''}
-                    onChange={(e) => {
-                      setYCol(e.target.value);
-                      setDirection(undefined);
-                    }}
+                    onChange={(e) => chooseMetric(e.target.value)}
                   >
                     {!viz.yColumn && <option value="">无数值列</option>}
                     {viz.dataset.numericColumns.map((col) => (

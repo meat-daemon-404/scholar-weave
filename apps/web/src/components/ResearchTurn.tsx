@@ -2,7 +2,8 @@ import { memo, useState } from 'react';
 import {
   ArrowUpRight,
   BookOpenText,
-  CheckCheck,
+  ListChecks,
+  ListFilter,
   ChevronDown,
   CircleAlert,
   Clock3,
@@ -31,13 +32,14 @@ function answerState(turn: ChatTurn) {
       : { state: 'unverified', Icon: CircleAlert, label };
   }
   return turn.mode === 'llm-grounded'
-    ? { state: 'reviewed', Icon: CheckCheck, label }
+    ? { state: 'checked', Icon: ListChecks, label }
     : { state: 'local', Icon: BookOpenText, label };
 }
 
 function sourcePosition(source: EvidenceRef) {
   if (!source.original && source.origin === 'arxiv') return '摘要 · 非原件';
-  return source.original ? 'PDF · 第 ' + source.page + ' 页' : '节选 ' + source.page + ' · 非原件';
+  if (source.original) return 'PDF · 第 ' + source.page + ' 页';
+  return (source.origin === 'demo' ? '示例节选 ' : '节选 ') + source.page + ' · 非原件';
 }
 
 function HighlightExcerpt({
@@ -154,10 +156,40 @@ export const ResearchTurn = memo(function ResearchTurn({
           {turn.notice && <p className="excerpt-warn">{turn.notice}</p>}
           <p className="extract-count">
             <strong>原文依据</strong>
-            <span>{turn.excerpts.length} 条候选片段 · 点击核对上下文</span>
+            <span className="extract-hint">点击片段回到原文</span>
+            {turn.excerpts.length > 1 && (
+              <label className="extract-jump">
+                <ListFilter size={15} aria-hidden />
+                <span>{turn.excerpts.length} 条候选片段</span>
+                <ChevronDown size={14} aria-hidden />
+                <select
+                  aria-label="跳到候选片段"
+                  value=""
+                  onChange={(event) => {
+                    const container = event.currentTarget.closest('.extracts');
+                    const button =
+                      container?.querySelectorAll<HTMLButtonElement>('.extract-meta')[
+                        Number(event.target.value)
+                      ];
+                    if (!button || !event.target.value) return;
+                    button.focus({ preventScroll: true });
+                    button.closest('.extract')?.scrollIntoView?.({ block: 'start' });
+                  }}
+                >
+                  <option disabled value="">
+                    选择候选片段
+                  </option>
+                  {turn.excerpts.map(({ source }, index) => (
+                    <option key={source.evidenceId} value={index}>
+                      E{source.evidenceId} · {source.label} · {sourcePosition(source)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </p>
           {turn.excerpts.map(({ source, text }) => (
-            <div key={source.evidenceId} className="extract">
+            <div key={source.evidenceId} className="extract" data-original={!!source.original}>
               <button
                 type="button"
                 className="extract-meta"

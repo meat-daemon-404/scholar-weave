@@ -176,7 +176,14 @@ export function AppShell({ children }: { children: ReactNode }) {
               title={model + ' · 模型设置与连接测试'}
             >
               <i aria-hidden="true" data-online={byok || cloud} />
-              <span>{model}</span>
+              <span className="model-name" data-long={model.length > 11}>
+                {model}
+              </span>
+              {model.length > 11 && (
+                <span className="model-short" aria-hidden>
+                  {byok ? '自定义模型' : '云端模型'}
+                </span>
+              )}
               <ChevronDown size={14} />
             </button>
             <ThemeSegmentedControl />

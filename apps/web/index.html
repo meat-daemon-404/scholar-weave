@@ -4,11 +4,28 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#ffffff" />
+    <meta
+      name="description"
+      content="智阅织程 ScholarWeave 将论文问答、原文定位、版本对比、引用图谱和实验制图放进同一个科研工作台。"
+    />
+    <script>
+      // Apply the saved palette before the React entry and its first paint.
+      try {
+        const mode = localStorage.getItem('sw_theme_mode');
+        if (mode === 'dark' || mode === 'obsidian') {
+          document.documentElement.dataset.theme = 'dark';
+          document.querySelector('meta[name="theme-color"]').content = '#0b1120';
+        }
+      } catch {
+        /* Browser storage is optional. */
+      }
+    </script>
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <title>智阅织程 ScholarWeave · AI4S 科研智能体工作台</title>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>请启用 JavaScript 后重新打开智阅织程，以便在浏览器中阅读和检索文献。</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -3,30 +3,30 @@
 
   /* White paper, neutral margins, and a single blue for interactive evidence. */
   --bg: #ffffff;
-  --surface-1: #f5f7fc;
-  --surface-2: #ebeff7;
-  --surface-hover: #e5ebf6;
+  --surface-1: #f5f7fb;
+  --surface-2: #eaf0f8;
+  --surface-hover: #e8eef8;
   --card: var(--bg);
   --bg-soft: var(--surface-1);
 
-  --line: #e0e6f0;
+  --line: #dfe6f0;
   --line-field: #c5d0e1;
   --line-strong: #747e91;
 
-  --ink: #121f38;
-  --ink-2: #3b4a65;
-  --ink-3: #596a83;
+  --ink: #101e37;
+  --ink-2: #344560;
+  --ink-3: #536580;
 
-  --accent: #3054dc;
-  --accent-soft: #e8eeff;
+  --accent: #244fde;
+  --accent-soft: #eaf0ff;
   --cta-bg: var(--accent);
   --cta-ink: #ffffff;
-  --cta-hover: #203fb8;
+  --cta-hover: #1b3fbf;
   --accent-info: var(--accent);
   --color-focus: var(--accent);
 
   /* Verification, caution and conflict keep separate meanings in both themes. */
-  --teal: #087760;
+  --teal: #00745e;
   --teal-wash: #dff7ef;
   --ok: var(--teal);
   --ok-ink: var(--ok);
@@ -53,7 +53,13 @@
   --graph-node-stroke: var(--bg);
   --graph-selected-stroke: var(--ink);
 
-  --shadow-panel: 0 12px 34px -16px rgb(28 57 115 / 0.22), 0 2px 5px rgb(31 58 106 / 0.04);
+  --shadow-panel: 0 9px 28px -12px rgb(28 57 115 / 0.16), 0 2px 5px rgb(31 58 106 / 0.035);
+  --shelf: #f7f9fd;
+  --stage: #f6f8fc;
+  --paper-shadow: 0 2px 4px rgb(21 44 90 / 0.025), 0 8px 22px -14px rgb(21 44 90 / 0.14);
+  --rule: color-mix(in srgb, var(--accent) 24%, var(--line));
+  --wash: color-mix(in srgb, var(--accent) 5%, var(--card));
+  --focus-wash: color-mix(in srgb, var(--accent) 11%, transparent);
   --r-lg: 16px;
   --r-md: 12px;
   --r-sm: 8px;
@@ -75,9 +81,12 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --bg: #0b1221;
-  --surface-1: #111c30;
-  --surface-2: #1c2a42;
+  --bg: #0b1120;
+  --stage: #0d1526;
+  --shelf: #0f182a;
+  --paper-shadow: 0 6px 18px -10px rgb(0 0 0 / 0.5);
+  --surface-1: #111c2e;
+  --surface-2: #1b2940;
   --surface-hover: #243450;
   --card: var(--surface-1);
   --bg-soft: var(--surface-2);
@@ -90,7 +99,7 @@
   --ink-2: #cbd1dc;
   --ink-3: #aab3c3;
 
-  --accent: #9ebcff;
+  --accent: #a6c5ff;
   --accent-soft: #233257;
   --cta-ink: #101d40;
   --cta-hover: #c3d2ff;

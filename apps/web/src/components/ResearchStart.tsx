@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowUpRight,
   ArrowRight,
@@ -20,7 +20,8 @@ import {
   TextSearch,
   type LucideIcon,
 } from 'lucide-react';
-import { DEMO_PAPER_V7 } from '@scholarweave/research-engine';
+import type { CsvAttachment } from '../lib/use-paper-imports';
+import { DEMO_PAPER_V7, parseCsvDataset } from '@scholarweave/research-engine';
 import { useLibrary, useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
 import { PaperCover } from './PaperCover';
 import { EvidenceSky } from './EvidenceSky';
@@ -72,7 +73,23 @@ function trainingExamples(paper?: WorkspacePaper) {
   });
 }
 
-export function Welcome({ csv, chooseSources }: { csv?: string; chooseSources: () => void }) {
+export function Welcome({
+  attachment,
+  chooseSources,
+}: {
+  attachment: CsvAttachment | null;
+  chooseSources: () => void;
+}) {
+  const csv = attachment?.name;
+  // Avoid a second large-file parse on the home screen. Full datasets stay in the chart tool.
+  const sample = useMemo(
+    () =>
+      attachment && attachment.content.length <= 512 * 1024
+        ? parseCsvDataset(attachment.content)
+        : null,
+    [attachment],
+  );
+  const columns = sample?.headers.slice(0, 4) ?? [];
   const { papers, selectedPaperIds, activePaper, setActivePaperId } = useLibrary();
   const { studioTab, openCitationInReader, setStudioTab, setActiveCitationTarget } = useStudioUi();
   const [index, setIndex] = useState(0);
@@ -123,7 +140,7 @@ export function Welcome({ csv, chooseSources }: { csv?: string; chooseSources: (
 
   return (
     <header className="research-cover" data-example={!!example} data-compact={!!studioTab}>
-      {!studioTab && <EvidenceSky />}
+      {!studioTab && (example || (!paper?.hasBinary && !csv)) && <EvidenceSky />}
       {example ? (
         <figure
           className="cover-proof"
@@ -253,10 +270,15 @@ export function Welcome({ csv, chooseSources }: { csv?: string; chooseSources: (
       ) : !csv && paper?.hasBinary ? (
         <PaperCover key={paper.id} paper={paper} count={selected.length} />
       ) : (
-        <div className="cover-work">
+        <div className="cover-work" data-dataset={!!csv}>
           <div className="cover-caption">
             {csv ? <FileSpreadsheet size={16} /> : <ScanLine size={16} />}
             {csv ? '实验数据' : paper ? '文献问答' : '文献库'}
+            {sample && (
+              <span>
+                {sample.rows.length} 行 × {sample.headers.length} 列
+              </span>
+            )}
           </div>
           <h1>{csv ? '从数据到图表' : paper ? '向所选文献提问' : '从一篇文献开始'}</h1>
           <p title={csv || paper?.title}>
@@ -270,6 +292,36 @@ export function Welcome({ csv, chooseSources }: { csv?: string; chooseSources: (
             {csv ? '打开实验制图' : paper ? '打开精读' : '选择文献源'}
             <ArrowRight size={17} />
           </button>
+          {sample && !studioTab && columns.length > 0 && (
+            <div className="cover-data">
+              <span>
+                <FileSpreadsheet size={15} aria-hidden /> CSV 预览{' '}
+                <small>{sample.numericColumns.length} 个数值列</small>
+              </span>
+              <table aria-label="表格内容预览">
+                <thead>
+                  <tr>
+                    {columns.map((name) => (
+                      <th scope="col" key={name} title={name}>
+                        {name}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {sample.rows.slice(0, 4).map((row, i) => (
+                    <tr key={i}>
+                      {columns.map((name) => (
+                        <td key={name} title={String(row[name])}>
+                          {row[name]}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </header>

@@ -6,7 +6,7 @@ const THEME_STORAGE_KEY = 'sw_theme_mode';
 const THEME_EVENT = 'sw-theme-change';
 
 export function getStoredTheme(): ThemeMode {
-  if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
+  if (typeof window === 'undefined') {
     return 'light';
   }
   try {
@@ -19,18 +19,23 @@ export function getStoredTheme(): ThemeMode {
   }
 }
 
+function paintTheme(mode: ThemeMode) {
+  if (typeof document === 'undefined') return;
+  document.documentElement.dataset.theme = mode;
+  const tint = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (tint)
+    tint.content = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+}
+
 export function applyTheme(mode: ThemeMode): void {
-  if (typeof document !== 'undefined') {
-    document.documentElement.dataset.theme = mode;
-  }
-  if (typeof localStorage !== 'undefined') {
+  paintTheme(mode);
+  if (typeof window !== 'undefined') {
     try {
       localStorage.setItem(THEME_STORAGE_KEY, mode);
     } catch {
-      // Ignore storage quota errors
+      // Keep the in-memory theme when storage is unavailable.
     }
-  }
-  if (typeof window !== 'undefined') {
+
     window.dispatchEvent(new CustomEvent<ThemeMode>(THEME_EVENT, { detail: mode }));
   }
 }
@@ -43,9 +48,7 @@ export function useThemeMode(): {
   const [theme, setThemeState] = useState<ThemeMode>(() => getStoredTheme());
 
   useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.dataset.theme = theme;
-    }
+    paintTheme(theme);
   }, [theme]);
 
   useEffect(() => {

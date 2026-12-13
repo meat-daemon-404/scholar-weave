@@ -1,5 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownToLine, BookOpenText, CloudUpload, Files, LibraryBig } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  BookOpenText,
+  CloudUpload,
+  Files,
+  LibraryBig,
+  BookOpen,
+  Copy,
+  Check,
+  Search,
+  Trash2,
+  GitCompare,
+  BookMarked,
+  ArrowLeftRight,
+} from 'lucide-react';
 import { PaperDetails } from '../components/PaperDetails';
 import { VersionComparison } from '../components/VersionComparison';
 import '../styles/studio-tools.css';
@@ -80,6 +94,11 @@ export function IngestDedupPage({
     });
   }, [comparison, setComparison]);
   const [uploadStatus, setUploadStatus] = useState('');
+  const [filter, setFilter] = useState('');
+  const search = filter.trim().toLowerCase();
+  const matching = search
+    ? papers.filter((p) => [p.title, p.arxivId, p.year].join(' ').toLowerCase().includes(search))
+    : papers;
   const [dragging, setDragging] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
   const [copiedBibtexId, setCopiedBibtexId] = useState<string | null>(null);
@@ -145,22 +164,24 @@ export function IngestDedupPage({
     [papers, paperBId],
   );
 
-  const [texts, setTexts] = useState<Record<string, string>>({});
+  const [texts, setTexts] = useState<Record<string, string | null>>({});
+  const [retryRead, setRetryRead] = useState(0);
+  const missing = [paperA, paperB].find((p) => !p.pages && texts[p.id] === null);
   useEffect(() => {
-    if (activeTab !== 'dedup') return;
+    if (activeTab !== 'dedup' || paperA.id === paperB.id) return;
     let stale = false;
     void Promise.all(
       [paperA, paperB]
         .filter((p) => !p.pages)
         .map(async (p) => {
-          const doc = await loadPaperPages(p.id);
-          if (!stale && doc) setTexts((prev) => ({ ...prev, [p.id]: doc.text }));
+          const doc = await loadPaperPages(p.id).catch(() => null);
+          if (!stale) setTexts((prev) => ({ ...prev, [p.id]: doc?.text || null }));
         }),
     );
     return () => {
       stale = true;
     };
-  }, [activeTab, paperA, paperB]);
+  }, [activeTab, paperA, paperB, retryRead]);
 
   const dedup = useMemo(() => {
     if (
@@ -225,7 +246,7 @@ export function IngestDedupPage({
           addPaper,
           setUploadStatus,
         );
-
+        setFilter('');
         if (duplicate) {
           setLastDuplicate({
             newPaperId: paper.id,
@@ -271,6 +292,7 @@ export function IngestDedupPage({
         onProgress: (msg) => setUploadStatus(msg),
       });
       const { paper, duplicate } = await addPaper(loaded.paperInput, loaded.storageBuf);
+      setFilter('');
 
       if (duplicate) {
         setLastDuplicate({
@@ -334,7 +356,7 @@ export function IngestDedupPage({
 
   return (
     <div className="ingest-view sw-enter flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="sw-segmented" role="group" aria-label="文献库与解析">
           {[
             { id: 'library', label: `文献库 (${papers.length})`, short: '文献库' },
@@ -362,87 +384,93 @@ export function IngestDedupPage({
       {activeTab === 'library' && (
         <div className="flex flex-col gap-4">
           <section className="ingest-import flex flex-col gap-3">
-            <div className="ingest-example flex flex-wrap items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-ink">
-                <BookOpenText size={16} aria-hidden />
-                Transformer 原件
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={isParsing}
-                  onClick={() =>
-                    void handleLoadRealArxivPdf(
-                      '1706.03762v7',
-                      'Attention Is All You Need (1706.03762v7 · 真实原件)',
-                    )
-                  }
-                  className="rounded-lg bg-cta px-3 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-50"
-                >
-                  <ArrowDownToLine size={14} aria-hidden />
-                  载入 v7 · 15 页
-                </button>
-                <button
-                  type="button"
-                  disabled={isParsing}
-                  onClick={() =>
-                    void handleLoadRealArxivPdf(
-                      '1706.03762v1',
-                      'Attention Is All You Need (1706.03762v1 · 旧版原件)',
-                    )
-                  }
-                  className="rounded-lg border border-line-field bg-bg-soft px-3 py-1.5 text-xs font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface-hover active:scale-[0.985] disabled:opacity-50"
-                >
-                  <ArrowDownToLine size={14} aria-hidden />
-                  载入 v1 对比
-                </button>
+            <div className="ingest-entry">
+              <div className="ingest-example flex flex-wrap items-center justify-between gap-2">
+                <span className="text-sm font-semibold text-ink">
+                  <BookOpenText size={16} aria-hidden />
+                  Transformer 原件
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isParsing}
+                    onClick={() =>
+                      void handleLoadRealArxivPdf(
+                        '1706.03762v7',
+                        'Attention Is All You Need (1706.03762v7 · 真实原件)',
+                      )
+                    }
+                    className="rounded-lg bg-cta px-3 py-1.5 text-xs font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985] disabled:opacity-50"
+                  >
+                    <ArrowDownToLine size={14} aria-hidden />
+                    载入 v7 · 15 页
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isParsing}
+                    onClick={() =>
+                      void handleLoadRealArxivPdf(
+                        '1706.03762v1',
+                        'Attention Is All You Need (1706.03762v1 · 旧版原件)',
+                      )
+                    }
+                    className="rounded-lg border border-line-field bg-bg-soft px-3 py-1.5 text-xs font-medium text-ink transition-all duration-150 hover:border-line-strong hover:bg-surface-hover active:scale-[0.985] disabled:opacity-50"
+                  >
+                    <ArrowDownToLine size={14} aria-hidden />
+                    载入 v1 对比
+                  </button>
+                </div>
               </div>
-            </div>
-            <label
-              className="ingest-drop"
-              data-drag={dragging}
-              aria-busy={isParsing}
-              onDragOver={(event) => {
-                if (!event.dataTransfer.types.includes('Files')) return;
-                event.preventDefault();
-                event.dataTransfer.dropEffect = isParsing ? 'none' : 'copy';
-                if (!isParsing) setDragging(true);
-              }}
-              onDragLeave={(event) => {
-                if (!(
-                  event.relatedTarget instanceof Node &&
-                  event.currentTarget.contains(event.relatedTarget)
-                ))
-                  setDragging(false);
-              }}
-              onDrop={(event) => {
-                event.preventDefault();
-                setDragging(false);
-                void handlePdfUpload(event.dataTransfer.files);
-              }}
-            >
-              <span className="ingest-emblem">
-                <CloudUpload size={28} strokeWidth={1.65} aria-hidden />
-              </span>
-              <span>
-                <strong>
-                  {isParsing ? '正在解析文档…' : dragging ? '松开以导入 PDF' : '点击选择或拖入 PDF'}
-                </strong>
-                <small>支持多选，自动识别目录、公式、扫描页和相似版本</small>
-              </span>
-              <input
-                type="file"
-                aria-label="上传本地 PDF"
-                accept=".pdf,application/pdf"
-                multiple
-                disabled={isParsing}
-                onChange={(e) => {
-                  void handlePdfUpload(e.target.files);
-                  e.currentTarget.value = '';
+              <label
+                className="ingest-drop"
+                data-drag={dragging}
+                aria-busy={isParsing}
+                onDragOver={(event) => {
+                  if (!event.dataTransfer.types.includes('Files')) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = isParsing ? 'none' : 'copy';
+                  if (!isParsing) setDragging(true);
                 }}
-                className="sr-only"
-              />
-            </label>
+                onDragLeave={(event) => {
+                  if (!(
+                    event.relatedTarget instanceof Node &&
+                    event.currentTarget.contains(event.relatedTarget)
+                  ))
+                    setDragging(false);
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setDragging(false);
+                  void handlePdfUpload(event.dataTransfer.files);
+                }}
+              >
+                <span className="ingest-emblem">
+                  <CloudUpload size={28} strokeWidth={1.65} aria-hidden />
+                </span>
+                <span>
+                  <strong>
+                    {isParsing
+                      ? '正在解析文档…'
+                      : dragging
+                        ? '松开以导入 PDF'
+                        : '点击选择或拖入 PDF'}
+                  </strong>
+                  <small>支持多选，自动识别目录、公式、扫描页和相似版本</small>
+                </span>
+                <input
+                  type="file"
+                  aria-label="上传本地 PDF"
+                  accept=".pdf,application/pdf"
+                  multiple
+                  disabled={isParsing}
+                  onChange={(e) => {
+                    void handlePdfUpload(e.target.files);
+                    e.currentTarget.value = '';
+                  }}
+                  className="sr-only"
+                />
+              </label>
+            </div>
             {uploadStatus && (
               <p role="status" className="ingest-status">
                 {uploadStatus}
@@ -527,34 +555,50 @@ export function IngestDedupPage({
           </section>
 
           <section className="ingest-library flex flex-col gap-3">
-            <h2>
-              <LibraryBig size={17} aria-hidden />
-              工作区文献库 <small>{papers.length} 篇</small>
-            </h2>
-            <div className="flex flex-col gap-2">
-              {papers.map((p) => {
+            <div className="library-heading">
+              <h2>
+                <LibraryBig size={17} aria-hidden />
+                {papers.every((p) => p.source === 'demo') ? '示例文献' : '工作区文献库'}{' '}
+                <small>
+                  {search ? matching.length + ' / ' : ''}
+                  {papers.length} 篇
+                </small>
+              </h2>
+              <label className="library-filter">
+                <Search size={15} aria-hidden />
+                <input
+                  type="search"
+                  value={filter}
+                  placeholder="标题、编号或年份"
+                  aria-label="筛选文献库"
+                  onChange={(e) => setFilter(e.target.value)}
+                />
+              </label>
+            </div>
+            {!matching.length && (
+              <div className="library-empty" role="status">
+                没有匹配的文献
+                <button type="button" onClick={() => setFilter('')}>
+                  清除筛选
+                </button>
+              </div>
+            )}
+            <div className="library-list">
+              {matching.map((p) => {
                 const isActive = p.id === activePaperId;
                 return (
-                  <div
-                    key={p.id}
-                    data-current={isActive}
-                    className={`ingest-item flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 text-xs transition ${
-                      isActive
-                        ? 'border-line-strong bg-bg-soft shadow-card'
-                        : 'border-line bg-bg-soft/60 hover:border-line-field'
-                    }`}
-                  >
+                  <div key={p.id} data-current={isActive} className="ingest-item">
                     <span className="ingest-file">
-                      <Files size={20} aria-hidden />
+                      {p.source === 'demo' ? (
+                        <BookMarked size={20} aria-hidden />
+                      ) : (
+                        <Files size={20} aria-hidden />
+                      )}
                     </span>
                     <div className="ingest-info min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="ingest-title font-semibold text-ink">{p.title}</span>
-                        {p.arxivId && (
-                          <span className="rounded bg-card px-1.5 py-0.5 font-mono text-[10px] text-ink-2">
-                            {p.arxivId}
-                          </span>
-                        )}
+                        <span className="ingest-title">{p.title.replace(/^示例节选 · /, '')}</span>
+                        {p.arxivId && <span className="ingest-identifier">{p.arxivId}</span>}
                         {p.hasBinary && (
                           <span className="rounded bg-ok-wash/50 px-1.5 py-0.5 text-[10px] text-ok-ink">
                             PDF 原件可渲染
@@ -571,21 +615,17 @@ export function IngestDedupPage({
                           </span>
                         )}
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-3 tabular-nums">
+                      <div className="ingest-meta">
                         <span>
                           {p.pageCount} {p.source === 'demo' ? '段节选' : '页'}
                         </span>
-                        <span>·</span>
                         <span>{p.chunks.length} 语义切片</span>
-                        <span>·</span>
-                        <span>{p.outline.length} 目录节点</span>
-                        <span>·</span>
-                        <span>{p.captions.length} 图表题注</span>
-                        <span>·</span>
-                        <span>{p.mathLines} 公式段</span>
+                        {p.outline.length > 0 && <span>{p.outline.length} 目录节点</span>}
+                        {p.captions.length > 0 && <span>{p.captions.length} 图表题注</span>}
+                        {p.mathLines > 0 && <span>{p.mathLines} 公式段</span>}
                       </div>
                     </div>
-                    <div className="ingest-actions flex shrink-0 flex-wrap items-center gap-1.5">
+                    <div className="ingest-actions">
                       <button
                         type="button"
                         data-reader-return="文献去重"
@@ -594,20 +634,9 @@ export function IngestDedupPage({
                           setActiveCitationTarget(null);
                           setStudioTab('reader');
                         }}
-                        className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
                       >
+                        <BookOpen size={15} aria-hidden />
                         打开精读
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyBibtex(p)}
-                        className={
-                          copiedBibtexId === p.id
-                            ? 'rounded-lg border border-teal/40 bg-teal/15 px-2.5 py-1 text-[11px] font-medium text-teal transition-colors duration-150'
-                            : 'rounded-lg border border-line bg-card px-2.5 py-1 text-[11px] text-ink-2 transition-colors duration-150 hover:border-line-strong hover:text-ink'
-                        }
-                      >
-                        {copiedBibtexId === p.id ? '已复制 ✓' : '复制 BibTeX'}
                       </button>
                       <button
                         type="button"
@@ -617,13 +646,28 @@ export function IngestDedupPage({
                           setPaperBId(p.id);
                           setActiveTab('dedup');
                         }}
-                        className="rounded-lg border border-line bg-card px-2.5 py-1 text-[11px] text-ink-2 hover:text-ink"
                       >
+                        <GitCompare size={15} aria-hidden />
                         版本对比
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyBibtex(p)}
+                        className="copy-cite"
+                        title={copiedBibtexId === p.id ? '已复制' : '复制 BibTeX'}
+                      >
+                        {copiedBibtexId === p.id ? (
+                          <Check size={15} aria-hidden />
+                        ) : (
+                          <Copy size={15} aria-hidden />
+                        )}
+                        <span>{copiedBibtexId === p.id ? '已复制 ✓' : '复制 BibTeX'}</span>
                       </button>
                       {papers.length > 1 && (
                         <button
                           type="button"
+                          className="remove-paper"
+                          title="移除"
                           onClick={() => {
                             if (
                               p.source === 'demo' ||
@@ -631,9 +675,9 @@ export function IngestDedupPage({
                             )
                               void removePaper(p.id);
                           }}
-                          className="rounded-lg border border-line bg-card px-2 py-1 text-[11px] text-ink-3 hover:border-danger/40 hover:text-danger"
                         >
-                          移除
+                          <Trash2 size={15} aria-hidden />
+                          <span>移除</span>
                         </button>
                       )}
                     </div>
@@ -649,7 +693,7 @@ export function IngestDedupPage({
         <section className="ingest-compare flex flex-col gap-3">
           <div className="version-selectors">
             <label className="flex flex-col gap-1 text-xs text-ink-2">
-              <span>基准版本（旧稿 / 文献 A）</span>
+              <span>文献 A · 基准版本</span>
               <select
                 value={paperA.id}
                 onChange={(e) => setPaperAId(e.target.value)}
@@ -662,8 +706,21 @@ export function IngestDedupPage({
                 ))}
               </select>
             </label>
+            <button
+              type="button"
+              className="swap-papers"
+              aria-label="交换对比版本"
+              title="交换对比版本"
+              disabled={paperA.id === paperB.id}
+              onClick={() => {
+                setPaperAId(paperB.id);
+                setPaperBId(paperA.id);
+              }}
+            >
+              <ArrowLeftRight size={17} aria-hidden />
+            </button>
             <label className="flex flex-col gap-1 text-xs text-ink-2">
-              <span>目标版本（新稿 / 文献 B）</span>
+              <span>文献 B · 目标版本</span>
               <select
                 value={paperB.id}
                 onChange={(e) => setPaperBId(e.target.value)}
@@ -686,9 +743,40 @@ export function IngestDedupPage({
               paperB={paperB}
             />
           ) : (
-            <p role="status" className="ingest-status">
-              {paperA.id === paperB.id ? '请先导入或选择两个不同版本。' : '正在读取原件…'}
-            </p>
+            <div role="status" className="ingest-status comparison-message">
+              {papers.length === 1 ? (
+                <>
+                  <GitCompare size={26} aria-hidden />
+                  <strong>还需要一份文献</strong>
+                  <span>已选《{paperA.title}》。导入另一版 PDF 后，可以逐段核对改动。</span>
+                  <button type="button" onClick={() => setActiveTab('library')}>
+                    回文献库导入
+                  </button>
+                </>
+              ) : paperA.id === paperB.id ? (
+                '请选择两个不同的版本。'
+              ) : missing ? (
+                <>
+                  <strong>无法读取《{missing.title}》的全文</strong>
+                  <span>请重试，或回到文献库重新导入原件。</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTexts((prev) => {
+                        const next = { ...prev };
+                        delete next[missing.id];
+                        return next;
+                      });
+                      setRetryRead((r) => r + 1);
+                    }}
+                  >
+                    重新读取
+                  </button>
+                </>
+              ) : (
+                '正在读取原件…'
+              )}
+            </div>
           )}
         </section>
       )}

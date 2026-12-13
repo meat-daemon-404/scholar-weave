@@ -21,6 +21,8 @@ import {
 } from '@scholarweave/research-engine';
 import {
   BookOpenText,
+  ListTree,
+  Focus,
   ChevronLeft,
   ChevronRight,
   Languages,
@@ -29,6 +31,8 @@ import {
 } from 'lucide-react';
 import { ParallelReader } from '../components/ParallelReader';
 import { ReaderChapters } from '../components/ReaderChapters';
+import { ReaderType } from '../components/ReaderType';
+import { readStyle } from '../lib/reading-style';
 import { ReaderPageJump } from '../components/ReaderPageJump';
 import {
   chapterLinks,
@@ -138,6 +142,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     activePaper.hasBinary ? 'document' : 'bilingual',
   );
   const [showToc, setShowToc] = useState(true);
+  const [readingStyle, setReadingStyle] = useState(readStyle);
   const [focusMode, setFocusMode] = useState(false);
   const [position] = useState(createReadingPosition);
   const [chosenChapter, setChosenChapter] = useState('');
@@ -714,17 +719,20 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     readingLabel,
   };
   return (
-    <div className="reader-view sw-enter @container/reader flex min-w-0 flex-col gap-3">
+    <div
+      data-size={readingStyle.size}
+      data-leading={readingStyle.leading}
+      data-tone={readingStyle.tone}
+      className="reader-view sw-enter @container/reader flex min-w-0 flex-col gap-3"
+    >
       <header className="reader-head flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
         <div className="flex min-w-0 flex-[1_1_240px] items-center gap-2">
-          <h1 className="m-0 shrink-0 text-lg @min-[520px]/reader:text-[22px] font-semibold text-ink">
-            双语精读
-          </h1>
+          <h1 className="visually-hidden">双语精读</h1>
           <select
             aria-label="切换阅读文献"
             value={activePaper.id}
             onChange={(event) => setActivePaperId(event.target.value)}
-            className="min-h-9 min-w-0 max-w-[320px] flex-1 truncate rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
+            className="min-h-9 min-w-0 max-w-[454px] flex-1 truncate rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
           >
             {papers.map((paper) => (
               <option key={paper.id} value={paper.id}>
@@ -739,33 +747,29 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
             ))}
           </select>
         </div>
-        <div className="flex flex-wrap items-center gap-1 [&_button]:min-h-8 @max-[450px]/reader:[&_button]:px-2">
+        <div className="reader-modes flex flex-wrap items-center gap-1 [&_button]:min-h-8 @max-[450px]/reader:[&_button]:px-2">
           <button
             type="button"
+            aria-label={focusMode ? '退出专注精读' : '专注精读'}
+            title={focusMode ? '退出专注精读' : '专注精读'}
             aria-pressed={focusMode}
             onClick={() => setFocusMode(!focusMode)}
             className={buttonClass}
           >
-            <span aria-hidden="true" className="@min-[450px]/reader:hidden">
-              {focusMode ? '退出' : '专注'}
-            </span>
-            <span className="@max-[450px]/reader:sr-only">
-              {focusMode ? '退出专注精读' : '专注精读'}
-            </span>
+            <Focus size={16} aria-hidden />
+            <span className="mode-title">{focusMode ? '退出专注精读' : '专注精读'}</span>
           </button>
           {!focusMode && (
             <button
               type="button"
+              aria-label={showToc ? '隐藏目录树' : '展开目录树'}
+              title={showToc ? '隐藏目录树' : '展开目录树'}
               aria-pressed={showToc}
               onClick={() => setShowToc(!showToc)}
               className={buttonClass}
             >
-              <span aria-hidden="true" className="@min-[450px]/reader:hidden">
-                {showToc ? '收起' : '目录'}
-              </span>
-              <span className="@max-[450px]/reader:sr-only">
-                {showToc ? '隐藏目录树' : '展开目录树'}
-              </span>
+              <ListTree size={16} aria-hidden />
+              <span className="mode-title">{showToc ? '隐藏目录树' : '展开目录树'}</span>
             </button>
           )}
           <div className="sw-segmented">
@@ -777,23 +781,20 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
               className="sw-segmented-btn"
               onClick={readParallel}
             >
-              双语<span className="@max-[450px]/reader:sr-only">联动</span>
+              双语联动
             </button>
             <button
               type="button"
               data-active={viewMode === 'document'}
+              aria-label={activePaper.hasBinary ? '原件与行级高亮' : '原文与行级高亮'}
               aria-pressed={viewMode === 'document'}
               className="sw-segmented-btn"
               onClick={readSource}
             >
-              <span aria-hidden="true" className="@min-[450px]/reader:hidden">
-                {activePaper.hasBinary ? '原件' : '原文'}
-              </span>
-              <span className="@max-[450px]/reader:sr-only">
-                {activePaper.hasBinary ? '原件与行级高亮' : '原文与行级高亮'}
-              </span>
+              {activePaper.hasBinary ? '原件' : '原文'}
             </button>
           </div>
+          <ReaderType value={readingStyle} onChange={setReadingStyle} />
         </div>
       </header>
 
@@ -974,7 +975,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                       id={domId + '-paragraph-' + block.index}
                       tabIndex={-1}
                       aria-label={readingLabel(block.page) + '，段落 ' + (block.index + 1)}
-                      className="parallel-pair"
+                      className="parallel-pair reading-page"
                       onFocus={() => position.set(block.index)}
                     >
                       <div className="parallel-source">
@@ -1169,7 +1170,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
               </div>
               {(evidence || currentPageObj || activePaper.hasBinary) && (
                 <div
-                  className="reader-context"
+                  className="reader-context reading-page"
                   ref={evidenceRef}
                   role="region"
                   aria-label={evidence ? '引用上下文' : '逐行文本'}
@@ -1267,7 +1268,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
             aria-label="向文献库提问"
             value={question}
             onChange={(event) => setQuestion(event.target.value)}
-            placeholder="输入问题以检索原文"
+            placeholder="输入问题，检索相关原句"
             className="min-w-0 rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"
           />
           {ragResult && (

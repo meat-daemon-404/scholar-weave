@@ -110,90 +110,116 @@
 }
 .net-launch {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
   align-items: center;
-  gap: 6%;
-  background: var(--surface-1);
-  border: 1px solid var(--line);
-  margin-top: 16px;
+  gap: 3%;
   border-radius: 18px;
-  padding: clamp(20px, 4cqi, 47px);
+  margin-top: 14px;
+  padding: clamp(18px, 3.7cqi, 44px);
+  background:
+    linear-gradient(105deg, #091733 12%, transparent 80%),
+    radial-gradient(ellipse at 77% 50%, #194b79, transparent 50%),
+    radial-gradient(#c7e9ff2b 0.7px, transparent 1px) 0 0/18px 18px,
+    #101f48;
 }
 .net-start > svg {
-  color: var(--accent);
-  margin-bottom: 15px;
+  color: #8fcaff;
+  margin-bottom: 16px;
 }
 .net-start h2 {
-  font-size: clamp(21px, 3.2cqi, 29px);
-  letter-spacing: -0.035em;
+  color: #fff;
+  font-size: clamp(22px, 3.25cqi, 33px);
+  letter-spacing: -0.04em;
 }
 .net-start p {
   line-height: 1.85;
-  max-width: 25em;
+  max-width: 23em;
   font-size: 14px;
-  margin: 10px 0 22px;
+  margin: 10px 0 24px;
+  color: #c9d9ef;
 }
-.net-start .sw-net-button {
-  min-height: 40px;
+.net-start .sw-net-button.sw-net-primary {
+  min-height: 42px;
   padding: 0 16px;
+  color: #122957;
+  background: #f5faff;
   font-size: 14px;
+  border: 0;
   border-radius: 10px;
 }
 .net-start .sw-net-primary svg {
   display: block;
 }
+.net-start .sw-net-primary:hover:enabled {
+  background: #cff0ff;
+}
 .net-sample {
   display: grid;
-  justify-items: center;
   gap: 10px;
+  justify-items: center;
   align-content: center;
-  border-radius: 14px;
-  box-shadow: var(--shadow);
-  padding: 22px 12px;
-  color: #fff;
   width: 100%;
-  background:
-    radial-gradient(ellipse at 45% 48%, #163e76aa, transparent 72%),
-    radial-gradient(#c7e9ff2b 0.7px, transparent 1px) 0 0/18px 18px,
-    linear-gradient(120deg, #091832, #14245c);
+  border-radius: 12px;
+  background: transparent;
+  color: #fff;
+  padding-block: 6px;
 }
 .net-sample > svg {
-  max-height: 215px;
   width: 100%;
+  max-height: 235px;
 }
-.net-sample .net-sample-meta {
-  color: #c0e1ff;
+.net-sample-meta {
+  color: #bde2ff;
   font-size: 12px;
 }
 .net-sample span:last-child {
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid #a2d4ff63;
+  border-radius: 10px;
+  background: #c7ebff12;
+  min-height: 40px;
+  padding-inline: 16px;
   font-weight: 620;
   font-size: 14px;
 }
 .net-sample:hover span:last-child {
-  text-decoration: underline;
-  text-underline-offset: 5px;
+  border-color: #a5fbff;
   color: #a5fbff;
+  background: #c7ebff20;
+}
+.net-launch button:focus-visible {
+  outline-color: #88f2ff;
 }
 @container (max-width:595px) {
   .net-launch {
     grid-template-columns: 1fr;
-    gap: 20px;
-    padding: 16px;
+    gap: 16px;
+    padding: 18px;
+    background:
+      linear-gradient(#091733 17%, transparent 95%),
+      radial-gradient(ellipse at 47% 76%, #194b79, transparent 51%),
+      radial-gradient(#c7e9ff2b 0.7px, transparent 1px) 0 0/18px 18px,
+      #101f48;
   }
   .net-start > svg {
     display: none;
   }
   .net-start p {
-    margin: 7px 0 15px;
+    margin: 6px 0 12px;
+    font-size: 13px;
+    max-width: none;
   }
   .net-sample {
-    padding: 14px;
+    padding: 14px 0 0;
+    gap: 4px;
+    border-radius: 0;
+    border-top: 1px solid #ffffff33;
   }
   .net-sample > svg {
-    max-height: 126px;
+    max-height: 154px;
   }
 }
 .sw-net-note {
@@ -367,6 +393,80 @@
   width: 9px;
   height: 9px;
   border-radius: 50%;
+}
+.net-neighbors {
+  display: grid;
+  gap: 7px;
+  margin-top: 15px;
+  padding: 12px;
+  background: var(--stage);
+  border-radius: 12px;
+}
+.net-neighbors > div {
+  display: grid;
+  grid-template-columns: 85px minmax(0, 1fr);
+  align-items: baseline;
+}
+.net-neighbors > div > span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.net-neighbors svg {
+  color: var(--accent);
+}
+.net-neighbors > div > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 155px;
+  overflow: auto;
+  padding: 4px;
+  margin: -4px;
+}
+.net-neighbors button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(100%, 260px);
+  min-height: 34px;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.net-neighbors button i {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+}
+.net-neighbors button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.net-neighbors button:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--rule);
+}
+@container (max-width:530px) {
+  .net-neighbors > div {
+    grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  .net-neighbors > div + div {
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
+  }
+  .net-neighbors button {
+    min-height: 38px;
+  }
 }
 .sw-net-selection {
   display: grid;

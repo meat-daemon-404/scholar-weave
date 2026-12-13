@@ -1,5 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowRight, MessagesSquare } from 'lucide-react';
+import {
+  ArrowRight,
+  MessagesSquare,
+  Cloud,
+  KeyRound,
+  Laptop,
+  Check,
+  Trash2,
+  Search,
+} from 'lucide-react';
 import '../styles/studio-tools.css';
 import type { ResearchAntibody } from '@scholarweave/research-engine';
 import {
@@ -124,7 +133,7 @@ function AuditPrompt({ audit }: { audit: PromptAuditRecord }) {
                 : '本地记录 · 未向模型发送'}
           </span>
           <span className="font-mono text-[10px] text-ink-3 tabular-nums">
-            {audit.systemPrompt.split('\n').length} lines
+            {audit.systemPrompt.split('\n').length} 行
           </span>
         </div>
 
@@ -204,9 +213,15 @@ export function StudioAuditPanel() {
   const [fetchingModels, setFetchingModels] = useState(false);
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
   const [modelFilter, setModelFilter] = useState('');
+  const [auditFilter, setAuditFilter] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const matchingAudits = auditLogs.filter((log) =>
+    log.goal.toLowerCase().includes(auditFilter.trim().toLowerCase()),
+  );
   const activeAudit = selectedAuditId
-    ? auditLogs.find((a) => a.id === selectedAuditId)
-    : auditLogs[0];
+    ? (matchingAudits.find((a) => a.id === selectedAuditId) ??
+      (auditFilter ? matchingAudits[0] : undefined))
+    : matchingAudits[0];
 
   function handleAddAntibody() {
     if (!newTrigger.trim() || !newAvoid.trim() || !newPrescription.trim()) return;
@@ -407,7 +422,11 @@ export function StudioAuditPanel() {
               aria-label={item.label}
               aria-pressed={tab === item.id}
               data-active={tab === item.id}
-              onClick={() => setTab(item.id as AuditSubTab)}
+              onClick={() => {
+                setTab(item.id as AuditSubTab);
+                setConfirmClear(false);
+                setShowApiKey(false);
+              }}
               className="sw-segmented-btn tabular-nums"
             >
               <span className="tab-long">{item.label}</span>
@@ -441,7 +460,8 @@ export function StudioAuditPanel() {
               {auditLogs.length > 0 && (
                 <button
                   type="button"
-                  onClick={clearAuditLogs}
+                  aria-expanded={confirmClear}
+                  onClick={() => setConfirmClear(!confirmClear)}
                   className="rounded-full bg-surface-1 px-2.5 py-1 text-[11px] text-ink-3 hover:text-danger"
                 >
                   清空
@@ -450,6 +470,26 @@ export function StudioAuditPanel() {
             </div>
           </div>
 
+          {confirmClear && auditLogs.length > 0 && (
+            <div className="audit-clear">
+              <span>清空全部 {auditLogs.length} 条问答记录后无法恢复。</span>
+              <button type="button" onClick={() => setConfirmClear(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearAuditLogs();
+                  setSelectedAuditId(null);
+                  setAuditFilter('');
+                  setConfirmClear(false);
+                }}
+              >
+                <Trash2 size={14} />
+                确认清空
+              </button>
+            </div>
+          )}
           {auditLogs.length === 0 ? (
             <div className="audit-empty">
               <span>
@@ -469,8 +509,26 @@ export function StudioAuditPanel() {
             </div>
           ) : (
             <div className="flex flex-col gap-3">
+              {(auditLogs.length > 3 || !!auditFilter) && (
+                <label className="audit-filter">
+                  <Search size={15} aria-hidden />
+                  <input
+                    type="search"
+                    aria-label="搜索问答记录"
+                    placeholder="搜索问题"
+                    value={auditFilter}
+                    onChange={(event) => setAuditFilter(event.target.value)}
+                  />
+                  <span>
+                    {matchingAudits.length} / {auditLogs.length}
+                  </span>
+                </label>
+              )}
               <div className="audit-history" role="group" aria-label="问答记录">
-                {auditLogs.map((rec) => (
+                {!matchingAudits.length && (
+                  <p role="status">没有匹配的问题。请换个关键词，或清空搜索。</p>
+                )}
+                {matchingAudits.map((rec) => (
                   <button
                     key={rec.id}
                     type="button"
@@ -488,7 +546,7 @@ export function StudioAuditPanel() {
                 ))}
               </div>
 
-              {!activeAudit && selectedAuditId && (
+              {!activeAudit && !auditFilter && selectedAuditId && (
                 <p role="status" className="text-sm text-ink-3">
                   本轮记录已清除或已超出最近 40 条记录。
                 </p>
@@ -502,7 +560,14 @@ export function StudioAuditPanel() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <strong className="text-sm text-ink">{activeAudit.goal}</strong>
                     <span className="font-mono text-[11px] text-ink-3 tabular-nums">
-                      {activeAudit.modelUsed} · {activeAudit.latencyMs}ms
+                      <span title={activeAudit.modelUsed}>
+                        {activeAudit.mode === 'llm-grounded'
+                          ? activeAudit.modelUsed
+                          : activeAudit.modelUsed === 'deterministic-fallback'
+                            ? '本地回退'
+                            : '本地检索'}
+                      </span>{' '}
+                      · {activeAudit.latencyMs} ms
                     </span>
                   </div>
                   <div className="audit-labels flex flex-wrap gap-1.5 tabular-nums">
@@ -540,7 +605,7 @@ export function StudioAuditPanel() {
                     </details>
                   )}
                   {activeAudit.toolTrace?.length > 0 && (
-                    <details className="audit-steps">
+                    <details className="audit-steps" open={!!activeAudit.isolatedDraft}>
                       <summary>本轮溯源轨迹 · {activeAudit.toolTrace.length} 步</summary>
                       <ol>
                         {activeAudit.toolTrace.map((step, index) => (
@@ -660,22 +725,25 @@ export function StudioAuditPanel() {
           return (
             <div className="flex flex-col gap-3.5">
               {/* 1. 三态互斥引擎选择器（消除模式歧义） */}
-              <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-surface-1 p-1.5">
+              <div className="model-choices" role="group" aria-label="选择问答方式">
                 {[
                   {
                     id: 'auto' as const,
                     title: '内置云端',
-                    sub: serverLlm.ready ? serverLlm.model : '默认通道',
+                    Icon: Cloud,
+                    sub: serverLlm.ready ? serverLlm.model : '未配置',
                   },
                   {
                     id: 'byok' as const,
                     title: '自定义 BYOK',
+                    Icon: KeyRound,
                     sub: 'OpenAI 兼容',
                   },
                   {
                     id: 'deterministic' as const,
                     title: '纯离线内核',
-                    sub: '零成本防幻觉',
+                    Icon: Laptop,
+                    sub: '本地检索',
                   },
                 ].map((opt) => {
                   const active = llmConfig.mode === opt.id;
@@ -686,18 +754,18 @@ export function StudioAuditPanel() {
                       aria-pressed={active}
                       onClick={() => {
                         setLlmConfig({ ...llmConfig, mode: opt.id });
+                        setShowApiKey(false);
                         setProbeFeedback({ state: 'idle', message: '' });
                       }}
-                      className={`flex flex-col items-start rounded-xl px-3 py-2 text-left transition-all ${
-                        active
-                          ? 'bg-card text-ink shadow-card'
-                          : 'text-ink-2 hover:bg-surface-hover hover:text-ink'
-                      }`}
+                      className="model-choice"
+                      title={opt.title + ' · ' + opt.sub}
                     >
-                      <span className="text-xs font-semibold">{opt.title}</span>
-                      <span className="mt-0.5 max-w-full truncate font-mono text-[10px] text-ink-3">
-                        {opt.sub}
+                      <opt.Icon size={19} aria-hidden />
+                      <span>
+                        <strong>{opt.title}</strong>
+                        <small>{opt.sub}</small>
                       </span>
+                      {active && <Check size={16} aria-hidden />}
                     </button>
                   );
                 })}
@@ -733,16 +801,9 @@ export function StudioAuditPanel() {
 
                   <p className="text-[11.5px] leading-relaxed text-ink-2">
                     {serverLlm.ready
-                      ? '通过 Pages Functions 请求当前配置的模型。联网问答会发送问题、研究方向及勾选文献的候选片段，翻译会发送选中的原文。'
-                      : '当前环境未检测到服务端密钥，提问时将自动无缝降级为本地检索与证据核对引擎；您也可以切换到「自定义 BYOK」接入自有模型。'}
+                      ? '联网问答会发送问题、研究方向及所选文献的相关片段。翻译时会发送所选原文。'
+                      : '当前问答使用本地检索，问题不会发送给模型。若要使用自己的模型，请切换到「自定义 BYOK」。'}
                   </p>
-
-                  <div className="flex flex-wrap gap-1.5 text-[10.5px] text-ink-2">
-                    <span className="rounded-full bg-card px-2.5 py-0.5">1M 上下文</span>
-                    <span className="rounded-full bg-card px-2.5 py-0.5">流式深度思考</span>
-                    <span className="rounded-full bg-card px-2.5 py-0.5">ReAct 联网工具</span>
-                    <span className="rounded-full bg-card px-2.5 py-0.5">数值/引用防幻觉核验</span>
-                  </div>
                 </div>
               )}
 
@@ -750,9 +811,9 @@ export function StudioAuditPanel() {
               {llmConfig.mode === 'byok' && (
                 <div className="flex flex-col gap-3 rounded-2xl bg-surface-1 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-ink">主流模型一键预设（2026 现役）</span>
+                    <span className="font-semibold text-ink">模型预设</span>
                     <span className="text-[10.5px] text-ink-3">
-                      API Key 仅存当前浏览器 localStorage
+                      密钥保存在此浏览器，联网调用时随请求发送。
                     </span>
                   </div>
 
@@ -892,9 +953,7 @@ export function StudioAuditPanel() {
                 <div className="flex flex-col gap-2 rounded-2xl bg-surface-1 p-4">
                   <strong className="text-sm text-ink">本地检索与证据核对</strong>
                   <p className="text-[11.5px] leading-relaxed text-ink-2">
-                    不发起任何大模型网络请求、零 Token 消耗。直接基于浏览器 IndexedDB
-                    中的全文分块执行
-                    BM25/层级检索、因果免疫规则回忆与边界精确数值/引用核验，毫秒级返回可点击溯源答案。
+                    在浏览器中查找相关片段，核对数值和引用。问答不会调用模型，仍可点击证据查看对应原文。
                   </p>
                 </div>
               )}
@@ -954,12 +1013,13 @@ export function StudioAuditPanel() {
                     <div className="min-w-0">
                       <div className="font-medium text-ink">ReAct 联网工具调用</div>
                       <div className="truncate text-[10.5px] text-ink-3">
-                        自动检索 arXiv 与核验引用声明
+                        联网问答可检索 arXiv 和核对引用
                       </div>
                     </div>
                     <button
                       type="button"
                       role="switch"
+                      aria-label="ReAct 联网工具调用"
                       aria-checked={reactEnabled}
                       onClick={() => setLlmConfig({ ...llmConfig, enableReAct: !reactEnabled })}
                       className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition-colors ${
