@@ -49,6 +49,30 @@ test('clearing a graph query lets the keyboard locate the next paper without a c
   expect(requests).toEqual([]);
 });
 
+test('a long paper title keeps both projector exits on screen in landscape', async ({ page }) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await page.goto('/');
+  await button('图谱').click();
+  await button('查看示例图谱').click();
+  await button('专注看图').click();
+  await button('追踪路径').click();
+  await button('下一跳').click();
+  await button('下一跳').click();
+
+  const dialog = page.getByRole('dialog', { name: '专注看图' });
+  const title = 'Gradient-Based Learning Applied to Document Recognition';
+  await expect(dialog.getByText(title, { exact: true })).toHaveAttribute('title', title);
+  // Check before clicking: a Playwright click can scroll a clipped control into view.
+  await expect(button('退出专注看图')).toBeInViewport({ ratio: 0.99 });
+  await expect(button('退出路径导览')).toBeInViewport({ ratio: 0.99 });
+  await expect(dialog.getByLabel('选择专注视图的路径终点')).toBeInViewport({ ratio: 0.99 });
+  await button('退出路径导览').click();
+  await expect(dialog.getByLabel('选择专注视图的路径终点')).toHaveValue('');
+  await button('退出专注看图').click();
+  await expect(dialog).toBeHidden();
+});
+
 test('narrow example graph keeps emphasized aliases intact before search', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.goto('/');
