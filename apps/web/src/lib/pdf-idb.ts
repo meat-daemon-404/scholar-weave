@@ -245,6 +245,8 @@ export async function savePaperColdHot<T extends { id: string }>(
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error('IndexedDB cold/hot put failed'));
+      // Quota can run out at commit, after every put succeeded and without an error event.
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB cold/hot commit aborted'));
     });
   } catch {
     pagesLruCache.delete(paper.id);

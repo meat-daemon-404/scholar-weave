@@ -67,7 +67,7 @@ export function usePaperImports(
           }
           setBusyMsg(`已入库「${paper.title}」(${parsed.numPages} 页)${notice}`);
         } catch (err) {
-          errors.push(`${file.name} 解析失败：${err instanceof Error ? err.message : String(err)}`);
+          errors.push(`${file.name} 导入失败：${err instanceof Error ? err.message : String(err)}`);
         }
       }
     }

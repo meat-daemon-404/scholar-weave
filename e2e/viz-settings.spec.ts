@@ -143,3 +143,45 @@ test('a previous export cannot clear a repeated success or a newer CSV error', a
   await button(page, '方法架构图').click();
   await expect(error).toBeHidden();
 });
+
+test('code copy errors stay next to the action and stale writes cannot label a new chart', async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    let attempts = 0;
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async () => {
+          attempts += 1;
+          if (attempts === 1) throw new DOMException('denied');
+          if (attempts === 3)
+            await new Promise<void>((resolve) => {
+              window.addEventListener('finish-copy', () => resolve(), { once: true });
+            });
+        },
+      },
+    });
+  });
+
+  await button(page, 'LaTeX 三线表').click();
+  await button(page, '复制').click();
+  const failed = page.getByRole('region', { name: '图表代码' }).getByText(/复制失败/);
+  await expect(failed).toBeInViewport();
+  await button(page, '重试').click();
+  await expect(button(page, '已复制 ✓')).toBeVisible();
+  await expect(failed).toHaveCount(0);
+
+  await page.getByLabel(/汇总行/).uncheck();
+  expect(await button(page, '已复制 ✓').count()).toBe(0);
+  await button(page, '复制').click();
+  await expect(button(page, '复制中…')).toBeDisabled();
+  await button(page, 'TikZ').click();
+  await page.evaluate(async () => {
+    window.dispatchEvent(new Event('finish-copy'));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  });
+  expect(await button(page, '已复制 ✓').count()).toBe(0);
+  await expect(button(page, '复制')).toBeEnabled();
+});

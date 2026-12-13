@@ -48,6 +48,55 @@ const DEFAULT_MERMAID_FLOW = `flowchart LR
 type AttachedCsv = { name: string; content: string };
 type ExportStatus = { kind: 'success' | 'error'; message: string };
 
+const COPY_LABEL = { pending: '复制中…', copied: '已复制 ✓', failed: '重试' };
+type CodeWrite = { code: string; status: keyof typeof COPY_LABEL };
+
+function CodeCopyButton({ code }: { code: string }) {
+  const [write, setWrite] = useState<CodeWrite | null>(null);
+  // Editing the CSV or toggling the summary can replace code without changing tabs.
+  if (write && write.code !== code) setWrite(null);
+
+  useEffect(() => {
+    if (write?.status !== 'copied') return;
+    const timer = window.setTimeout(() => setWrite((w) => (w === write ? null : w)), 1500);
+    return () => window.clearTimeout(timer);
+  }, [write]);
+
+  async function copy() {
+    if (write?.status === 'pending') return;
+    const request: CodeWrite = { code, status: 'pending' };
+    setWrite(request);
+    let status: CodeWrite['status'];
+    try {
+      await navigator.clipboard.writeText(code);
+      status = 'copied';
+    } catch {
+      status = 'failed';
+    }
+    // Only the current request may update the visible code's feedback.
+    setWrite((w) => (w === request ? { code, status } : w));
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-live="polite"
+        aria-disabled={write?.status === 'pending' || undefined}
+        disabled={!code}
+        onClick={() => void copy()}
+      >
+        {write ? COPY_LABEL[write.status] : '复制'}
+      </button>
+      {write?.status === 'failed' && (
+        <span className="basis-full pb-1 text-ink-2" role="status">
+          复制失败，请选择代码手动复制。
+        </span>
+      )}
+    </>
+  );
+}
+
 function citationEntry(paper: WorkspacePaper): string {
   const metadata = [paper.year, paper.arxivId ? `arXiv:${paper.arxivId}` : '本地文献库'].filter(
     Boolean,
@@ -85,7 +134,6 @@ export function CopilotVizPage({
   const [direction, setDirection] = useState<MetricDirection>();
   const [summaryRow, setSummaryRow] = useState(true);
   const [codeTab, setCodeTab] = useState<'tikz' | 'table' | 'mermaid'>('tikz');
-  const [copied, setCopied] = useState(false);
   const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
   const [draft, setDraft] = useState('');
   const [idea, setIdea] = useState('');
@@ -179,16 +227,6 @@ export function CopilotVizPage({
     }
     if (attachedCsv === undefined) setLocalCsv(value);
     onCsvChange?.(value);
-  }
-
-  async function copyCode() {
-    try {
-      await navigator.clipboard.writeText(copyableCode);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setExportStatus({ kind: 'error', message: '复制失败，请选择代码手动复制。' });
-    }
   }
 
   function generateOutline() {
@@ -774,7 +812,6 @@ export function CopilotVizPage({
                     onClick={() => {
                       setShowCode(!showCode || codeTab !== t.id);
                       setCodeTab(t.id);
-                      setCopied(false);
                     }}
                   >
                     {t.label}
@@ -857,9 +894,7 @@ export function CopilotVizPage({
                         {mermaidCode ? '下载 .mmd' : '下载 .tex'}
                       </button>
                     )}
-                    <button type="button" onClick={() => void copyCode()} disabled={!copyableCode}>
-                      {copied ? '已复制 ✓' : '复制'}
-                    </button>
+                    <CodeCopyButton code={copyableCode} />
                   </div>
                   {isChart && <pre className="sw-code-frame-body max-h-64">{activeCode}</pre>}
                 </div>

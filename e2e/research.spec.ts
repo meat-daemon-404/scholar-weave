@@ -82,6 +82,43 @@ async function fitsScreen(page: Page) {
   ).toBeTruthy();
 }
 
+test('an aborted PDF commit releases upload and send without losing the draft or library', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const draft = page.getByLabel('输入科研目标或问题');
+  await draft.fill('先保留这个问题。');
+  await upload(page, harvest);
+  const rail = await library(page);
+  const next = fixture('Second source', [['A separate study with a new independent result.']]);
+  // A quota failure can abort the transaction after every put has succeeded.
+  // Abort this one commit only; no browser-specific storage quota is required.
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args);
+      if (this.name === 'binaries') {
+        IDBObjectStore.prototype.put = put;
+        request.addEventListener('success', () => this.transaction.abort());
+      }
+      return request;
+    };
+  });
+  await rail.locator('input[type=file]').first().setInputFiles(next);
+  await expect(rail.getByRole('status')).toContainText('Second source.pdf 导入失败：无法保存文献');
+  await expect(rail.getByTitle('精读 · Field Record')).toBeVisible();
+  await expect(rail.getByTitle('精读 · Second source')).toHaveCount(0);
+  await closeLibrary(page);
+  await expect(draft).toHaveValue('先保留这个问题。');
+  await expect(page.getByRole('button', { name: '发送', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '上传 PDF 或 CSV' })).toBeEnabled();
+  await upload(page, next);
+  await page.reload();
+  const restored = await library(page);
+  await expect(restored.getByTitle('精读 · Field Record')).toBeVisible();
+  await expect(restored.getByTitle('精读 · Second source')).toBeVisible();
+});
+
 test('a likely match opens both sources directly and exposes one changed number', async ({
   page,
   isMobile,

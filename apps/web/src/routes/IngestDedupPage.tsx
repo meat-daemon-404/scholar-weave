@@ -256,7 +256,7 @@ export function IngestDedupPage({
         );
       }
     } catch (err) {
-      setUploadStatus(`解析失败：${err instanceof Error ? err.message : String(err)}`);
+      setUploadStatus(`导入失败：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsParsing(false);
     }
