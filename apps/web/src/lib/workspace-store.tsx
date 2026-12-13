@@ -365,8 +365,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const hydratedRef = useRef(false);
 
   const [antibodies, setAntibodies] = useState<ResearchAntibody[]>(() => {
-    const saved = safeReadJson<ResearchAntibody[]>(STORAGE_KEYS.antibodies, []);
-    return saved.length > 0 ? saved : SEED_RESEARCH_ANTIBODIES;
+    const saved = safeReadJson<ResearchAntibody[] | null>(STORAGE_KEYS.antibodies, null);
+    // An empty list is a deliberate deletion, not a first visit.
+    return Array.isArray(saved) ? saved : SEED_RESEARCH_ANTIBODIES;
   });
   const [llmConfig, setLlmConfigState] = useState<LlmConfig>(loadInitialLlmConfig);
   const [serverLlm, setServerLlm] = useState<ServerLlmStatus>({

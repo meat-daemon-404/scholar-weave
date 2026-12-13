@@ -2,7 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, MessagesSquare } from 'lucide-react';
 import '../styles/studio-tools.css';
 import type { ResearchAntibody } from '@scholarweave/research-engine';
-import { useLibrary, useRuntime, useStudioUi, type AuditSubTab } from '../lib/workspace-store';
+import {
+  useLibrary,
+  useRuntime,
+  useStudioUi,
+  type AuditSubTab,
+  type PromptAuditRecord,
+} from '../lib/workspace-store';
 
 interface ByokPreset {
   id: string;
@@ -78,6 +84,85 @@ interface ProbeFeedback {
   latencyMs?: number;
 }
 
+const COPY_LABEL = {
+  idle: '复制',
+  pending: '复制中…',
+  copied: '已复制 ✓',
+  failed: '重试复制',
+};
+
+// Keep feedback inside the keyed audit entry, including when a write finishes after switching records.
+function AuditPrompt({ audit }: { audit: PromptAuditRecord }) {
+  const [state, setState] = useState<keyof typeof COPY_LABEL>('idle');
+  const prompt = useRef<HTMLPreElement>(null);
+
+  useEffect(() => {
+    if (state !== 'copied') return;
+    const timer = setTimeout(() => setState('idle'), 1800);
+    return () => clearTimeout(timer);
+  }, [state]);
+
+  async function copy() {
+    setState('pending');
+    try {
+      await navigator.clipboard.writeText(audit.systemPrompt);
+      setState('copied');
+    } catch {
+      setState('failed');
+    }
+  }
+
+  return (
+    <div className="sw-code-frame">
+      <div className="sw-code-frame-bar">
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[10.5px] font-semibold text-ink">
+            {audit.mode === 'llm-grounded'
+              ? 'System Prompt'
+              : audit.modelUsed === 'deterministic-fallback'
+                ? '请求记录 · 本地回退'
+                : '本地记录 · 未向模型发送'}
+          </span>
+          <span className="font-mono text-[10px] text-ink-3 tabular-nums">
+            {audit.systemPrompt.split('\n').length} lines
+          </span>
+        </div>
+
+        <button
+          type="button"
+          aria-live="polite"
+          disabled={state === 'pending'}
+          onClick={copy}
+          className={`min-h-7 shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium ${
+            state === 'copied' ? 'bg-ok-wash text-ok-ink' : 'bg-card text-ink-2 hover:text-ink'
+          }`}
+        >
+          {COPY_LABEL[state]}
+        </button>
+      </div>
+      {state === 'failed' && (
+        <div className="flex flex-wrap items-center justify-between gap-1 px-3 pt-2 text-xs">
+          <span role="status" className="text-ink-2">
+            复制失败，请手动复制下方文本。
+          </span>
+          <button
+            type="button"
+            className="min-h-7 rounded-full bg-surface-1 px-2 font-medium text-ink"
+            onClick={() => {
+              if (prompt.current) window.getSelection()?.selectAllChildren(prompt.current);
+            }}
+          >
+            全选文本
+          </button>
+        </div>
+      )}
+      <pre ref={prompt} className="sw-code-frame-body max-h-60 whitespace-pre-wrap text-ink-2">
+        {audit.systemPrompt}
+      </pre>
+    </div>
+  );
+}
+
 export function StudioAuditPanel() {
   const { papers } = useLibrary();
   const {
@@ -106,32 +191,14 @@ export function StudioAuditPanel() {
   const [newAvoid, setNewAvoid] = useState('');
   const [newPrescription, setNewPrescription] = useState('');
   const [newTopic, setNewTopic] = useState('');
-  const [promptCopied, setPromptCopied] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [probeFeedback, setProbeFeedback] = useState<ProbeFeedback>({ state: 'idle', message: '' });
   const [fetchingModels, setFetchingModels] = useState(false);
   const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
   const [modelFilter, setModelFilter] = useState('');
-  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    };
-  }, []);
-
   const activeAudit = selectedAuditId
     ? auditLogs.find((a) => a.id === selectedAuditId)
     : auditLogs[0];
-
-  function handleCopyPrompt(text: string) {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => {});
-    }
-    setPromptCopied(true);
-    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = setTimeout(() => setPromptCopied(false), 1800);
-  }
 
   function handleAddAntibody() {
     if (!newTrigger.trim() || !newAvoid.trim() || !newPrescription.trim()) return;
@@ -477,36 +544,7 @@ export function StudioAuditPanel() {
                       </ol>
                     </details>
                   )}
-                  <div className="sw-code-frame">
-                    <div className="sw-code-frame-bar">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[10.5px] font-semibold text-ink">
-                          {activeAudit.mode === 'llm-grounded'
-                            ? 'System Prompt'
-                            : activeAudit.modelUsed === 'deterministic-fallback'
-                              ? '请求记录 · 本地回退'
-                              : '本地记录 · 未向模型发送'}
-                        </span>
-                        <span className="font-mono text-[10px] text-ink-3 tabular-nums">
-                          {activeAudit.systemPrompt.split('\n').length} lines
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyPrompt(activeAudit.systemPrompt)}
-                        className={
-                          promptCopied
-                            ? 'rounded-full bg-ok-wash px-2.5 py-0.5 text-[10.5px] font-medium text-ok-ink'
-                            : 'rounded-full bg-card px-2.5 py-0.5 text-[10.5px] font-medium text-ink-2 hover:text-ink'
-                        }
-                      >
-                        {promptCopied ? '已复制 ✓' : '复制'}
-                      </button>
-                    </div>
-                    <pre className="sw-code-frame-body max-h-60 whitespace-pre-wrap text-ink-2">
-                      {activeAudit.systemPrompt}
-                    </pre>
-                  </div>
+                  <AuditPrompt audit={activeAudit} />
                 </div>
               )}
             </div>

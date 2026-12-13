@@ -379,3 +379,112 @@ test('dropping a PDF into the library preserves the draft and opens the actual s
   await expect(draft).toHaveValue('Compare the measurements');
   await fitsScreen(page);
 });
+
+async function openWorkbook(page: Page, isMobile: boolean) {
+  await page.setViewportSize(isMobile ? { width: 320, height: 640 } : { width: 1366, height: 768 });
+  await page.goto('/');
+  await page.getByLabel('输入科研目标或问题').fill('Keep this reading draft');
+  const pages = Array.from({ length: 12 }, (_, index) => [
+    'Reading source page ' + (index + 1),
+    ...Array.from({ length: 22 }, (_, row) => 'Source transcription on line ' + (row + 2)),
+  ]);
+  await upload(page, fixture('Reading Workbook', pages));
+  await (await library(page)).getByTitle('精读 · Reading Workbook').click();
+  await expect(page.getByRole('button', { name: '放大原页' })).toBeVisible();
+}
+
+test('arrow keys pan a magnified source without losing the page or dismissing the dialog', async ({
+  page,
+  isMobile,
+}) => {
+  await openWorkbook(page, isMobile);
+  const expand = page.getByRole('button', { name: '放大原页' });
+  await expand.click();
+  const dialog = page.getByRole('dialog', { name: '原页对照' });
+  const stage = dialog.getByRole('region', { name: '放大的 PDF 原页' });
+  await expect(stage).toBeFocused();
+  await dialog.getByRole('button', { name: '放大一级' }).click();
+  await dialog.getByRole('button', { name: '放大一级' }).click();
+  await expect(dialog.locator('output')).toHaveText('150%');
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => stage.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  await stage.press('ArrowLeft');
+  await expect.poll(() => stage.evaluate((el) => el.scrollLeft)).toBe(0);
+  await stage.press('ArrowRight');
+  await expect.poll(() => stage.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  await expect(dialog).toContainText('第 1 页');
+  await expect(dialog.locator('output')).toHaveText('150%');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(expand).toBeFocused();
+
+  await page.getByRole('button', { name: '150%' }).click();
+  const original = page.getByRole('region', { name: 'PDF 原件第 1 页' });
+  await original.press('ArrowRight');
+  await expect.poll(() => original.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  await original.evaluate((el) => {
+    el.scrollLeft = el.scrollWidth;
+  });
+  await original.press('ArrowRight');
+  await expect(original).toBeFocused();
+  const lines = page.locator('.reader-lines');
+  const position = await lines.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+    return el.scrollTop;
+  });
+  expect(position).toBeGreaterThan(0);
+  await page.getByRole('button', { name: '下一页' }).click();
+  await expect(lines.locator('.reader-line').first()).toContainText('Reading source page 2');
+  expect(await lines.evaluate((el) => el.scrollTop)).toBe(0);
+  await page.keyboard.press('ArrowLeft');
+  await expect(original).toBeVisible();
+});
+
+test('the page field validates, cancels and jumps by keyboard or touch without changing the draft', async ({
+  page,
+  isMobile,
+}) => {
+  await openWorkbook(page, isMobile);
+  const field = page.getByRole('textbox', { name: '跳至页码' });
+  const next = page.getByRole('button', { name: '下一页' });
+  await expect(field).toHaveValue('1');
+  await expect(page.getByRole('button', { name: '上一页' })).toBeDisabled();
+  const group = page.getByRole('group', { name: '翻页' });
+  const zoom = page.getByRole('group', { name: 'PDF 缩放' });
+  expect(Math.abs((await group.boundingBox())!.y - (await zoom.boundingBox())!.y)).toBeLessThan(2);
+  for (const value of ['', '0', '13', '-1', '1.5', '1e1']) {
+    await field.fill(value);
+    await field.press('Enter');
+    expect(await field.evaluate((el: HTMLInputElement) => el.validationMessage)).toContain(
+      '1 至 12',
+    );
+    await expect(page.getByRole('region', { name: 'PDF 原件第 1 页' })).toBeVisible();
+  }
+  await field.fill('12');
+  await field.press('Tab');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('region', { name: 'PDF 原件第 1 页' })).toBeVisible();
+  await field.press('ArrowLeft');
+  await field.press('Escape');
+  await expect(field).toHaveValue('1');
+  await expect(page.getByRole('region', { name: '逐行文本' })).toBeFocused();
+  await field.fill('8');
+  await field.press('Enter');
+  await expect(field).toHaveValue('8');
+  await expect(page.getByRole('region', { name: 'PDF 原件第 8 页' })).toBeVisible();
+  await page.keyboard.press('ArrowRight');
+  await expect(field).toHaveValue('9');
+  await field.fill('12');
+  const go = group.getByRole('button', { name: '跳转' });
+  if (isMobile) await go.tap();
+  else await go.click();
+  await expect(field).toHaveValue('12');
+  await expect(next).toBeDisabled();
+  await expect(page.getByRole('region', { name: 'PDF 原件第 12 页' })).toBeVisible();
+  await field.fill('3');
+  await zoom.getByRole('button', { name: '125%' }).click();
+  await expect(field).toHaveValue('12');
+  await fitsScreen(page);
+  await page.keyboard.press('Escape');
+  await expect(page.getByLabel('输入科研目标或问题')).toHaveValue('Keep this reading draft');
+});

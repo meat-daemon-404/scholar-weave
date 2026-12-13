@@ -149,26 +149,66 @@
 .cover-link:hover svg {
   transform: translateX(2px);
 }
+/* In a single narrow column the metric panel disappears. Keep the current
+   metric and position together without taking another row from the composer. */
 .proof-switch {
-  gap: 2px;
-  font: 500 12px/1 var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: #d4e4fa;
+  gap: 0;
+  border: 1px solid #c1dbff40;
+  border-radius: 12px;
+  color: #ecf5ff;
+  background: #0b1c45bd;
 }
 .proof-switch > span {
-  min-width: 41px;
   text-align: center;
 }
+.proof-count {
+  display: none;
+  min-width: 41px;
+  font: 500 12px/1 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.proof-metric {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  min-width: 58px;
+  white-space: nowrap;
+  font: 600 13px/1.3 var(--font-sans);
+}
+.proof-metric > span {
+  display: flex;
+  gap: 3px;
+  align-items: center;
+}
+.proof-metric i {
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.35;
+  width: 7px;
+  height: 3px;
+}
+.proof-metric i[data-active='true'] {
+  width: 14px;
+  opacity: 1;
+  color: #8fecff;
+}
 .proof-switch button {
-  width: 34px;
-  height: 34px;
+  width: 40px;
+  height: 40px;
+  flex: none;
   justify-content: center;
-  color: #ecf5ff;
-  border: 1px solid #c1dbff40;
-  border-radius: 50%;
+  border-radius: 10px;
 }
 .proof-switch button:hover {
   background: #c1dbff30;
+}
+@container (min-width:681px) {
+  .research-cover[data-compact='false'] .proof-count {
+    display: block;
+  }
+  .research-cover[data-compact='false'] .proof-metric {
+    display: none;
+  }
 }
 .cover-proof button:focus-visible,
 .cover-work button:focus-visible {
@@ -530,16 +570,9 @@
     background: var(--surface-1);
   }
   .cover-actions {
-    gap: 14px;
-  }
-  .proof-switch {
-    gap: 0;
-  }
-  .proof-switch button {
-    background: #10244cd6;
-  }
-  .research-cover[data-compact='false'] .proof-switch > span {
-    text-shadow: 0 0 4px #082148;
+    width: min(100%, 340px);
+    justify-content: space-between;
+    gap: 10px;
   }
   .cover-link {
     font-size: 13px;
@@ -559,15 +592,20 @@
   .cover-actions {
     gap: 8px;
   }
-  .proof-switch > span {
-    min-width: 35px;
+  .proof-metric {
+    min-width: 50px;
+    font-size: 12px;
   }
-  .proof-switch button {
-    width: 32px;
-    height: 32px;
+  .cover-actions .cover-link {
+    padding-inline: 8px;
   }
   .research-cover h1 {
     font-size: 6.36cqi;
+  }
+}
+@container (max-width:319px) {
+  .cover-actions .cover-link svg {
+    display: none;
   }
 }
 @container (min-width:360px) and (max-width:460px) {
@@ -681,12 +719,14 @@
   color: var(--cta-ink);
   min-height: 36px;
 }
-.research-cover[data-compact='true'] .proof-switch button {
-  color: var(--ink-2);
+.research-cover[data-compact='true'] .proof-switch {
   background: var(--card);
   border-color: var(--line);
 }
+.research-cover[data-compact='true'] .proof-metric i[data-active='true'],
 .research-cover[data-compact='true'] .proof-switch button:hover {
   color: var(--accent);
-  border-color: var(--accent);
+}
+.research-cover[data-compact='true'] .proof-switch button:hover {
+  background: var(--accent-soft);
 }

@@ -194,9 +194,20 @@ export function Welcome({ csv, chooseSources }: { csv?: string; chooseSources: (
                 </button>
                 <span aria-live="polite" aria-atomic="true">
                   <span className="visually-hidden">
-                    {example.label} · {example.score} {example.unit}，
+                    {example.label} · {example.score} {example.unit}，第 {current + 1} 条，共{' '}
+                    {examples.length} 条
                   </span>
-                  {current + 1} / {examples.length}
+                  <span className="proof-count" aria-hidden="true">
+                    {current + 1} / {examples.length}
+                  </span>
+                  <span className="proof-metric" aria-hidden="true">
+                    {example.short}
+                    <span>
+                      {examples.map((item, i) => (
+                        <i key={item.short} data-active={current === i} />
+                      ))}
+                    </span>
+                  </span>
                 </span>
                 <button
                   type="button"

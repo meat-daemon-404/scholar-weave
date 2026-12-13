@@ -1,9 +1,35 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
 import type { PageViewport, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { BookOpen, Crosshair, Maximize2, Minus, Plus, Scan, X } from 'lucide-react';
 import { pdfFallback, type PdfSource } from '../lib/use-pdf-document';
 import { pageBounds, type PaperBox, type originalLine } from '../lib/pdf-focus';
 import './pdf-original.css';
+
+// Scope horizontal keys to the magnified sheet, including when focus is on
+// its zoom controls. At either edge do not fall through to the page shortcut.
+function pan(event: KeyboardEvent, frame: HTMLDivElement | null) {
+  if (
+    !frame ||
+    event.defaultPrevented ||
+    event.nativeEvent.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') ||
+    frame.scrollWidth <= frame.clientWidth
+  )
+    return;
+  event.preventDefault();
+  frame.scrollLeft += event.key === 'ArrowRight' ? 40 : -40;
+}
 
 function centre(frame: HTMLDivElement | null) {
   if (!frame) return;
@@ -133,6 +159,7 @@ export function PdfOriginal({ source, page, title, line, scale }: Props) {
     copy.getContext('2d')?.drawImage(original, 0, 0);
     setZoom(box ? Math.min(3, Math.max(1, Math.round((0.9 / box.width) * 4) / 4)) : 1);
     dialog.current.showModal();
+    stage.current?.focus({ preventScroll: true });
     centre(stage.current);
   }
 
@@ -168,6 +195,7 @@ export function PdfOriginal({ source, page, title, line, scale }: Props) {
       {!problem && (
         <div
           ref={preview}
+          onKeyDown={(event) => pan(event, preview.current)}
           role="region"
           className="pdf-window"
           tabIndex={0}
@@ -179,6 +207,7 @@ export function PdfOriginal({ source, page, title, line, scale }: Props) {
       )}
       <dialog
         ref={dialog}
+        onKeyDown={(event) => pan(event, stage.current)}
         className="pdf-theatre"
         aria-label="原页对照"
         onClose={() => {

@@ -534,13 +534,15 @@ export function locateLine(
 }
 
 function normalizeThousands(text: string): string {
-  return text
-    .replace(/[−﹣－]/g, '-')
-    // Only an infix dash between numbers denotes an interval. Keep unary and exponent signs.
-    .replace(/(\d)[ \t]*[-–—][ \t]*(?=-?\d)/g, '$1 to ')
-    .replace(/(?<![\dA-Za-z])\+(?=\d)/g, '')
-    .replace(/(\d)\.\s+(?=\d)/g, '$1.')
-    .replace(/\b\d{1,3}(?:,\d{3})+\b/g, (m) => m.replace(/,/g, ''));
+  return (
+    text
+      .replace(/[−﹣－]/g, '-')
+      // Only an infix dash between numbers denotes an interval. Keep unary and exponent signs.
+      .replace(/(\d)[ \t]*[-–—][ \t]*(?=-?\d)/g, '$1 to ')
+      .replace(/(?<![\dA-Za-z])\+(?=\d)/g, '')
+      .replace(/(\d)\.\s+(?=\d)/g, '$1.')
+      .replace(/\b\d{1,3}(?:,\d{3})+\b/g, (m) => m.replace(/,/g, ''))
+  );
 }
 
 function extractSignificantNumbers(text: string): string[] {
@@ -677,11 +679,34 @@ function extractCitationBracketNumbers(text: string): number[] {
 /** Keep an assignment within a single evidence span. A number somewhere else in
  * a second group, paper or page is not support for this one. Deliberately
  * conservative: these are consistency checks, never semantic entailment. */
-function factClauses(text: string) {
-  return normalizeThousands(text.replace(/\*\*/g, '')).split(
-    /(?<!\d)[,，;；。!?]|,(?!\d)|[，;；。!?]|\.(?=\s)|\s+(?:and|while|but|versus|vs\.?)\s+|以及|而|分别为|\n+/i,
-  );
+function factClauses(text: string, fromSource = false) {
+  return normalizeThousands(text.replace(/\*\*/g, ''))
+    .split(/[;；。!?！？]|\.(?=\s)|\n+/)
+    .flatMap((sentence) => {
+      // “For English-to-French, ...” constrains a score. Only an explicit
+      // task heading can lend that context in a source, never another result.
+      const intro = sentence.match(/^([^,，]{1,120}?)(?:[,，]|分别为)/)?.[1];
+      const topic = intro && !/bleu/i.test(intro) ? translationTasks(intro) : undefined;
+      const context =
+        topic &&
+        (!fromSource ||
+          !topic.rest.replace(
+            /\b(?:on|in|for|the|wmt|20\d\d|translation|task)\b|在|任务|的|上|中|\s/gi,
+            '',
+          ))
+          ? topic.pairs
+          : undefined;
+      return sentence
+        .split(/(?<!\d),|,(?!\d)|，|\s+(?:and|while|but|versus|vs\.?)\s+|以及|而|分别为/i)
+        .map((part) => {
+          const { pairs, rest } = translationTasks(part);
+          const inherited = !pairs.size && context?.size && /bleu/i.test(part);
+          return { part, rest, pairs: inherited ? context : pairs, inherited };
+        });
+    });
 }
+
+const SINGLE_DIGIT = /(?<![a-z0-9.[-])\d(?![\d\]]|\.\d)/gi;
 
 const UNIT_NAMES: Record<string, string> = {
   毫秒: 'ms',
@@ -698,15 +723,65 @@ const UNIT_NAMES: Record<string, string> = {
   个果实: 'fruits',
   枚果实: 'fruits',
 };
-function unitAfter(text: string, num: string): string {
-  const match = new RegExp(
-    '(?<![0-9.+-])' +
-      escapeRegExp(num) +
-      String.raw`\s*(毫秒|秒|分钟|小时|天|千克|公斤|个果实|枚果实|(?:milliseconds|seconds|ms|min|s|kg|mg|km|cm|mm|g|m|gb|mb|days?|hours?|fruits?|gpu[s]?|tpu[s]?|bleu)\b|%)`,
-    'i',
-  ).exec(text);
-  const unit = match?.[1]?.toLowerCase() ?? '';
-  return UNIT_NAMES[unit] ?? unit;
+// Only bind an explicit metric to its own value. A nearby BLEU score, even in
+// the same sentence, cannot turn the training duration into another score.
+function boundUnits(text: string, num: string): string[] {
+  const values = new RegExp(
+    '(?<![A-Za-z0-9.+-])' + escapeRegExp(num) + String.raw`(?![0-9]|\.[0-9])`,
+    'gi',
+  );
+  const units: string[] = [];
+  for (const match of text.matchAll(values)) {
+    const after = text.slice(match.index + num.length);
+    const unit = after
+      .match(
+        /^\s*(毫秒|秒|分钟|小时|天|千克|公斤|个果实|枚果实|(?:milliseconds|seconds|ms|min|s|kg|mg|km|cm|mm|g|m|gb|mb|days?|hours?|fruits?|gpu[s]?|tpu[s]?|bleu)\b|%)/i,
+      )?.[1]
+      ?.toLowerCase();
+    if (unit) units.push(UNIT_NAMES[unit] ?? unit);
+    else if (
+      /\bbleu\b(?:\s*得分|\s+score)?\s*(?:of|is|was|是否为|达到|[:=：为是])?\s*$/i.test(
+        text.slice(Math.max(0, match.index - 40), match.index),
+      )
+    )
+      units.push('bleu');
+  }
+  return units;
+}
+
+const LANGUAGES: Record<string, string> = {
+  english: '英',
+  en: '英',
+  german: '德',
+  de: '德',
+  french: '法',
+  fr: '法',
+};
+
+// Keep a small vocabulary of ordered, explicit language pairs. Do not infer
+// a task from a lone language name or from another hit in the result set.
+function translationTasks(clause: string) {
+  const pairs = new Set<string>();
+  const rest = clause.replace(
+    /\b(english|german|french|en|de|fr)\s*(?:-to-|->|[-‐‑–—→]|to)\s*(english|german|french|en|de|fr)\b|([英德法])(?:文|语)?\s*(?:翻?译[至到成为]?|到|至|->|[-‐‑–—→]|(?=[英德法]翻译))\s*([英德法])/gi,
+    (_, from: string, to: string, zhFrom: string, zhTo: string) => {
+      pairs.add(
+        from ? LANGUAGES[from.toLowerCase()]! + LANGUAGES[to.toLowerCase()] : zhFrom + zhTo,
+      );
+      return ' ';
+    },
+  );
+  return { pairs, rest };
+}
+
+// Do not accept a substring of another numeric token as a literal quote,
+// e.g. "3.2 BLEU" inside "13.2 BLEU" when 3.2 also appears as a duration.
+function includesLiteral(source: string, literal: string) {
+  const start = source.indexOf(literal);
+  if (start < 0) return false;
+  if (/^-?\d/.test(literal) && /[a-z0-9.+-]/.test(source[start - 1] ?? '')) return false;
+  const end = start + literal.length;
+  return !/\d$/.test(literal) || !/^(?:[\d%]|\.\d)/.test(source.slice(end, end + 2));
 }
 
 function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: number[]) {
@@ -717,16 +792,23 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
       badRefs.add(m[0]);
   }
   const lines = text.split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/);
-  const sources = hits.map(({ chunk }) => normalizeThousands(chunk.section + ' ' + chunk.text));
-  const clauses = sources.map((s) =>
-    factClauses(
-      s.replace(
-        /(\b(?:in |of )?(?:group|arm|cohort|class)|[a-z]+[,]?)\s*\n+\s*(?=[A-Za-z]+[.,]|[a-z])/g,
-        '$1 ',
+  // A heading and a paragraph are distinct spans, not a synthesized quote.
+  const spans = hits.map(({ chunk }) => [chunk.section, chunk.text].map(normalizeThousands));
+  const sources = spans.map((parts) => parts.join(' ').toLowerCase());
+  const clauses = spans.map((parts) =>
+    parts.flatMap((s) =>
+      factClauses(
+        s.replace(
+          /(\b(?:in |of )?(?:group|arm|cohort|class)|[a-z]+[,]?)\s*\n+\s*(?=[A-Za-z]+[.,]|[a-z])/g,
+          '$1 ',
+        ),
+        true,
       ),
     ),
   );
-  const evidence = sources.join(' ').toLowerCase();
+  const literals = spans.map((parts) => parts.map((s) => s.toLowerCase().replace(/\s+/g, ' ')));
+  const hitIndex = (id: number) => (evidenceIds ? evidenceIds.indexOf(id) : id - 1);
+  const evidence = sources.join(' ');
   for (const line of lines) {
     let eligible = hits.map((_, i) => i);
     const ids = Array.from(line.matchAll(/\[E(\d+)\b[^\]]*\]/gi));
@@ -734,7 +816,7 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
     if (ids.length) {
       eligible = [];
       for (const m of ids) {
-        const idx = evidenceIds ? evidenceIds.indexOf(Number(m[1])) : Number(m[1]) - 1;
+        const idx = hitIndex(Number(m[1]));
         if (hits[idx]) eligible.push(idx);
         else badRefs.add(m[0]);
       }
@@ -758,18 +840,30 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
       for (const ref of scopedRefs)
         if (scope.size !== 1 || !refs.has(ref)) badRefs.add('[' + ref + ']');
     }
-    const plain = line.replace(/\[(?:E\d+|P\.)[^\]]*\]|第\s*\d+\s*页|^\s*\d+[.)]\s+/gi, '');
-    for (const clause of factClauses(plain)) {
-      const literal = normalizeThousands(clause).trim().replace(/\s+/g, ' ').toLowerCase();
+    const plain = line
+      .replace(/\[E(\d+)\b[^\]]*\]/gi, '[E$1]')
+      .replace(/\[P\.[^\]]*\]|第\s*\d+\s*页|^\s*\d+[.)]\s+/gi, '');
+    for (const { part, rest, pairs, inherited } of factClauses(plain)) {
+      // Multiple assertions on one line can each point to a different paper.
+      const local = Array.from(part.matchAll(/\[E(\d+)\]/gi), (m) => hitIndex(Number(m[1])));
+      const scope = local.length ? eligible.filter((i) => local.includes(i)) : eligible;
+      const clause = part.replace(/\[E\d+\]/gi, '');
+      const [task] = pairs;
+      const literal = normalizeThousands(clause)
+        .trim()
+        .replace(/\s+/g, ' ')
+        .replace(/(\d)\.$/, '$1')
+        .toLowerCase();
       if (
+        !inherited &&
         literal.length >= 6 &&
-        eligible.some((i) => sources[i]?.toLowerCase().replace(/\s+/g, ' ').includes(literal))
+        scope.some((i) => literals[i]?.some((span) => includesLiteral(span, literal)))
       )
         continue;
       const version = clause.match(/\bv(\d+)\b/i)?.[1];
       const anchors = [
         ...new Set(
-          clause.match(
+          rest.match(
             /\b[A-Z][a-zA-Z_-]{2,}\b|[甲乙丙丁ABCD]组|(?:精确率|召回率|准确率|延迟|吞吐量)|\b(?:precision|recall|latency|accuracy|throughput)\b/g,
           ) ?? [],
         ),
@@ -780,24 +874,28 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
           ) && evidence.includes(s.toLowerCase()),
       );
       const nums = extractSignificantNumbers(clause);
-      for (const m of clause.matchAll(/(?<![a-z0-9.[-])\d(?![.\d\]])/gi)) {
-        if (anchors.length || unitAfter(clause, m[0])) nums.push(m[0]);
+      for (const m of clause.matchAll(SINGLE_DIGIT)) {
+        if (anchors.length || boundUnits(clause, m[0]).length) nums.push(m[0]);
       }
       for (const n of nums) {
         const num = normalizeThousands(n);
-        const unit = unitAfter(clause, num);
-        const matched = eligible.some((i) => {
+        const units = boundUnits(clause, num);
+        const bindTask = task && !/^(?:19|20)\d\d$/.test(num);
+        const matched = scope.some((i) => {
           const src = sources[i] ?? '';
           const id = hits[i]?.chunk.paperId ?? '';
           if (version && /v\d+\b/i.test(id) && !new RegExp('v' + version + '\\b', 'i').test(id))
             return false;
-          if (!hasNumericToken(src.toLowerCase(), src.toLowerCase(), num)) return false;
-          if (!anchors.length && !unit) return true;
-          return clauses[i]?.some((part) => {
+          if (!hasNumericToken(src, src, num)) return false;
+          if (!anchors.length && !units.length && !bindTask) return true;
+          return clauses[i]?.some(({ part, pairs: actualPairs }) => {
             const lower = part.toLowerCase();
             if (!hasNumericToken(lower, lower, num)) return false;
-            const actualUnit = unitAfter(part, num);
-            if (unit && unit !== actualUnit && !(unit === 'bleu' && /\bbleu\b/i.test(src)))
+            if (units.length) {
+              const actual = boundUnits(part, num);
+              if (!units.every((unit) => actual.includes(unit))) return false;
+            }
+            if (bindTask && (pairs.size !== 1 || actualPairs.size !== 1 || !actualPairs.has(task)))
               return false;
             return anchors.every((a) => lower.includes(a.toLowerCase()));
           });
@@ -1013,7 +1111,8 @@ export function extractPremiseClaims(goal: string): string | undefined {
       ' ',
     )
     .replace(/\b[A-Za-z]+\d+[A-Za-z0-9]*\b/g, ' ')
-    .replace(/(?<=[A-Za-z._/-])\d+(?:\.\d+)?\b/g, ' ')
+    // Do not discard a decimal fraction as though it were an identifier suffix.
+    .replace(/(?<=[A-Za-z]|[A-Za-z][._/-])\d+(?:\.\d+)?\b/g, ' ')
     .replace(/\b[123]d\b/gi, ' ')
     .replace(/(?<![0-9.])(?:19\d{2}|20[0-3]\d)(?![0-9.%])/g, ' ');
 
@@ -1024,5 +1123,11 @@ export function extractPremiseClaims(goal: string): string | undefined {
       scrubbed,
     );
 
-  return hasSignificantMetricNumber || hasUnitBoundSingleDigit ? trimmed : undefined;
+  if (hasSignificantMetricNumber || hasUnitBoundSingleDigit) return trimmed;
+  if (/\bbleu\b/i.test(scrubbed)) {
+    for (const m of scrubbed.matchAll(SINGLE_DIGIT)) {
+      if (boundUnits(scrubbed, m[0]).includes('bleu')) return trimmed;
+    }
+  }
+  return undefined;
 }

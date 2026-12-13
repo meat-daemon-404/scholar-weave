@@ -1,0 +1,145 @@
+import { expect, test, type Page } from '@playwright/test';
+
+function button(page: Page, name: string) {
+  return page.getByRole('button', { name, exact: true });
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/');
+  await button(page, '制图').click();
+  await expect(page.getByRole('img', { name: '图表预览' })).toBeVisible();
+});
+
+test('a long source name does not squeeze edit/import targets on a phone', async ({ page }) => {
+  const name = '低资源数据集-消融实验-2026-修订版-' + 'abcdefghij'.repeat(5) + '.csv';
+  await page.getByLabel('导入 CSV', { exact: true }).setInputFiles({
+    name,
+    mimeType: 'text/csv',
+    buffer: Buffer.from('Method,Accuracy,Latency\nA,84,34\nB,90,26'),
+  });
+  const studio = page.getByLabel('科研工作台右侧面板');
+  const filename = studio.getByText(name, { exact: true });
+  await expect(filename).toBeVisible();
+  for (const width of [320, 390, 480]) {
+    await page.setViewportSize({ width, height: 740 });
+    for (const item of [filename, button(page, '编辑数据'), studio.getByText('导入 CSV')]) {
+      await expect(item).toBeInViewport({ ratio: 0.99 });
+      expect(await item.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    await expect(studio.getByText('2 行 × 3 列')).toBeVisible();
+  }
+  await button(page, '编辑数据').click();
+  await expect(page.getByLabel('实验 CSV 数据')).toHaveValue(/A,84,34/);
+});
+
+test('the scatter preview offers only valid axes and returns focus to the figure', async ({
+  page,
+}) => {
+  await page.getByLabel('图表类型').selectOption('scatter');
+  const png = button(page, '导出 3× PNG');
+  await expect(png).toBeDisabled();
+  const prompt = page.getByRole('group', { name: '选择散点图横轴' });
+  await expect(prompt).toContainText('BLEU');
+  await expect(prompt.getByRole('button')).toHaveText(['Params_M', 'Latency_ms']);
+  await button(page, 'Latency_ms').press('Enter');
+  const plot = page.getByRole('img', { name: '图表预览' });
+  await expect(plot).toBeFocused();
+  await expect(plot).toContainText('Latency_ms vs BLEU');
+  await expect(page.getByLabel('散点图横轴', { exact: true })).toHaveValue('Latency_ms');
+  await expect(png).toBeEnabled();
+  await page.getByLabel('指标列').selectOption('Latency_ms');
+  await expect(png).toBeDisabled();
+  await expect(prompt.getByRole('button')).toHaveText(['BLEU', 'Params_M']);
+  await page.getByLabel('散点图横轴', { exact: true }).selectOption('BLEU');
+  await expect(plot).toContainText('BLEU vs Latency_ms');
+});
+
+test('settings and preview form a keyboard round trip even with the editor open', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 620 });
+  await button(page, '编辑数据').click();
+  await button(page, '图表设置').press('Enter');
+  await expect(page.getByLabel('图表类型')).toBeFocused();
+  await button(page, '返回预览 ↑').press('Enter');
+  const plot = page.getByRole('img', { name: '图表预览' });
+  await expect(plot).toBeFocused();
+  await expect(plot).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press('Tab');
+  await expect(button(page, '查看英文图注')).toBeFocused();
+});
+
+test('charts with too little data lead back to the CSV, and extra axes stay accessible', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 650 });
+  const csv = page.getByLabel('实验 CSV 数据');
+  const data = 'Method,Accuracy\nA,84\nB,90';
+  await button(page, '编辑数据').click();
+  await csv.fill(data);
+  await button(page, '完成编辑').click();
+  await page.getByLabel('图表类型').selectOption('radar');
+  await expect(page.getByRole('group', { name: '雷达图需要至少三个数值列' })).toContainText(
+    '已识别 1 个数值列',
+  );
+  await expect(button(page, '下载 SVG')).toBeDisabled();
+  await button(page, '检查数据').press('Enter');
+  await expect(csv).toBeFocused();
+  await expect(csv).toHaveValue(data);
+  const longColumn = 'TotalTrainingTime'.repeat(4);
+  await csv.fill(
+    `Method,Accuracy,${longColumn},Recall,Throughput,Latency\nA,84,10,88,120,37\nB,90,12,93,130,32`,
+  );
+  await button(page, '完成编辑').click();
+  await expect(button(page, '下载 SVG')).toBeEnabled();
+  await page.getByLabel('图表类型').selectOption('scatter');
+  const prompt = page.getByRole('group', { name: '选择散点图横轴' });
+  await expect(prompt.getByRole('button')).toHaveText([
+    longColumn,
+    'Recall',
+    'Throughput',
+    '更多指标',
+  ]);
+  for (const el of [prompt, button(page, longColumn)]) {
+    expect(await el.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+  }
+  await button(page, '更多指标').press('Enter');
+  const select = page.getByLabel('散点图横轴', { exact: true });
+  await expect(select).toBeFocused();
+  await select.selectOption('Latency');
+  await expect(page.getByRole('img', { name: '图表预览' })).toContainText('Latency vs Accuracy');
+  await expect(button(page, '下载 SVG')).toBeEnabled();
+});
+
+test('a previous export cannot clear a repeated success or a newer CSV error', async ({ page }) => {
+  await page.clock.install();
+  const success = page.getByText('已导出 scholarweave-chart.svg', { exact: true });
+  async function downloadSvg() {
+    const [file] = await Promise.all([
+      page.waitForEvent('download'),
+      button(page, '下载 SVG').click(),
+    ]);
+    await file.delete();
+    await expect(success).toBeVisible();
+  }
+  await downloadSvg();
+  await page.clock.fastForward(1_200);
+  await downloadSvg();
+  await page.clock.fastForward(900);
+  await expect(success).toBeVisible();
+  await page.clock.fastForward(1_200);
+  await expect(success).toBeHidden();
+
+  await downloadSvg();
+  await page.getByLabel('导入 CSV', { exact: true }).setInputFiles({
+    name: 'empty.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('  '),
+  });
+  const error = page.getByText('CSV 文件为空。', { exact: true });
+  await expect(error).toBeVisible();
+  await page.clock.fastForward(2_100);
+  await expect(error).toBeVisible();
+  await button(page, '方法架构图').click();
+  await expect(error).toBeHidden();
+});

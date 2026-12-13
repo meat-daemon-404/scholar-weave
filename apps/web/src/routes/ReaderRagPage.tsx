@@ -19,9 +19,17 @@ import {
   type PdfPage,
   type ReaderParagraph,
 } from '@scholarweave/research-engine';
-import { BookOpenText, Languages, ScanSearch, ScanText } from 'lucide-react';
+import {
+  BookOpenText,
+  ChevronLeft,
+  ChevronRight,
+  Languages,
+  ScanSearch,
+  ScanText,
+} from 'lucide-react';
 import { ParallelReader } from '../components/ParallelReader';
 import { ReaderChapters } from '../components/ReaderChapters';
+import { ReaderPageJump } from '../components/ReaderPageJump';
 import {
   chapterLinks,
   correspondingMeasure,
@@ -87,6 +95,22 @@ function markExcerpt(line: string, snippet: string) {
       {line.slice(end)}
     </>
   );
+}
+
+// Keep the paragraph heading when possible. On narrow screens the two marks
+// are stacked; if they cannot fit together the original is authoritative.
+function paragraphTop(paragraph: HTMLElement, height: number) {
+  const top = paragraph.getBoundingClientRect().top;
+  const source = paragraph.querySelector('.parallel-source mark')?.getBoundingClientRect();
+  if (!source) return top;
+  const translation = paragraph
+    .querySelector('.parallel-translation mark')
+    ?.getBoundingClientRect();
+  const start = Math.min(source.top, translation?.top ?? source.top);
+  const end = Math.max(source.bottom, translation?.bottom ?? source.bottom);
+  const spare = height - (end - start);
+  if (spare < 0) return Math.max(top, source.top - Math.max(0, (height - source.height) / 2));
+  return Math.max(top, end - height + Math.min(12, spare / 2));
 }
 
 function textOrigin(paper: WorkspacePaper, page?: PdfPage) {
@@ -294,16 +318,32 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
         scrollTarget.kind === 'chapter' && paragraph?.querySelector('.reading-heading') === element
           ? paragraph
           : element;
-      const top = anchor.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-      pane.scrollTop += top - (anchor === element && scrollTarget.kind === 'chapter' ? 12 : 0);
-      pane.scrollIntoView?.({ block: 'nearest' });
+      const top =
+        scrollTarget.kind === 'paragraph'
+          ? paragraphTop(element, pane.clientHeight)
+          : anchor.getBoundingClientRect().top -
+            (anchor === element && scrollTarget.kind === 'chapter' ? 12 : 0);
+      pane.scrollTop += top - pane.getBoundingClientRect().top;
+      if (scrollTarget.kind === 'chapter') {
+        // A tall reading strip need not displace the toolbar on a chapter jump.
+        pane
+          .closest('.reader-view')
+          ?.querySelector('.reader-head')
+          ?.scrollIntoView?.({ block: 'nearest' });
+        element.scrollIntoView?.({ block: 'nearest' });
+      } else pane.scrollIntoView?.({ block: 'nearest' });
     } else element?.scrollIntoView?.({ block: 'center' });
   }, [domId, scrollTarget, viewMode]);
 
   useLayoutEffect(() => {
     const region = evidenceRef.current;
-    if (!evidence || viewMode !== 'document' || !region) return;
+    if (viewMode !== 'document' || !region) return;
     const lines = paperTextRef.current;
+    if (!evidence) {
+      // The transcript reuses its scroll container across PDF pages.
+      if (lines) lines.scrollTop = 0;
+      return;
+    }
     const hit = lines?.querySelector<HTMLElement>('[aria-current="location"]');
     // Keep the location and its source together, even when a PDF canvas loads later.
     const centreLine = () => {
@@ -325,7 +365,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     const observer = new ResizeObserver(centreLine);
     observer.observe(lines);
     return () => observer.disconnect();
-  }, [evidence, viewMode]);
+  }, [currentPage, evidence, viewMode]);
 
   useEffect(() => {
     function onSelect() {
@@ -362,6 +402,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     function onKeyDown(event: KeyboardEvent) {
       if (
         event.defaultPrevented ||
+        event.isComposing ||
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
@@ -369,9 +410,12 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
       )
         return;
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (document.querySelector('dialog[open]')) return;
       if (
-        event.target instanceof HTMLElement &&
-        event.target.closest('input, textarea, select, [contenteditable]')
+        event.target instanceof Element &&
+        event.target.closest(
+          '.reader-page-jump, input, textarea, select, [contenteditable], [role="combobox"]',
+        )
       )
         return;
       event.preventDefault();
@@ -1061,26 +1105,48 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
           ) : (
             <>
               <div className="reader-nav flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={currentPage <= 1}
-                  onClick={() => jumpPage(currentPage - 1)}
-                  className={buttonClass}
-                >
-                  {isDemo ? '上一节' : '上一页'}
-                </button>
-                <span className="text-xs text-ink-2">
-                  {readingLabel(currentPage)}
-                  {abstractOnly ? '' : ' / ' + pageCount}
-                </span>
-                <button
-                  type="button"
-                  disabled={currentPage >= pageCount}
-                  onClick={() => jumpPage(currentPage + 1)}
-                  className={buttonClass}
-                >
-                  {isDemo ? '下一节' : '下一页'}
-                </button>
+                <div className="reader-page-controls" role="group" aria-label="翻页">
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1}
+                    onClick={() => jumpPage(currentPage - 1)}
+                    className={buttonClass}
+                    aria-label={isDemo ? '上一节' : '上一页'}
+                    aria-keyshortcuts="ArrowLeft"
+                    title={isDemo ? '上一节 (←)' : '上一页 (←)'}
+                  >
+                    <ChevronLeft size={17} aria-hidden />
+                    <span>{isDemo ? '上一节' : '上一页'}</span>
+                  </button>
+                  {activePaper.hasBinary && pageCount > 1 ? (
+                    <ReaderPageJump
+                      key={currentPage}
+                      page={currentPage}
+                      count={pageCount}
+                      onJump={(page) => {
+                        if (page !== currentPage) jumpPage(page);
+                        evidenceRef.current?.focus({ preventScroll: true });
+                      }}
+                    />
+                  ) : (
+                    <span className="text-xs text-ink-2">
+                      {readingLabel(currentPage)}
+                      {abstractOnly ? '' : ' / ' + pageCount}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={currentPage >= pageCount}
+                    onClick={() => jumpPage(currentPage + 1)}
+                    className={buttonClass}
+                    aria-label={isDemo ? '下一节' : '下一页'}
+                    aria-keyshortcuts="ArrowRight"
+                    title={isDemo ? '下一节 (→)' : '下一页 (→)'}
+                  >
+                    <span>{isDemo ? '下一节' : '下一页'}</span>
+                    <ChevronRight size={17} aria-hidden />
+                  </button>
+                </div>
                 {activePaper.hasBinary && (
                   <div
                     role="group"

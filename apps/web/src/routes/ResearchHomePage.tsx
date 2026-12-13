@@ -41,8 +41,8 @@ export function ResearchHomePage({
   const citationOrigin = useRef<HTMLButtonElement | null>(null);
   const empty = chat.turns.length === 0;
   const attach = () => file.current?.click();
-  const ask = (prompt: string) => {
-    if (!chat.streaming && !upload.importing) void chat.sendGoal(prompt);
+  const ask = (prompt: string, source: 'composer' | 'starter' = 'composer') => {
+    if (!chat.streaming && !upload.importing) void chat.sendGoal(prompt, source);
   };
 
   useEffect(() => {
@@ -177,7 +177,7 @@ export function ResearchHomePage({
                 <Welcome csv={chat.attachedCsv?.name} chooseSources={chooseSources} />
                 {composer}
                 <ResearchStart
-                  ask={ask}
+                  ask={(prompt) => ask(prompt, 'starter')}
                   csv={!!chat.attachedCsv}
                   attach={attach}
                   chooseSources={chooseSources}

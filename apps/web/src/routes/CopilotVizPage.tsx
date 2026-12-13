@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChartColumn,
+  ChartScatter,
   SlidersHorizontal,
   Languages,
   FileCode2,
@@ -45,6 +46,7 @@ const DEFAULT_MERMAID_FLOW = `flowchart LR
   C --> D[核对引用]`;
 
 type AttachedCsv = { name: string; content: string };
+type ExportStatus = { kind: 'success' | 'error'; message: string };
 
 function citationEntry(paper: WorkspacePaper): string {
   const metadata = [paper.year, paper.arxivId ? `arXiv:${paper.arxivId}` : '本地文献库'].filter(
@@ -84,7 +86,7 @@ export function CopilotVizPage({
   const [summaryRow, setSummaryRow] = useState(true);
   const [codeTab, setCodeTab] = useState<'tikz' | 'table' | 'mermaid'>('tikz');
   const [copied, setCopied] = useState(false);
-  const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
   const [draft, setDraft] = useState('');
   const [idea, setIdea] = useState('');
   const [writingStatus, setWritingStatus] = useState('');
@@ -94,8 +96,17 @@ export function CopilotVizPage({
   const codePanel = useRef<HTMLElement>(null);
   const options = useRef<HTMLElement>(null);
   const preview = useRef<HTMLDivElement>(null);
+  const csvEditor = useRef<HTMLTextAreaElement>(null);
+  const xAxis = useRef<HTMLSelectElement>(null);
 
   useEffect(() => () => translationAbort.current?.abort(), []);
+
+  // A repeated download starts a fresh notice, even when the filename is unchanged.
+  useEffect(() => {
+    if (exportStatus?.kind !== 'success') return;
+    const timer = window.setTimeout(() => setExportStatus(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [exportStatus]);
 
   useEffect(() => {
     if (showCode) codePanel.current?.scrollIntoView?.({ block: 'nearest' });
@@ -176,7 +187,7 @@ export function CopilotVizPage({
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      setExportStatus('复制失败，请选择代码手动复制。');
+      setExportStatus({ kind: 'error', message: '复制失败，请选择代码手动复制。' });
     }
   }
 
@@ -221,8 +232,7 @@ export function CopilotVizPage({
     a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
-    setExportStatus(`已导出 ${filename}`);
-    setTimeout(() => setExportStatus(null), 2000);
+    setExportStatus({ kind: 'success', message: `已导出 ${filename}` });
   }
 
   function downloadHighResPng() {
@@ -245,14 +255,13 @@ export function CopilotVizPage({
         a.href = pngUrl;
         a.download = `scholarweave-figure-${mode}-3x.png`;
         a.click();
-        setExportStatus('已导出 3× 高清 PNG');
-        setTimeout(() => setExportStatus(null), 2000);
+        setExportStatus({ kind: 'success', message: '已导出 3× 高清 PNG' });
       }
       URL.revokeObjectURL(url);
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      setExportStatus('PNG 导出失败。');
+      setExportStatus({ kind: 'error', message: 'PNG 导出失败。' });
     };
     img.src = url;
   }
@@ -262,7 +271,7 @@ export function CopilotVizPage({
     try {
       const text = await file.text();
       if (!text.trim()) {
-        setExportStatus('CSV 文件为空。');
+        setExportStatus({ kind: 'error', message: 'CSV 文件为空。' });
         return;
       }
       changeCsv({ name: file.name, content: text });
@@ -272,7 +281,7 @@ export function CopilotVizPage({
       setExportStatus(null);
       setEditing(false);
     } catch {
-      setExportStatus('无法读取 CSV 文件。');
+      setExportStatus({ kind: 'error', message: '无法读取 CSV 文件。' });
     }
   }
 
@@ -290,6 +299,15 @@ export function CopilotVizPage({
 
   const isChart = mode === 'chart';
   const mermaidCode = !isChart || codeTab === 'mermaid';
+  const xChoices =
+    chartKind === 'scatter' ? viz.dataset.numericColumns.filter((col) => col !== viz.yColumn) : [];
+  const showSetup = isChart && !viz.chartAvailable;
+  const SetupIcon = chartKind === 'scatter' ? ChartScatter : ChartColumn;
+
+  function focusPreview() {
+    preview.current?.focus({ preventScroll: true });
+    preview.current?.scrollIntoView?.({ block: 'nearest' });
+  }
 
   return (
     <div className="sw-enter viz-studio">
@@ -450,24 +468,26 @@ export function CopilotVizPage({
               <Download size={16} />
               导出 3× PNG
             </button>
-            {exportStatus && <span role="status">{exportStatus}</span>}
+            {exportStatus && <span role="status">{exportStatus.message}</span>}
           </div>
 
-          <div className="viz-paper" ref={preview}>
-            <div className="viz-source">
+          <div className="viz-paper">
+            <div className="viz-source" data-file={isChart && !!csvSource}>
               {isChart ? (
                 <>
                   <span className="viz-figure-label">Fig. 1</span>
-                  <span
-                    className="viz-source-name"
-                    data-example={!csvSource}
-                    title={csvSource?.name}
-                  >
-                    {csvSource?.name ?? '演示数据'}
-                  </span>
-                  <span className="viz-dimensions">
-                    {data.dataset.rows.length} 行 × {data.dataset.headers.length} 列
-                  </span>
+                  <div className="viz-dataset">
+                    <span
+                      className="viz-source-name"
+                      data-example={!csvSource}
+                      title={csvSource?.name}
+                    >
+                      {csvSource?.name ?? '演示数据'}
+                    </span>
+                    <span className="viz-dimensions">
+                      {data.dataset.rows.length} 行 × {data.dataset.headers.length} 列
+                    </span>
+                  </div>
                   <button
                     type="button"
                     aria-expanded={editing}
@@ -510,6 +530,7 @@ export function CopilotVizPage({
               <button
                 type="button"
                 className="viz-zoom"
+                disabled={showSetup}
                 aria-label={zoomed ? '还原图表' : '放大图表'}
                 title={zoomed ? '还原图表' : '放大图表'}
                 aria-pressed={zoomed}
@@ -522,6 +543,7 @@ export function CopilotVizPage({
             {isChart && editing && (
               <div id="viz-data-editor" className="viz-editor">
                 <textarea
+                  ref={csvEditor}
                   aria-label="实验 CSV 数据"
                   rows={6}
                   value={csv}
@@ -538,45 +560,103 @@ export function CopilotVizPage({
               </div>
             )}
 
-            <figure>
+            {showSetup ? (
               <div
-                className="viz-preview"
-                role="img"
-                aria-label={isChart ? '图表预览' : 'Mermaid 方法流程图'}
-                aria-describedby={isChart ? 'viz-caption' : undefined}
-                data-zoomed={zoomed}
-                data-compact={
-                  isChart && !csvSource && (chartKind === 'bar' || chartKind === 'line')
-                }
-                tabIndex={zoomed ? 0 : undefined}
-                dangerouslySetInnerHTML={{ __html: activeSvg }}
-              />
-              {isChart && (
-                <figcaption id="viz-caption">
-                  <p lang={english ? 'en' : 'zh-CN'}>
-                    {english ? captions.captionEn : captions.captionZh}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setEnglish(!english)}
-                    aria-label={english ? '查看中文图注' : '查看英文图注'}
-                  >
-                    <Languages size={15} aria-hidden />
-                    {english ? '中文' : 'EN'}
-                  </button>
-                </figcaption>
-              )}
-            </figure>
+                ref={preview}
+                className="viz-setup"
+                tabIndex={-1}
+                role="group"
+                aria-labelledby="viz-next-step"
+                aria-describedby="viz-next-detail"
+              >
+                <SetupIcon aria-hidden />
+                {xChoices.length === 0 ? (
+                  <>
+                    <h2 id="viz-next-step">
+                      {chartKind === 'scatter'
+                        ? '散点图需要两个数值列'
+                        : chartKind === 'radar'
+                          ? '雷达图需要至少三个数值列'
+                          : '未找到可绘图的数值列'}
+                    </h2>
+                    <p id="viz-next-detail">
+                      已识别 {viz.dataset.numericColumns.length} 个数值列。请补充数据或检查空值。
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditing(true);
+                        requestAnimationFrame(() => csvEditor.current?.focus());
+                      }}
+                    >
+                      检查数据
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <h2 id="viz-next-step">选择散点图横轴</h2>
+                    <p id="viz-next-detail">纵轴：{viz.yColumn}</p>
+                    <div className="viz-axis-choices">
+                      {xChoices.slice(0, 3).map((column) => (
+                        <button
+                          key={column}
+                          type="button"
+                          onClick={() => {
+                            setXCol(column);
+                            requestAnimationFrame(focusPreview);
+                          }}
+                        >
+                          {column}
+                        </button>
+                      ))}
+                      {xChoices.length > 3 && (
+                        <button type="button" onClick={() => xAxis.current?.focus()}>
+                          更多指标
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (
+              <figure>
+                <div
+                  ref={preview}
+                  className="viz-preview"
+                  role="img"
+                  aria-label={isChart ? '图表预览' : 'Mermaid 方法流程图'}
+                  aria-describedby={isChart ? 'viz-caption' : undefined}
+                  data-zoomed={zoomed}
+                  data-compact={
+                    isChart && !csvSource && (chartKind === 'bar' || chartKind === 'line')
+                  }
+                  tabIndex={zoomed ? 0 : -1}
+                  dangerouslySetInnerHTML={{ __html: activeSvg }}
+                />
+                {isChart && (
+                  <figcaption id="viz-caption">
+                    <p lang={english ? 'en' : 'zh-CN'}>
+                      {english ? captions.captionEn : captions.captionZh}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setEnglish(!english)}
+                      aria-label={english ? '查看中文图注' : '查看英文图注'}
+                    >
+                      <Languages size={15} aria-hidden />
+                      {english ? '中文' : 'EN'}
+                    </button>
+                  </figcaption>
+                )}
+              </figure>
+            )}
           </div>
 
           <section ref={options} className="viz-options" aria-label="图表设置">
             <h2 className="viz-config">
               <SlidersHorizontal aria-hidden size={16} />
               {isChart ? '图表设置' : '流程图设置'}
-              <button
-                type="button"
-                onClick={() => preview.current?.scrollIntoView?.({ block: 'start' })}
-              >
+              <button type="button" onClick={focusPreview}>
                 返回预览 ↑
               </button>
             </h2>
@@ -630,16 +710,15 @@ export function CopilotVizPage({
                   <label>
                     散点图横轴
                     <select
+                      ref={xAxis}
                       aria-label="散点图横轴"
                       value={viz.xColumn ?? ''}
                       onChange={(e) => setXCol(e.target.value)}
                     >
                       <option value="">选择横轴数值列</option>
-                      {viz.dataset.numericColumns
-                        .filter((col) => col !== viz.yColumn)
-                        .map((col) => (
-                          <option key={col}>{col}</option>
-                        ))}
+                      {xChoices.map((col) => (
+                        <option key={col}>{col}</option>
+                      ))}
                     </select>
                   </label>
                 )}

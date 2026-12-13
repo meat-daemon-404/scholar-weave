@@ -121,6 +121,10 @@
   white-space: nowrap;
 }
 
+.viz-dataset {
+  display: contents;
+}
+
 .viz-source-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -165,11 +169,60 @@
 }
 .viz-source button,
 .viz-import {
+  flex: none;
   min-height: 33px;
 }
 .viz-paper > .viz-editor {
   padding: 14px;
 }
+.viz-setup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 26px 16px;
+  gap: 6px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: var(--ink-2);
+}
+
+.viz-setup > svg {
+  color: var(--accent);
+}
+
+.viz-setup h2 {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.viz-setup p {
+  font-size: 14px;
+}
+
+.viz-axis-choices {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.viz-setup button {
+  margin-top: 6px;
+  max-width: 100%;
+  padding: 8px 12px;
+  white-space: normal;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+
+.viz-setup:focus-visible,
+.viz-preview:focus-visible {
+  outline-offset: -3px;
+}
+
 .viz-preview[data-zoomed='false'] svg {
   max-height: clamp(280px, 50dvh, 565px);
   height: auto;
@@ -499,6 +552,32 @@
   .viz-import {
     min-width: 30px;
     min-height: 39px;
+  }
+  /* Keep the actual file and its shape legible without squeezing the actions. */
+  .viz-source[data-file='true'] {
+    flex-wrap: wrap;
+  }
+  .viz-source[data-file='true'] .viz-dataset {
+    display: flex;
+    flex: 0 0 100%;
+    min-width: 0;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 5px 0;
+  }
+  .viz-source[data-file='true'] .viz-source-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .viz-source[data-file='true'] .viz-dimensions {
+    display: block;
+  }
+  .viz-source[data-file='true'] button:first-of-type {
+    margin-left: 0;
+  }
+  .viz-source[data-file='true'] .viz-to-options {
+    margin-left: auto;
   }
   .viz-source .viz-zoom {
     min-width: 30px;

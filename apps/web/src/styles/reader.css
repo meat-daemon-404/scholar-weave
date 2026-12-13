@@ -480,3 +480,111 @@
     max-height: clamp(325px, calc(100dvh - 438px), 600px);
   }
 }
+@container paper (width < 565px) {
+  /* Leave space for the workspace bars above a stacked evidence pair. */
+  .parallel-scroll:has(.parallel-translation mark) {
+    max-height: clamp(12rem, calc(100dvh - 9rem), 31rem);
+  }
+  .parallel-pair:has(.parallel-translation mark) > div {
+    padding-block: 12px;
+  }
+  .parallel-translation mark {
+    display: inline-block;
+    max-width: 100%;
+    line-height: 1.4;
+  }
+}
+@container paper (width < 22rem) {
+  .parallel-pair:has(.parallel-translation mark) > div {
+    padding: 8px 10px;
+    line-height: 1.5;
+  }
+  .parallel-pair:has(.parallel-translation mark) .parallel-label {
+    margin-bottom: 4px;
+  }
+}
+
+.reader-page-controls,
+.reader-page-controls button,
+.reader-page-jump {
+  display: flex;
+  align-items: center;
+}
+.reader-page-controls {
+  gap: 8px;
+}
+.reader-page-controls button {
+  justify-content: center;
+  gap: 4px;
+}
+.reader-page-jump {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  gap: 5px;
+}
+.reader-page-jump input {
+  width: 46px;
+  height: 32px;
+  border: 1px solid var(--line-field);
+  border-radius: 8px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--card);
+  text-align: center;
+}
+.reader-page-jump input:focus {
+  border-color: var(--accent);
+}
+.reader-page-jump input:invalid {
+  border-color: var(--danger);
+}
+.reader-page-jump > span[aria-hidden],
+.reader-page-jump button {
+  min-width: 36px;
+  white-space: nowrap;
+}
+.reader-view .reader-page-jump button {
+  color: var(--cta-ink);
+  background: var(--cta-bg);
+  border-color: transparent;
+}
+@container paper (width < 450px) {
+  .reader-page-controls {
+    gap: 4px;
+  }
+  .reader-view .reader-nav :is(button, input) {
+    min-height: 36px;
+  }
+  .reader-page-controls > button {
+    width: 36px;
+    padding: 0;
+  }
+  .reader-page-controls > button span {
+    display: none;
+  }
+  .reader-page-jump {
+    gap: 3px;
+    font-size: 12px;
+  }
+  .reader-page-jump input {
+    width: 38px;
+    font-size: 16px;
+  }
+  .reader-page-jump > span[aria-hidden],
+  .reader-page-jump button {
+    min-width: 32px;
+  }
+  .reader-view .reader-zoom {
+    margin-left: auto;
+  }
+}
+@container paper (width < 330px) {
+  .reader-view .reader-nav {
+    gap: 4px;
+  }
+  .reader-view .reader-zoom button {
+    font-size: 12px;
+    padding-inline: 3px;
+  }
+}

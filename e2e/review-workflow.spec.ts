@@ -40,6 +40,9 @@ test('cover evidence stays still, opens literal sources and never calls a model'
     await expect(page.locator('.parallel-translation mark')).toHaveText(
       item === '3.5 days' ? '3.5 天' : item,
     );
+    // The translated number can exist in the DOM but sit below the reader's fold.
+    await expect(page.locator('.parallel-source mark')).toBeInViewport({ ratio: 0.99 });
+    await expect(page.locator('.parallel-translation mark')).toBeInViewport({ ratio: 0.99 });
     await page.keyboard.press('Escape');
     await expect(source).toBeFocused();
     await action(page, '下一条证据').click();
@@ -107,10 +110,14 @@ test('bilingual reading keeps the evidence, adjustable columns and chapter focus
   const separator = page.getByRole('separator', { name: '调整原文与译文宽度' });
   if (isMobile) {
     await expect(separator).toBeHidden();
+    await expect(row.locator('.parallel-source mark')).toBeInViewport({ ratio: 0.99 });
+    await expect(row.locator('.parallel-translation mark')).toBeInViewport({ ratio: 0.99 });
     await row.getByRole('button', { name: /查看译文/ }).click();
     await expect(row.locator('.parallel-translation')).toBeFocused();
+    await expect(row.locator('.parallel-translation mark')).toBeInViewport({ ratio: 0.99 });
     await row.getByRole('button', { name: /回到原文/ }).click();
     await expect(row).toBeFocused();
+    await expect(row.locator('.parallel-source mark')).toBeInViewport({ ratio: 0.99 });
     await page.getByLabel('定位章节').selectOption({ label: '5 Training · 节选 4' });
   } else {
     await action(page, '全宽展开').click();
@@ -136,6 +143,33 @@ test('bilingual reading keeps the evidence, adjustable columns and chapter focus
   const chapter = page.locator('.reading-heading').filter({ hasText: '5 Training' });
   await expect(chapter).toBeFocused();
   await expect(chapter).toBeInViewport();
+  await expect(action(page, '双语联动')).toBeInViewport();
+});
+
+test('compact bilingual evidence allows free scrolling and keyboard return', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/');
+  await action(page, '查看示例原文').click();
+  await action(page, '双语联动').press('Enter');
+  const row = page.getByRole('article').filter({ has: page.locator('.parallel-source mark') });
+  await expect(row).toBeFocused();
+  await expect(row.locator('.parallel-source mark')).toBeInViewport({ ratio: 0.99 });
+  await expect(row.locator('.parallel-translation mark')).toBeInViewport({ ratio: 0.99 });
+  const strip = page.locator('.parallel-scroll');
+  const requested = await strip.evaluate((el) => {
+    el.scrollTop -= el.clientHeight;
+    return el.scrollTop;
+  });
+  await expect(row.locator('.parallel-translation mark')).not.toBeInViewport();
+  expect(await strip.evaluate((el) => el.scrollTop)).toBeCloseTo(requested, 0);
+  await row.getByRole('button', { name: /查看译文/ }).press('Enter');
+  await expect(row.locator('.parallel-translation')).toBeFocused();
+  await expect(row.locator('.parallel-translation mark')).toBeInViewport({ ratio: 0.99 });
+  await row.getByRole('button', { name: /回到原文/ }).press('Enter');
+  await expect(row).toBeFocused();
+  await expect(row.locator('.parallel-source mark')).toBeInViewport({ ratio: 0.99 });
+  await page.getByLabel('定位章节').selectOption({ label: '5 Training · 节选 4' });
+  await expect(page.locator('.reading-heading').filter({ hasText: '5 Training' })).toBeFocused();
   await expect(action(page, '双语联动')).toBeInViewport();
 });
 
