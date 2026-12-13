@@ -214,6 +214,7 @@ function CitationCanvas({
   const [projecting, setProjecting] = useState(false);
   const screen = useRef<HTMLDialogElement>(null);
   const projectionSwitch = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [previousZoom, setPreviousZoom] = useState(FIT);
   const hop = steps[step];
   const detail = (hop && nodes.find((node) => node.id === hop.to)) || selected;
@@ -347,6 +348,7 @@ function CitationCanvas({
         <div className="sw-net-search">
           <Search size={16} aria-hidden />
           <input
+            ref={searchInput}
             type="search"
             aria-label="定位图谱节点"
             value={search}
@@ -362,7 +364,15 @@ function CitationCanvas({
           {hasSearch && (
             <>
               <span role="status">命中 {matches.size}</span>
-              <button type="button" onClick={() => onSearch('')} aria-label="清除" title="清除搜索">
+              <button
+                type="button"
+                onClick={() => {
+                  onSearch('');
+                  searchInput.current?.focus({ preventScroll: true });
+                }}
+                aria-label="清除"
+                title="清除搜索"
+              >
                 <X size={15} />
               </button>
             </>

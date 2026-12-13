@@ -136,3 +136,72 @@ it('submits the same ordered evidence through the composer, including after sele
   fireEvent.click(toggle);
   await ask(['b']);
 });
+
+async function copyAnswer(question: string) {
+  const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { clipboard: { writeText } });
+  const input = screen.getByLabelText('输入科研目标或问题');
+  fireEvent.change(input, { target: { value: question } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('button', { name: '复制回答' }));
+  await screen.findByRole('button', { name: '已复制' });
+  expect(writeText).toHaveBeenCalledTimes(1);
+  return writeText.mock.calls[0]![0];
+}
+
+it('keeps the local sample provenance, excerpt numbers and premise warning on the clipboard', async () => {
+  vi.spyOn(db, 'loadPaperMetaList').mockResolvedValue([]);
+  vi.stubGlobal('fetch', async () => Response.json({ defaultLlmConfigured: false }));
+  render(
+    <WorkspaceProvider>
+      <ResearchHomePage />
+    </WorkspaceProvider>,
+  );
+  const text = await copyAnswer('Transformer 在 WMT 2014 英译法取得了 28.4 BLEU 吗？');
+  expect(text).toMatch(/本地检索.*原文摘录 · 未经模型归纳/);
+  expect(text).not.toContain('点击下方编号');
+  const rows = text.split('\n').filter((line) => line.startsWith('| [E'));
+  expect(rows).toHaveLength(screen.getAllByRole('button', { name: /^打开证据 E/ }).length);
+  for (const [i, row] of rows.entries()) {
+    expect(row).toContain('[E' + (i + 1) + ']');
+    expect(row.split('|')[3]).toMatch(/片段 #\d+.*示例节选 · 非原件/);
+  }
+  expect(text).toContain('28.4 BLEU on WMT 2014 English-to-German');
+  expect(text).toContain(screen.getByText(/本次证据未能核实/).textContent);
+});
+
+it('labels only non-original rows of a local fallback without changing the request table', async () => {
+  const pdf = paper('pdf');
+  pdf.arxivId = '1706.03762v7';
+  const abstract = paper('abstract');
+  abstract.source = 'arxiv';
+  abstract.hasBinary = false;
+  const imported = paper('text');
+  imported.hasBinary = false;
+  const sources = [pdf, abstract, imported];
+  for (const source of sources) source.chunks = source.chunks.slice(1, 2);
+  vi.spyOn(db, 'loadPaperMetaList').mockResolvedValue(sources);
+  vi.spyOn(db, 'loadPaperPages').mockResolvedValue(null);
+  let request = '';
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/health'))
+      return Response.json({ defaultLlmConfigured: true, defaultModel: 'controlled' });
+    request = JSON.parse(String(init?.body)).fallbackText;
+    return new Response(null, { status: 503 });
+  });
+  render(
+    <WorkspaceProvider>
+      <ResearchHomePage />
+    </WorkspaceProvider>,
+  );
+  await screen.findByRole('checkbox', { name: '纳入对话范围：pdf' });
+  const copy = await copyAnswer('alpha');
+  expect(request).toContain('点击下方编号核对上下文。');
+  expect(request).not.toContain('非原件');
+  expect(copy).toContain('| 1706.03762v7 | P.2 | alpha paper pdf extra1 |');
+  expect(copy).toContain(
+    '| abstract | 片段 #2（arXiv 摘要 · 非原件） | alpha paper abstract extra1 |',
+  );
+  expect(copy).toContain('| text | 片段 #2（导入文本 · 非原件） | alpha paper text extra1 |');
+  expect(copy).not.toContain('示例节选');
+});

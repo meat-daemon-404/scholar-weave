@@ -671,7 +671,6 @@
   .sw-net-search input:not(:focus) {
     max-width: 100%;
   }
-  .sw-net-search:focus-within ~ .net-switch,
   .sw-net-search:has([role='status']) ~ .net-switch {
     display: none;
   }
@@ -833,9 +832,6 @@
 }
 @container (max-width:365px) {
   .sw-net-zoom output {
-    display: none;
-  }
-  .sw-net-tools:focus-within:has(input:focus) .net-switch {
     display: none;
   }
   .sw-net-tools .sw-net-search span {

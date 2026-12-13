@@ -53,6 +53,15 @@ function createTurnId(count: number): string {
   return `turn-${Date.now()}-${count}`;
 }
 
+// A fragment number is a local locator, not an original PDF page.
+function copySourceNote(source?: EvidenceRef): string {
+  if (source?.original) return '';
+  if (source?.origin === 'demo') return '（示例节选 · 非原件）';
+  if (source?.origin === 'arxiv') return '（arXiv 摘要 · 非原件）';
+  if (source?.origin === 'upload') return '（导入文本 · 非原件）';
+  return '（非原件）';
+}
+
 export function useResearchChat() {
   const { papers, selectedPaperIds, selectedChunks, searchSelectedChunks } = useLibrary();
   const selectEvidence = useMemo(() => createEvidenceSelector(selectedChunks), [selectedChunks]);
@@ -477,29 +486,34 @@ export function useResearchChat() {
         .replace(/(\d)\. (?=\d)/g, '$1.')
         .slice(0, 480)
         .replaceAll('|', '／');
-    const fallbackBody =
-      csvAnswer ||
-      (ragHits.length > 0
-        ? [
-            `在已勾选文献中找到 ${ragHits.length} 条候选证据。点击下方编号核对上下文。`,
-            '',
-            '| 证据 | 文献 | 位置 | 原文摘录 |',
-            '| --- | --- | --- | --- |',
-            ...ragHits
-              .slice(0, 5)
-              .map(
-                (h, idx) =>
-                  `| [E${idx + 1}] | ${quote(evidenceSnippets[idx]?.label ?? '')} | ${evidence[idx]?.original ? 'P.' : '片段 #'}${h.chunk.pageStart} | ${quote(h.chunk.text)} |`,
-              ),
-          ].join('\n')
-        : '文献检索：已勾选的本地文献中未找到直接匹配该问题的原文证据，请在右上角切换云端模型或补充上传相关 PDF。');
-
-    const fallbackText = premiseNotice ? `${fallbackBody}\n\n${premiseNotice}` : fallbackBody;
-
-    const turnId = createTurnId(turns.length);
     const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
     const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
     const hasLiveLlm = !csvAnswer && (hasByok || hasCloud);
+    // Keep local provenance in the exported answer, not in the model request.
+    const evidenceTable = (target: 'request' | 'copy') =>
+      [
+        target === 'copy'
+          ? `本地检索：在已勾选文献中找到 ${ragHits.length} 条候选证据（原文摘录 · 未经模型归纳）。`
+          : `在已勾选文献中找到 ${ragHits.length} 条候选证据。点击下方编号核对上下文。`,
+        '',
+        '| 证据 | 文献 | 位置 | 原文摘录 |',
+        '| --- | --- | --- | --- |',
+        ...ragHits.map(({ chunk }, idx) => {
+          const source = evidenceSnippets[idx];
+          const position = (source?.original ? 'P.' : '片段 #') + chunk.pageStart;
+          const note = target === 'copy' ? copySourceNote(source) : '';
+          return `| [E${idx + 1}] | ${quote(source?.label ?? '')} | ${position}${note} | ${quote(chunk.text)} |`;
+        }),
+      ].join('\n');
+    const fallbackBody =
+      csvAnswer ||
+      (ragHits.length > 0
+        ? evidenceTable(hasLiveLlm ? 'request' : 'copy')
+        : '文献检索：已勾选的本地文献中未找到直接匹配该问题的原文证据，请在右上角切换云端模型或补充上传相关 PDF。');
+    const withNotice = (body: string) => (premiseNotice ? `${body}\n\n${premiseNotice}` : body);
+    const fallbackText = withNotice(fallbackBody);
+
+    const turnId = createTurnId(turns.length);
     if (csvAnswer)
       initialSteps.splice(0, initialSteps.length, {
         index: 1,
@@ -616,7 +630,9 @@ export function useResearchChat() {
     const stopped = controller.signal.aborted;
     if (!stopped && hasLiveLlm && usedMode === 'deterministic')
       modelUsed = 'deterministic-fallback';
-    if (usedMode === 'deterministic') finalFullText = fallbackText;
+    if (usedMode === 'deterministic')
+      finalFullText =
+        hasLiveLlm && !stopped && ragHits.length ? withNotice(evidenceTable('copy')) : fallbackText;
     const delivered = allSnippets.filter((ev) => shown.has(ev.evidenceId));
     const reviewed = evidenceChunks.flatMap((chunk, i) =>
       shown.has(i + 1)
