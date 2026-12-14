@@ -99,7 +99,7 @@ function PageFan({ paper, open }: { paper: WorkspacePaper; open: (num: number) =
 }
 
 export function PaperCover({ paper, count }: { paper: WorkspacePaper; count: number }) {
-  const { openCitationInReader } = useStudioUi();
+  const { openCitationInReader, setStudioExpanded } = useStudioUi();
   const header = paper.text.slice(0, 2500);
   const firstPage = paper.pages?.[0];
   const name = useMemo(() => {
@@ -127,6 +127,7 @@ export function PaperCover({ paper, count }: { paper: WorkspacePaper; count: num
     (n) => n.page > 0 && n.page <= paper.pageCount && n.title.trim(),
   );
   function open(page: number) {
+    setStudioExpanded(true);
     openCitationInReader({ paperId: paper.id, page, snippet: '' });
   }
   return (

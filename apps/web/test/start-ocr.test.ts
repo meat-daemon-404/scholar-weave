@@ -21,6 +21,11 @@ it('displays a useful wait notice and releases an OCR worker that arrives too la
   );
   const ready = startOcr(progress);
   await vi.dynamicImportSettled();
+  expect(mocks.createWorker).toHaveBeenCalledWith(
+    'eng',
+    undefined,
+    expect.objectContaining({ langPath: '/ocr', corePath: '/ocr' }),
+  );
   await vi.advanceTimersByTimeAsync(6000);
   expect(progress).toHaveBeenCalledWith(expect.stringContaining('英文 OCR'));
   await vi.advanceTimersByTimeAsync(19000);

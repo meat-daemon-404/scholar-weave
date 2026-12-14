@@ -846,7 +846,12 @@ export function planVizChart(
 
 type VizChart = ReturnType<typeof planVizChart>;
 
-export function describeVizChart(chart: VizChart, metric: MetricDirection = 'auto') {
+// Compact captions remain byte-compatible for existing batch exports.
+export function describeVizChart(
+  chart: VizChart,
+  metric: MetricDirection = 'auto',
+  style: 'compact' | 'explicit' = 'compact',
+) {
   const { dataset, stats, yColumn: y, xColumn: x, chartAvailable, regression, kind } = chart;
   let captionZh = '图注：暂无足够数值列生成统计描述。';
   let captionEn = 'Figure: Insufficient numeric columns for statistical captioning.';
@@ -860,8 +865,13 @@ export function describeVizChart(chart: VizChart, metric: MetricDirection = 'aut
   } else if (chartAvailable && stat && y) {
     const direction = metric !== 'auto' ? metric : metricDirection(y);
     const xDescription = kind === 'scatter' && x ? x : dataset.labelColumn;
-    captionZh = `图注：${y} 随 ${xDescription} 的观测结果（n=${stat.count}，均值=${stat.mean}，标准差=${stat.std}，区间 [${stat.min}, ${stat.max}]）。`;
-    captionEn = `Figure: Observed ${y} by ${xDescription} (n=${stat.count}, mean=${stat.mean}, SD=${stat.std}, range [${stat.min}, ${stat.max}]).`;
+    const explicit = style === 'explicit';
+    const range = '[' + stat.min + ', ' + stat.max + ']';
+    const limitsZh = explicit ? '最小值 ' + stat.min + '，最大值 ' + stat.max : '区间 ' + range;
+    const limitsEn = explicit ? 'min=' + stat.min + ', max=' + stat.max : 'range ' + range;
+    const metricLabel = explicit && /^latency[_ -]?ms$/i.test(y) ? '时延（ms，原列 ' + y + '）' : y;
+    captionZh = `图注：${metricLabel} 随 ${xDescription} 的观测结果（n=${stat.count}，均值=${stat.mean}，标准差=${stat.std}，${limitsZh}）。`;
+    captionEn = `Figure: Observed ${y} by ${xDescription} (n=${stat.count}, mean=${stat.mean}, SD=${stat.std}, ${limitsEn}).`;
     if (direction !== 'neutral') {
       const best = direction === 'lower' ? stat.min : stat.max;
       const labels = dataset.rows
@@ -950,11 +960,20 @@ export function runVizCopilot(
 }
 
 const BLUEPRINT_SECTIONS = [
+  { name: '摘要 / Abstract', re: /^(?:摘要|Abstract\b)/i, supplemental: true },
   {
     name: '提出问题 / Introduction',
     re: /^(?:提出问题|引言|Introduction|Background)\b|^(?:提出问题|引言)/i,
   },
-  { name: '方法设计 / Methodology', re: /^(?:方法|Methodology|Approach|Architecture)\b|^方法/i },
+  {
+    name: '相关工作 / Related Work',
+    re: /^(?:相关工作|相关研究|文献综述|Related Work(?:s)?\b|Literature Review\b)/i,
+    supplemental: true,
+  },
+  {
+    name: '方法设计 / Methodology',
+    re: /^(?:方法|Methods?|Methodology|Approach|Architecture)\b|^方法/i,
+  },
   { name: '实验结果 / Experiments', re: /^(?:实验|Experiments|Evaluation|Results)\b|^实验/i },
   {
     name: '结论与展望 / Conclusion & Future Work',
@@ -999,6 +1018,10 @@ export function auditWritingDraft(
   const matchedSections = BLUEPRINT_SECTIONS.filter((section) =>
     headings.some((line) => section.re.test(line)),
   ).map((section) => section.name);
+  // Preserve the four-section format score for legacy API consumers. The editor
+  // shows individual checks for the full manuscript instead of this score.
+  const core = BLUEPRINT_SECTIONS.filter((s) => !s.supplemental);
+  const coreMatches = core.filter((s) => matchedSections.includes(s.name)).length;
   const missingSections = WRITING_SECTIONS.filter((name) => !matchedSections.includes(name));
   const numbers = Array.from(body.matchAll(/\[(\d+)\](?!\()/g), (match) => Number(match[1]));
   const normalize = (text: string) =>
@@ -1034,7 +1057,7 @@ export function auditWritingDraft(
     score: Math.min(
       unresolvedCitations.length ? 99 : 100,
       Math.round(
-        (matchedSections.length / BLUEPRINT_SECTIONS.length) * 75 +
+        (coreMatches / core.length) * 75 +
           (referenced.length ? (25 * validCitationCount) / referenced.length : 0),
       ),
     ),
@@ -1043,6 +1066,7 @@ export function auditWritingDraft(
 
 interface OutlinePaper {
   id: string;
+  arxivId?: string;
   hasBinary?: boolean;
   chunks: HierarchicalChunk[];
 }
@@ -1054,9 +1078,20 @@ export function buildGroundedWritingOutline<P extends OutlinePaper>(
   formatReference: (paper: P) => string,
 ): string | null {
   if (!idea.trim()) return null;
-  const byId = new Map(papers.map((paper) => [paper.id, paper]));
+  const editions = new Map<string, P>();
+  for (const paper of papers) {
+    const key = paper.arxivId ? 'arxiv:' + paper.arxivId.replace(/v\d+$/i, '') : 'id:' + paper.id;
+    const prev = editions.get(key);
+    const version = (p: P) => Number(p.arxivId?.match(/v(\d+)$/i)?.[1] ?? 0);
+    if (
+      !prev ||
+      (paper.hasBinary !== false && (prev.hasBinary === false || version(paper) > version(prev)))
+    )
+      editions.set(key, paper);
+  }
+  const byId = new Map([...editions.values()].map((paper) => [paper.id, paper]));
   const hits = searchChunks(
-    papers.flatMap((paper) => paper.chunks),
+    [...byId.values()].flatMap((paper) => paper.chunks),
     idea,
     { topK: 30 },
   );
@@ -1087,19 +1122,28 @@ export function buildGroundedWritingOutline<P extends OutlinePaper>(
   }
   if (!references.length) return null;
   return [
+    '## 摘要',
+    '研究目标 · ' + idea.trim().replace(/\s+/g, ' '),
+    '【待补】用数据概括方法、主要结果与适用范围。',
+    '',
     '## 1. 引言',
     `研究问题 · ${idea.trim().replace(/\s+/g, ' ')}`,
+    '【待补】说明问题的背景、已有方法的不足和研究假设。',
+    '',
+    '## 2. 相关工作',
     '文献原文摘录',
     ...excerpts,
     '',
-    '## 2. 方法',
-    '说明研究对象、变量、数据来源和拟采用的方法。逐条确认上述文献的适用条件与基线。',
+    '【待补】比较上述研究的实验条件和局限，说明本研究与它们的联系。',
     '',
-    '## 3. 实验与结果',
-    '列出对照组、评价指标与可复现的实验步骤。实验结果与不确定性待实际测量后填写。',
+    '## 3. 方法',
+    '【待补】说明研究对象、变量、数据来源和拟采用的方法。',
     '',
-    '## 4. 结论与展望',
-    '依据实验结果回答研究问题，说明限制，并提出可检验的后续假设。',
+    '## 4. 实验与结果',
+    '【待补】列出对照组、评价指标与可复现的实验步骤。实验结果与不确定性待实际测量后填写。',
+    '',
+    '## 5. 结论与展望',
+    '【待补】依据实验结果回答研究问题，说明限制，并提出可检验的后续假设。',
     '',
     '## 参考文献',
     ...references,

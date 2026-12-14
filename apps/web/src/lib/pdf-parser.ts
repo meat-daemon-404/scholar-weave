@@ -2,7 +2,7 @@ import {
   detectMath,
   orderLines,
   planOcrPages,
-  extractTableRows,
+  extractTableEvidence,
   type PdfPage,
   type OutlineNode,
   type PdfTextLine,
@@ -25,12 +25,79 @@ export interface ParsePdfOptions {
   label?: string;
   maxPages?: number;
   enableOcr?: boolean;
+  deferSparseOcr?: boolean;
+  signal?: AbortSignal;
   retry?: { page: number; previous: PdfPage[] };
   parsedPages?: PdfPage[];
   bookmarks?: OutlineNode[];
   /** 若调用方无需保留返回后的 storageBuf（或自行持有原件），设为 false 可彻底省去 1 次缓冲区克隆 */
   retainStorageBuffer?: boolean;
   onProgress?: (msg: string) => void;
+}
+
+// Large text-first books can open immediately. Only their sparse pages go
+// through the second pass, including after a reload during recognition.
+export function deferSparsePages(pages: PdfPage[]) {
+  if (pages.length < 100) return false;
+  const sparse = pages.filter((p) => !p.ocrStatus && p.text.trim().length < 20);
+  if (!sparse.length || sparse.length * 2 >= pages.length) return false;
+  for (const p of sparse) p.ocrStatus = 'pending';
+  return true;
+}
+
+function blankBody(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D) {
+  // Ignore narrow printer crop marks at the edge, but never skip a manual retry.
+  if (!ctx.getImageData || canvas.width < 100 || canvas.height < 100) return false;
+  const x = Math.floor(canvas.width * 0.04);
+  const y = Math.floor(canvas.height * 0.04);
+  const { data } = ctx.getImageData(x, y, canvas.width - 2 * x, canvas.height - 2 * y);
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3]! && Math.min(data[i]!, data[i + 1]!, data[i + 2]!) < 232) return false;
+  }
+  return true;
+}
+
+export function readOcrPage(original: PdfPage, text: string, confidence?: number): PdfPage {
+  const draft = text.trim();
+  if (!draft) return { ...original, ocrStatus: 'empty' };
+  const lines = draft
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const noisy = lines.filter((s) => {
+    const words = s.split(/\s+/);
+    const isolated = words.filter((w) => w.length === 1).length;
+    return !/\p{L}{2,}/u.test(s) || (words.length >= 4 && isolated > words.length / 2);
+  });
+  // Confidence is the recognizer's score, never a claim of factual accuracy.
+  // Keep an inspectable draft, without adding it to retrieval, if the page
+  // consists mostly of diagram fragments or has a low recognition score.
+  const ocrConfidence = Number.isFinite(confidence) ? Math.round(confidence!) : undefined;
+  if ((ocrConfidence !== undefined && ocrConfidence < 75) || noisy.length * 2 >= lines.length) {
+    return { ...original, ocrStatus: 'low-quality', ocrDraft: draft, ocrConfidence };
+  }
+  const accepted = lines.map((str, i) => ({
+    str,
+    x: 40,
+    y: Math.max(20, 760 - i * 18),
+    w: 480,
+    h: 14,
+    isMath: detectMath(str) && /[=∫∑∏√≈≠≤≥]/.test(str),
+  }));
+  // Sparse text may still have a native label. Preserve existing anchors.
+  const native =
+    original.text.trim() &&
+    original.text.trim().length < 20 &&
+    !lines.includes(original.text.trim())
+      ? original.lines
+      : [];
+  return {
+    num: original.num,
+    ocrStatus: 'recognized',
+    ocrConfidence,
+    text: [...native.map((l) => l.str), ...lines].join('\n'),
+    lines: [...native, ...accepted],
+  };
 }
 
 /**
@@ -57,13 +124,11 @@ export async function parsePdfBuffer(
   try {
     const maxPages = Math.min(doc.numPages, maxPagesCap);
     const parsedPages: PdfPage[] = [];
-    let mathLines = 0;
 
     for (let p = 1; p <= maxPages; p++) {
       const previous = (opts.retry?.previous ?? opts.parsedPages)?.[p - 1];
       if (previous) {
         parsedPages.push({ ...previous });
-        mathLines += previous.lines.filter((line) => line.isMath).length;
         continue;
       }
       if (p === 1 || p % 15 === 0 || p === maxPages) {
@@ -101,68 +166,59 @@ export async function parsePdfBuffer(
       for (const l of ordered) {
         if (detectMath(l.str)) {
           l.isMath = true;
-          mathLines += 1;
         }
       }
       parsedPages.push({
         num: p,
         text: ordered.map((l) => l.str).join('\n'),
         lines: ordered,
-        tableRows: extractTableRows(lines),
+        ...extractTableEvidence(lines, ordered),
       });
     }
 
     const retry = opts.retry;
-    if (enableOcr && typeof document !== 'undefined') {
+    const deferred = opts.deferSparseOcr && !retry && deferSparsePages(parsedPages);
+    if (enableOcr && !deferred && typeof document !== 'undefined') {
       const ocrTargets = retry
         ? [{ page: retry.page }]
         : planOcrPages(parsedPages, { maxPages: parsedPages.length }).filter((t) => {
             const pg = parsedPages.find((r) => r.num === t.page);
-            return pg && pg.text.trim().length < 20;
+            return (
+              pg && (!pg.ocrStatus || pg.ocrStatus === 'pending') && pg.text.trim().length < 20
+            );
           });
 
       if (ocrTargets.length > 0) {
-        opts.onProgress?.(`准备本地 OCR · ${ocrTargets.length} 页文字较少，正在加载识别资源…`);
-        const worker = await startOcr(opts.onProgress);
+        let worker: Awaited<ReturnType<typeof startOcr>> | undefined;
         let completed = 0;
         try {
           for (const target of ocrTargets) {
+            opts.signal?.throwIfAborted();
             const original = parsedPages[target.page - 1];
             if (!original) continue;
             original.ocrStatus = 'failed';
-            if (!worker) continue;
+            if (worker === null) continue;
             opts.onProgress?.(`OCR ${++completed} / ${ocrTargets.length} · 第 ${target.page} 页`);
             try {
               const page = await doc.getPage(target.page);
-              const viewport = page.getViewport({ scale: 1.5 });
+              const normal = page.getViewport({ scale: 1 });
+              const viewport = page.getViewport({
+                scale: Math.min(2, 2200 / Math.max(normal.width, normal.height)),
+              });
               const canvas = document.createElement('canvas');
               canvas.width = viewport.width;
               canvas.height = viewport.height;
               const ctx = canvas.getContext('2d');
               if (ctx) {
                 await page.render({ canvasContext: ctx, viewport, canvas }).promise;
-                const ocrRes = await worker.recognize(canvas);
-                const idx = parsedPages.findIndex((r) => r.num === target.page);
-                const recognized = ocrRes.data.text.trim();
-                if (!recognized) original.ocrStatus = 'empty';
-                if (idx !== -1 && recognized) {
-                  parsedPages[idx] = {
-                    num: target.page,
-                    ocrStatus: 'recognized',
-                    text: recognized,
-                    lines: recognized
-                      .split(/\r?\n/)
-                      .map((s) => s.trim())
-                      .filter(Boolean)
-                      .map((str, i) => ({
-                        str,
-                        x: 40,
-                        y: Math.max(20, 760 - i * 18),
-                        w: 480,
-                        h: 14,
-                      })),
-                  };
+                if (!retry && !original.text.trim() && blankBody(canvas, ctx)) {
+                  original.ocrStatus = 'blank';
+                  continue;
                 }
+                if (worker === undefined) worker = await startOcr(opts.onProgress);
+                if (!worker || opts.signal?.aborted) continue;
+                const { data } = await worker.recognize(canvas);
+                parsedPages[target.page - 1] = readOcrPage(original, data.text, data.confidence);
               }
             } catch {
               // A corrupt page must not discard the text already read from other pages.
@@ -180,7 +236,10 @@ export async function parsePdfBuffer(
       pages: parsedPages,
       bookmarks: opts.bookmarks ?? (await pdfOutline(doc, maxPages)),
       fullText: parsedPages.map((p) => p.text).join('\f'),
-      mathLines,
+      mathLines: parsedPages.reduce(
+        (count, p) => count + p.lines.filter((l) => l.isMath).length,
+        0,
+      ),
       ocrPagesRun: parsedPages.filter((p) => p.ocrStatus === 'recognized').length,
       storageBuf,
     };
@@ -195,4 +254,27 @@ export async function parsePdfBuffer(
       await disposable.cleanup();
     }
   }
+}
+
+// Show intact lines near a caption as leads. Never invent cell boundaries
+// from OCR whitespace, or send these candidates to the numeric comparison.
+export function scanTableLines(p: PdfPage) {
+  if (p.ocrStatus !== 'recognized') return [];
+  const rows: string[] = [];
+  let distance = Infinity;
+  for (const { str } of p.lines) {
+    if (/^(?:table|表)\s*\d+\s*[:：.]/i.test(str)) {
+      distance = 0;
+    } else if (
+      ++distance <= 6 &&
+      str.length < 105 &&
+      /\p{L}{2,}/u.test(str) &&
+      (str.match(/(?:^|\s)[+−-]?\d+(?:\.\d+)?%?(?=\s|$)/g)?.length ?? 0) >= 2 &&
+      !/[。.!?,，]$/.test(str)
+    ) {
+      rows.push(str);
+      distance = 0;
+    } else if (/[。.!?]$/.test(str) && rows.length && distance > 0) distance = Infinity;
+  }
+  return rows;
 }

@@ -1,0 +1,184 @@
+import {
+  DEMO_PAPER_V7,
+  scanConsistency,
+  type ConsistencyReport,
+  type Observation,
+  type PdfPage,
+  type RagSearchHit,
+} from '@scholarweave/research-engine';
+import type { WorkspacePaper, CitationTarget } from './workspace-store';
+
+// Short, manually transcribed excerpts from arXiv:1706.03762v7, pp. 1 and 8.
+// These retain the PDF's printed page numbers but are never a PDF or a chat source.
+// Run exactly the same scanner over the demonstration and the user's native text.
+const sample: PdfPage[] = [
+  { num: 1, lines: [], text: 'Abstract\nWMT 2014 English-to-French … BLEU score of 41.8' },
+  {
+    num: 8,
+    lines: [],
+    text: 'Table 2 · newstest2014\nBLEU\nModel EN-DE EN-FR\nTransformer (big) 28.4 41.8\n6.1 Machine Translation\nWMT 2014 English-to-French … our big model achieves a BLEU score of 41.0',
+  },
+];
+const cached = new WeakMap<PdfPage[], ConsistencyReport>();
+export type PaperCheck = ConsistencyReport & {
+  id: string;
+  title: string;
+  demo: boolean;
+  digest?: string;
+  total: number;
+  explicit: boolean;
+};
+export type EvidenceNote = { paperId: string; text: string; digest?: string };
+
+export function checkPaper(paper: WorkspacePaper, explicit = true): PaperCheck | undefined {
+  const demo = paper.source === 'demo' && paper.id === DEMO_PAPER_V7.id;
+  const pages = demo ? sample : paper.hasBinary ? paper.pages : null;
+  if (!pages?.length) return;
+  let report = cached.get(pages);
+  if (!report) {
+    report = scanConsistency(pages);
+    cached.set(pages, report);
+  }
+  return {
+    ...report,
+    id: paper.id,
+    title: paper.arxivId || paper.title,
+    demo,
+    digest: paper.sha256,
+    total: paper.pageCount,
+    explicit,
+  };
+}
+
+export function checkForQuestion(paper: WorkspacePaper | undefined, question: string) {
+  if (!paper) return;
+  const explicit =
+    /矛盾|一致[吗么性？?]|不一致|冲突|分歧|出入|前后|是否一致|inconsisten|contradic|discrepanc/i.test(
+      question,
+    );
+  if (
+    !explicit &&
+    (!paper.hasBinary ||
+      !/BLEU|准确率|精确率|召回率|F1|AUC|延迟|样本量|accuracy|latency|precision|recall/i.test(
+        question,
+      ))
+  )
+    return;
+  const report = checkPaper(paper, false);
+  if (!report) return;
+  const requested = [
+    ['BLEU', /BLEU/i],
+    ['准确率', /准确率|accuracy/i],
+    ['精确率', /精确率|precision/i],
+    ['召回率', /召回率|recall/i],
+    ['延迟', /延迟|latency/i],
+    ['样本量', /样本量|sample size/i],
+    ['F1', /F1/i],
+    ['AUC', /AUC/i],
+  ] as const;
+  const metrics = requested.filter(([, pattern]) => pattern.test(question)).map(([name]) => name);
+  const groups = report.groups.filter((g) => {
+    if (g.records.length < 2) return false;
+    if (/英译德|en-de|english-to-german/i.test(question) && g.scope === '英译法') return false;
+    if (/英译法|en-fr|english-to-french/i.test(question) && g.scope === '英译德') return false;
+    if (/基础模型|\bbase\b/i.test(question) && g.variant === 'big') return false;
+    if (/大模型|\bbig\b/i.test(question) && g.variant === 'base') return false;
+    if (/英译(?:法|德)|en-(?:fr|de)/i.test(question) && g.scope === '英译中') return false;
+    return metrics.length ? metrics.some((m) => m === g.metric) : explicit;
+  });
+  return groups.length && (explicit || groups.some((g) => g.differs) || metrics.includes('BLEU'))
+    ? { ...report, groups }
+    : undefined;
+}
+
+export function pointTarget(id: string, r: Observation): CitationTarget {
+  return { paperId: id, page: r.page, snippet: r.value, anchorLine: r.anchorLine };
+}
+
+export function matchPoint(paper: WorkspacePaper, r: Observation) {
+  const check = checkPaper(paper);
+  if (!check || check.demo) return;
+  return check.groups
+    .flatMap((g) => g.records)
+    .find(
+      (o) =>
+        o.kind === r.kind &&
+        o.value === r.value &&
+        o.page === r.page &&
+        o.scope === r.scope &&
+        o.metric === r.metric &&
+        o.variant === r.variant &&
+        o.dataset === r.dataset,
+    );
+}
+
+export interface DirectReadout {
+  missing: string[];
+  items: { name: string; value: string; target: CitationTarget; sourceIndex: number }[];
+}
+
+// Literal, scoped measurements remain usable while a generated draft is pending or withheld.
+// They must never come from the draft or from an unselected document.
+export function directReadout(
+  goal: string,
+  hits: RagSearchHit[],
+  missing: string[],
+): DirectReadout | undefined {
+  const items: DirectReadout['items'] = [];
+  const time = /训练时长|训练时间|训练了多久|多久|多少天|几天|how long|duration/i.test(goal);
+  const hardware = time || /GPU|TPU|显卡|硬件|P100/i.test(goal);
+  const score = /BLEU|英译德|英译法|翻译得分/i.test(goal);
+  let owner = '';
+  for (const [index, { chunk }] of hits.entries()) {
+    if (owner && owner !== chunk.paperId) continue;
+    const add = (name: string, value: string, line: string, snippet = value) => {
+      if (!line.includes(snippet) || items.some((i) => i.name === name)) return;
+      owner = chunk.paperId;
+      items.push({
+        name,
+        value,
+        sourceIndex: index + 1,
+        target: { paperId: chunk.paperId, page: chunk.pageStart, anchorLine: line, snippet },
+      });
+    };
+    for (const line of chunk.text.split('\n')) {
+      if (hardware) {
+        const device = line.match(/\b\d+\s+(?:NVIDIA\s+)?(?:[A-Z]+\d+\w*\s+)?(?:GPU|TPU)s?\b/i);
+        if (device) add('训练设备', device[0], line);
+        if (time) {
+          for (const d of line.matchAll(/\b\d+(?:\.\d+)?\s+(?:days?|hours?)\b/gi)) {
+            const subject = Array.from(line.slice(0, d.index).matchAll(/\b(base|big|large)\b/gi))
+              .at(-1)?.[1]
+              ?.toLowerCase();
+            if (
+              (subject === 'base' && /大模型|\bbig\b/i.test(goal)) ||
+              (subject && subject !== 'base' && /基础模型|\bbase\b/i.test(goal))
+            )
+              continue;
+            add(
+              subject === 'base' ? '基础模型时长' : subject ? '大模型时长' : '训练时长',
+              d[0],
+              line,
+            );
+          }
+        }
+      }
+      if (score) {
+        for (const m of line.matchAll(
+          /(\d+(?:\.\d+)? BLEU) on (?:the )?(?:WMT 20\d\d )?English-to-(German|French)/g,
+        )) {
+          add(m[2] === 'German' ? '英译德' : '英译法', m[1]!, line);
+        }
+      }
+    }
+    if (items.length && (!time || items.some((i) => i.name.includes('时长')))) break;
+  }
+  const claims = missing.map((x) => {
+    if (!/^\d+(?:\.\d+)?$/.test(x)) return x;
+    const unit = goal
+      .slice(goal.indexOf(x) + x.length)
+      .match(/^\s*(?:块|张|个|台)?\s*(TPU|GPU|BLEU|P100|小时|天|%)/i);
+    return unit ? x + ' ' + unit[1] : x;
+  });
+  return items.length || missing.length ? { items, missing: claims } : undefined;
+}

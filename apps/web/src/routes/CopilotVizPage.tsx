@@ -1,3 +1,4 @@
+import type { EvidenceNote } from '../lib/inspect-paper';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChartColumn,
@@ -119,9 +120,11 @@ function citationEntry(paper: WorkspacePaper): string {
 }
 
 export function CopilotVizPage({
+  note,
   attachedCsv,
   onCsvChange,
 }: {
+  note?: EvidenceNote;
   attachedCsv?: AttachedCsv | null;
   onCsvChange?: (csv: AttachedCsv | null) => void;
 } = {}) {
@@ -132,6 +135,7 @@ export function CopilotVizPage({
   );
 
   const [mode, setMode] = useState<'chart' | 'mermaid'>('chart');
+  const [consumed, setConsumed] = useState<typeof note>();
   const [writing, setWriting] = useState(false);
   const [editing, setEditing] = useState(false);
   const [tableOpen, setTableOpen] = useState(false);
@@ -152,6 +156,24 @@ export function CopilotVizPage({
   const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
   const draftEditor = useRef<HTMLTextAreaElement>(null);
   const [draft, setDraft] = useState('');
+  // Keep the readable draft small. Snapshot the chart data at insertion
+  // and expand only the images still referenced when downloading Markdown.
+  const [figures, setFigures] = useState<{ key: string; svg: string }[]>([]);
+  function exportDraft() {
+    return draft.replace(
+      /!\[([^\]\n]*)\]\((sw-figure-\d+\.svg)\)/g,
+      (original, label: string, key: string) => {
+        const figure = figures.find((f) => f.key === key);
+        return figure
+          ? '![' +
+              label +
+              '](data:image/svg+xml;charset=utf-8,' +
+              encodeURIComponent(figure.svg).replaceAll('(', '%28').replaceAll(')', '%29') +
+              ')'
+          : original;
+      },
+    );
+  }
   const [translationSource, setTranslationSource] = useState('');
   const [priorDraft, setPriorDraft] = useState('');
   const [idea, setIdea] = useState('');
@@ -179,20 +201,23 @@ export function CopilotVizPage({
   }, [showCode, codeTab]);
 
   const data = useMemo(() => prepareVizData(csv), [csv]);
+  const plottedMetric = data.dataset.numericColumns.includes(yCol)
+    ? yCol
+    : data.dataset.numericColumns[0];
   const title = csvSource
-    ? undefined
-    : 'Demo · ' +
-      (chartKind === 'radar'
-        ? 'Metrics'
-        : data.dataset.numericColumns.includes(yCol)
-          ? yCol
-          : data.dataset.numericColumns[0]);
+    ? chartKind !== 'radar' && plottedMetric && /^latency[_ -]?ms$/i.test(plottedMetric)
+      ? '时延（ms）'
+      : undefined
+    : 'Demo · ' + (chartKind === 'radar' ? 'Metrics' : plottedMetric);
   const viz = useMemo(
     () => planVizChart(data, { yCol, xCol, chartKind, title }),
     [data, yCol, xCol, chartKind, title],
   );
   const captionDirection = direction ?? (csvSource ? 'auto' : 'neutral');
-  const captions = useMemo(() => describeVizChart(viz, captionDirection), [viz, captionDirection]);
+  const captions = useMemo(
+    () => describeVizChart(viz, captionDirection, 'explicit'),
+    [viz, captionDirection],
+  );
   const activeSvg = useMemo(
     () =>
       mode === 'chart' ? renderVizSvg(viz, theme) : renderMermaidFlowchartSvg(mermaidFlow, theme),
@@ -235,6 +260,29 @@ export function CopilotVizPage({
       setShowCode(false);
       setExportStatus(null);
     }
+  }
+
+  function insertFigure() {
+    if (!svgAvailable) return;
+    const { body, bibliography } = splitWritingReferences(draft);
+    const id = figures.length + 1;
+    const key = 'sw-figure-' + id + '.svg';
+    const clean = (s: string) =>
+      s.replace(/[\r\n]+/g, ' ').replace(/[[\]]/g, (x) => (x === '[' ? '〔' : '〕'));
+    const source = isChart
+      ? clean(csvSource?.name || '演示数据，不能作为研究结果')
+      : 'Mermaid 方法流程图';
+    const label = '图 ' + id + ' · ' + (isChart ? clean(viz.title) : '方法流程图');
+    const block = [
+      '![' + label + '](' + key + ')',
+      label + '　来源：' + source,
+      ...(isChart ? [clean(captions.captionZh), clean(captions.captionEn)] : []),
+    ].join('\n\n');
+    setFigures([...figures, { key, svg: activeSvg }]);
+    setPriorDraft(draft);
+    setDraft([body.trimEnd(), block, bibliography].filter(Boolean).join('\n\n'));
+    setWritingStatus('已插入图 ' + id + '。下载草稿时会嵌入当前图像。');
+    selectView('writing');
   }
 
   function chooseMetric(column: string) {
@@ -377,6 +425,49 @@ export function CopilotVizPage({
     });
   }
 
+  // The studio remains mounted while hidden. Consume a specific click once,
+  // without replacing the user's current draft on the next visit.
+  if (note && note !== consumed) {
+    setConsumed(note);
+    setWriting(true);
+    const source = library.find(
+      (p) => p.id === note.paperId && (!note.digest || note.digest === p.sha256),
+    );
+    if (!source) setWritingStatus('请重新勾选原文，再插入这条证据。');
+    else {
+      const { body, bibliography, entries } = splitWritingReferences(draft);
+      const reference = citationEntry(source).replace(/\s+/g, ' ');
+      const existing = entries.find((e) => e.text === reference);
+      const refs = Array.from(draft.matchAll(/\[(\d+)\]/g), (m) => Number(m[1]));
+      const number =
+        existing?.number ??
+        refs.reduce((max, n) => (Number.isSafeInteger(n) ? Math.max(max, n) : max), 0) + 1;
+      const cite = note.text
+        .trim()
+        .slice(0, 2600)
+        .replace(/\[(\d+)\]/g, '〔$1〕')
+        .split(/\r?\n/)
+        .map((l) => '> ' + l)
+        .join('\n');
+      if (body.includes(cite + ' [' + number + ']')) {
+        setWritingStatus('草稿已包含同一条证据 [' + number + ']。');
+      } else {
+        setPriorDraft(draft);
+        setDraft(
+          [
+            body,
+            cite + ' [' + number + ']',
+            (bibliography.trimEnd() || '## 参考文献') +
+              (existing ? '' : '\n[' + number + '] ' + reference),
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        );
+        setWritingStatus('已插入带页码的原文依据 [' + number + ']，请核对后引用。');
+      }
+    }
+  }
+
   const isChart = mode === 'chart';
   const mermaidCode = !isChart || codeTab === 'mermaid';
   const xChoices =
@@ -422,7 +513,11 @@ export function CopilotVizPage({
                 type="button"
                 className="writing-save"
                 onClick={() =>
-                  downloadFile('ScholarWeave-draft.md', draft, 'text/markdown;charset=utf-8')
+                  downloadFile(
+                    'ScholarWeave-draft.md',
+                    exportDraft(),
+                    'text/markdown;charset=utf-8',
+                  )
                 }
                 disabled={!draft.trim()}
               >
@@ -547,6 +642,7 @@ export function CopilotVizPage({
           </div>
           <WritingChecklist
             started={!!draft.trim()}
+            unfinished={draft.match(/【待补】/g)?.length ?? 0}
             audit={writingAudit}
             onAppend={appendSection}
           />
@@ -554,6 +650,15 @@ export function CopilotVizPage({
       ) : (
         <>
           <div className="viz-exports">
+            <button
+              type="button"
+              disabled={!svgAvailable}
+              onClick={insertFigure}
+              title="插入当前图像、数据来源与图注"
+            >
+              <FilePenLine size={15} />
+              插入草稿
+            </button>
             <FigureStage
               title={isChart ? '实验图表' : '方法架构图'}
               source={isChart ? (csvSource?.name ?? '演示数据') : 'Mermaid'}

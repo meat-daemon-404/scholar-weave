@@ -1,6 +1,11 @@
 import { useState } from 'react';
 import type { DuplicateMatch } from '@scholarweave/research-engine';
-import { useLibrary, useStudioUi } from './workspace-store';
+import {
+  useLibrary,
+  useStudioUi,
+  type WorkspacePaper,
+  type CitationTarget,
+} from './workspace-store';
 import { importLocalPaper } from './import-local-paper';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 
@@ -75,7 +80,11 @@ export function usePaperImports(
     else if (fileList.length > 1) setBusyMsg('已处理 ' + fileList.length + ' 个文件');
   }
 
-  async function handleQuickArxiv(arxivId: string, title: string) {
+  async function handleQuickArxiv(
+    arxivId: string,
+    title: string,
+    focus?: (paper: WorkspacePaper) => CitationTarget | undefined,
+  ) {
     if (importing) return;
     setImporting(true);
     setLastDup(null);
@@ -90,7 +99,9 @@ export function usePaperImports(
         setLastDup({ newPaperId: paper.id, newPaperTitle: paper.title, match: duplicate });
       }
       setBusyMsg(`已载入 ${loaded.numPages} 页真实原件`);
-      setActiveCitationTarget(null);
+      const target = focus?.(paper);
+      setActiveCitationTarget(target ?? null);
+      if (focus && !target) setBusyMsg('原件已载入，未能定位相同数值，请核对原文。');
       setStudioTab('reader');
       closeDrawer();
     } catch (err) {

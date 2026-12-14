@@ -6,3 +6,4 @@ export * from './copilot-viz';
 export * from './demo-corpus';
 export * from './agent-loop';
 export * from './immune-memory';
+export * from './consistency';

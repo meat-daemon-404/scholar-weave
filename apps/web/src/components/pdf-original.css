@@ -3,7 +3,7 @@
   padding-bottom: 6px;
 }
 .pdf-info,
-.pdf-info button,
+.pdf-info > button,
 .pdf-controls,
 .pdf-controls button {
   display: flex;
@@ -21,16 +21,16 @@
 .pdf-info [role='status'] {
   margin-right: auto;
 }
-.pdf-info button {
+.pdf-info > button {
   color: var(--accent);
   padding-inline: 8px;
   min-height: 32px;
   border-radius: 8px;
 }
-.pdf-info button:last-child {
+.pdf-info > button:last-child {
   background: var(--accent-soft);
 }
-.pdf-info button:hover {
+.pdf-info > button:hover {
   background: var(--surface-hover);
 }
 .pdf-window {
@@ -166,12 +166,12 @@
     font-size: 11px;
     gap: 2px;
   }
-  .pdf-info button {
+  .pdf-info > button {
     font-size: 11px;
     padding-inline: 5px;
     gap: 4px;
   }
-  .pdf-info button:first-of-type:not(:last-child) {
+  .pdf-info > button:first-of-type:not(:last-child) {
     margin-left: auto;
   }
 }

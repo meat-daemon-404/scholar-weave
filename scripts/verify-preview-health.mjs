@@ -17,6 +17,8 @@ if (
 )
   throw new Error('Unexpected service');
 const build = await readJson('/build-info.json');
+if (process.argv[3] && build.modified === true)
+  throw new Error('This preview includes local source changes beyond the requested commit.');
 if (!build.commit || (process.argv[3] && !build.commit.startsWith(process.argv[3])))
   throw new Error('Unexpected build');
 console.log(

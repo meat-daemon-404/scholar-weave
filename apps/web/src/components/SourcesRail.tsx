@@ -15,11 +15,34 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { extractPaperMetadata, formatAcademicCitation } from '@scholarweave/research-engine';
+import {
+  getGraphPaperMetadata,
+  extractPaperMetadata,
+  formatAcademicCitation,
+} from '@scholarweave/research-engine';
 import { useLibrary, useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
 import type { PaperImports } from '../lib/use-paper-imports';
 import { useShelf } from '../lib/shelf';
 
+const searchMetadata = new WeakMap<WorkspacePaper, string[]>();
+function searchKey(p: WorkspacePaper) {
+  let key = searchMetadata.get(p);
+  if (!key) {
+    const info = p.source === 'demo' || !p.text ? undefined : getGraphPaperMetadata(p);
+    key = [
+      p.title,
+      p.arxivId,
+      p.year,
+      info?.bibliographicTitle,
+      ...(info?.aliases ?? []),
+      ...(info?.authors ?? []),
+    ]
+      .map((x) => String(x ?? '').toLowerCase())
+      .filter(Boolean);
+    searchMetadata.set(p, key);
+  }
+  return key;
+}
 export function ImportNotice({ upload }: { upload: PaperImports }) {
   const { busyMsg, importing, dismiss } = upload;
   if (!busyMsg) return null;
@@ -55,13 +78,13 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
     setActivePaperId,
     removePaper,
   } = useLibrary();
-  const { setStudioTab, setActiveCitationTarget } = useStudioUi();
+  const { setStudioTab, setActiveCitationTarget, setStudioExpanded } = useStudioUi();
   const { drawer, close } = useShelf();
   const [more, setMore] = useState(false);
   const [feedback, setFeedback] = useState('');
   const checked = selectedPaperIds.includes(p.id);
   const title = p.title.replace(/^示例节选 · /, '');
-  const version = p.source === 'demo' ? p.arxivId?.match(/v\d+$/)?.[0] : undefined;
+  const version = p.arxivId?.match(/v\d+$/)?.[0];
   const demo = p.source === 'demo';
   const book = demo && !p.arxivId;
   const display = demo ? title.replace(/\s+\((?:v\d+|541p 教材节选)\)$/, '') : title;
@@ -95,6 +118,7 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
         onClick={() => {
           setActiveCitationTarget(null);
           setActivePaperId(p.id);
+          setStudioExpanded(!!p.hasBinary);
           setStudioTab('reader');
           if (drawer) close();
         }}
@@ -162,9 +186,11 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
   const input = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
-  const visible = papers.filter((p) =>
-    [p.title, p.arxivId, p.year].join(' ').toLowerCase().includes(query),
-  );
+  const visible = query
+    ? papers
+        .filter((p) => searchKey(p).some((v) => v.includes(query)))
+        .sort((a, b) => Number(searchKey(b).includes(query)) - Number(searchKey(a).includes(query)))
+    : papers;
   const all = visible.every((p) => selectedPaperIds.includes(p.id));
   const demo = papers[0]?.source === 'demo';
   return (
@@ -206,7 +232,7 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
             aria-label="搜索文献"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索标题、年份或 arXiv ID"
+            placeholder="搜索题名、作者或编号"
           />
           {search && (
             <button type="button" aria-label="清空搜索" onClick={() => setSearch('')}>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { searchWithCoverage } from './evidence-search';
 import { focusTerms, focusLine, excerptWindow } from './excerpt-focus';
 import { useLibrary, useRuntime } from './workspace-store';
 import type { CsvAttachment } from './use-paper-imports';
@@ -13,6 +14,13 @@ import {
   verifyClaimAgainstSources,
   type ResearchAntibody,
 } from '@scholarweave/research-engine';
+
+import {
+  checkForQuestion,
+  directReadout,
+  type PaperCheck,
+  type DirectReadout,
+} from './inspect-paper';
 
 interface TraceStep {
   index: number;
@@ -41,6 +49,8 @@ export interface ChatTurn {
   canCopy?: boolean;
   excerpts?: { source: EvidenceRef; text: string }[];
   notice?: string;
+  check?: PaperCheck;
+  readout?: DirectReadout;
   blockedNumbers: string[];
   blockedCitations: string[];
 }
@@ -311,6 +321,28 @@ export function useResearchChat() {
     };
   }
 
+  function inspect(check: PaperCheck) {
+    if (abortControllerRef.current) return;
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: createTurnId(prev.length),
+        goal: '检查「' + check.title + '」内部的数值是否一致',
+        check,
+        renderedAnswer: '',
+        reasoningText: '',
+        steps: [],
+        recalledAntibodies: [],
+        evidenceSnippets: [],
+        streaming: false,
+        mode: 'deterministic',
+        modelUsed: 'local',
+        blockedNumbers: [],
+        blockedCitations: [],
+      },
+    ]);
+  }
+
   async function sendGoal(rawGoal: string, source: 'composer' | 'starter') {
     const trimmed = rawGoal.trim();
     if (!trimmed || abortControllerRef.current) return;
@@ -351,14 +383,16 @@ export function useResearchChat() {
                 ].join(' '),
               ),
               '',
-              '在「制图」中选择图形、指标方向和导出格式。',
+              '在「写作与制图」中选择图形、指标方向和导出格式。',
             ].join('\n')
           : '表中没有可统计的数值列，请检查表头及数据格式。';
       } catch {
         csvAnswer = '无法读取这份 CSV，请检查分隔符、表头及数据格式。';
       }
     }
-    const candidates = csvAnswer ? [] : searchSelectedChunks(trimmed, 16);
+    const { hits: candidates, trace: coverage } = csvAnswer
+      ? { hits: [], trace: '' }
+      : searchWithCoverage(trimmed, selectedPaperIds, searchSelectedChunks);
     const ragHits = candidates.slice(0, 5);
     const recalled =
       memoryEnabled && ragHits.length
@@ -400,6 +434,18 @@ export function useResearchChat() {
     const premiseAudit =
       premiseClaim && ragHits.length > 0 ? verifyClaimAgainstSources(premiseClaim, ragHits) : null;
 
+    const analysis = csvAnswer
+      ? undefined
+      : checkForQuestion(
+          papers.find(
+            (p) =>
+              p.id ===
+              (ragHits[0]?.chunk.paperId ??
+                (selectedPaperIds.length === 1 ? selectedPaperIds[0] : undefined)),
+          ),
+          trimmed,
+        );
+    const conflicts = analysis?.groups.filter((g) => g.differs).length ?? 0;
     const initialSteps: TraceStep[] = [];
     if (recalled.length > 0) {
       initialSteps.push({
@@ -421,6 +467,26 @@ export function useResearchChat() {
       passed: true,
     });
 
+    if (coverage)
+      initialSteps.push({
+        index: initialSteps.length + 1,
+        phase: 'observation',
+        title: '补充检索与文献覆盖',
+        detail: coverage,
+      });
+    if (analysis)
+      initialSteps.push({
+        index: initialSteps.length + 1,
+        phase: 'observation',
+        title: '论文内部矛盾检测',
+        detail:
+          analysis.title +
+          ' · 比对 ' +
+          analysis.scanned +
+          ' 页文本，发现 ' +
+          conflicts +
+          ' 组待核对的数值分歧。',
+      });
     const initialBlockedNumbers = premiseAudit?.unverifiedNumbers ?? [];
     const initialBlockedCitations = premiseAudit?.unverifiedCitations ?? [];
 
@@ -471,6 +537,9 @@ export function useResearchChat() {
       '你是智阅织程（ScholarWeave）AI4S 科研智能体，请用清晰、克制、结构化的中文回答。',
       `研究者画像：专业=${researchProfile.major}；方向=${researchProfile.direction}；核心课程=${researchProfile.courseTopics.join('、')}。`,
       immuneBlock,
+      conflicts
+        ? '本地原文对照发现有分歧的数值。分别保留每一项来源和数值，任何一处都不能代替全文结论。'
+        : '',
       '=== 已勾选文献原文证据 ===',
       evidenceBlock,
       premiseNotice ? `[前置核验警告] ${premiseNotice}仅在有直接证据时更正。` : '',
@@ -522,6 +591,7 @@ export function useResearchChat() {
         detail: '只处理当前附件。未发送原始表格或问题至模型。',
       });
 
+    const readout = csvAnswer || analysis ? undefined : directReadout(trimmed, ragHits, pending);
     const mergedSteps: TraceStep[] = [...initialSteps];
 
     // 0ms optimistic render with local grounded evidence cards immediately clickable
@@ -530,6 +600,8 @@ export function useResearchChat() {
       {
         id: turnId,
         goal: trimmed,
+        check: analysis,
+        readout,
         renderedAnswer: '',
         reasoningText: '',
         steps: initialSteps,
@@ -660,7 +732,10 @@ export function useResearchChat() {
     const finalGroundedness = postAudit?.groundednessScore ?? 0;
     const isolated =
       !!postAudit &&
-      (!ragHits.length || !!finalBlockedNumbers.length || !!finalBlockedCitations.length);
+      (!ragHits.length ||
+        !!finalBlockedNumbers.length ||
+        !!finalBlockedCitations.length ||
+        !!conflicts);
     const status = stopped
       ? '已停止 · 未核验'
       : csvAnswer
@@ -668,7 +743,9 @@ export function useResearchChat() {
         : !ragHits.length
           ? '缺少本地证据'
           : isolated
-            ? '数值、归属或引用待核 · 草稿已隔离'
+            ? conflicts
+              ? '原文数值有分歧 · 草稿已隔离'
+              : '数值、归属或引用待核 · 草稿已隔离'
             : postAudit
               ? '已比对数值和引用 · 语义待复核'
               : '原文摘录 · 未经模型归纳';
@@ -679,7 +756,7 @@ export function useResearchChat() {
           ? '草稿未通过检查，仅展示原始证据。可在审计与配置中复查原稿。\n\n' + fallbackBody
           : '未命中已勾选文献。通用回答保留在「审计与配置」的未核实草稿中，请补充来源后重试。'
         : finalFullText;
-    if (memoryEnabled && isolated && ragHits[0]) {
+    if (memoryEnabled && isolated && !conflicts && ragHits[0]) {
       const items = [...finalBlockedNumbers, ...finalBlockedCitations];
       const scope = ragHits[0].chunk.paperId;
       const distilled = distillResearchAntibody(
@@ -725,7 +802,20 @@ export function useResearchChat() {
                     }))
                   : undefined,
               notice: isolated
-                ? '草稿未通过检查，以下为原始证据。可在审计与配置中复查原稿。'
+                ? conflicts
+                  ? '原文存在不同数值，已保留各处依据。生成稿仅可在审计与配置中查看。'
+                  : '草稿未通过检查。' +
+                    [
+                      finalBlockedNumbers.length
+                        ? '有 ' + finalBlockedNumbers.length + ' 项数值或归属未获支持'
+                        : '',
+                      finalBlockedCitations.length
+                        ? '有 ' + finalBlockedCitations.length + ' 处引用未匹配'
+                        : '',
+                    ]
+                      .filter(Boolean)
+                      .join('，') +
+                    '。以下为原始证据。可在审计与配置中复查原稿。'
                 : usedMode === 'deterministic' && fallbackText !== fallbackBody
                   ? fallbackText.slice(fallbackBody.length).trim()
                   : undefined,
@@ -789,6 +879,7 @@ export function useResearchChat() {
     turns,
     streaming,
     sendGoal,
+    inspect,
     stop: handleStopGeneration,
     reset,
     online,

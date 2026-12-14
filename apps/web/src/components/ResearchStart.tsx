@@ -20,14 +20,14 @@ import {
   TextSearch,
   type LucideIcon,
 } from 'lucide-react';
-import type { CsvAttachment } from '../lib/use-paper-imports';
+import type { CsvAttachment, PaperImports } from '../lib/use-paper-imports';
 import { DEMO_PAPER_V7, parseCsvDataset } from '@scholarweave/research-engine';
 import { useLibrary, useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
 import { PaperCover } from './PaperCover';
 import { EvidenceSky } from './EvidenceSky';
 import './research-cover.css';
 
-// Each annotation is literally part of the selected example, including its units.
+// Match numbers and units in the offline teaching example for the local reader.
 // The exact same string is sent to the reader for highlighting.
 function trainingExamples(paper?: WorkspacePaper) {
   const pages = paper?.pages;
@@ -54,17 +54,15 @@ function trainingExamples(paper?: WorkspacePaper) {
       for (const line of page.lines) {
         const match = line.str.match(re);
         if (!match) continue;
-        const [snippet, before, score, unit, after] = match;
+        const [snippet, , score, unit] = match;
         return [
           {
             label,
             short,
             title: paper.title.replace(/^示例节选 · /, ''),
             target: { paperId: paper.id, page: page.num, snippet },
-            before,
             score,
             unit,
-            after,
           },
         ];
       }
@@ -76,9 +74,11 @@ function trainingExamples(paper?: WorkspacePaper) {
 export function Welcome({
   attachment,
   chooseSources,
+  upload,
 }: {
   attachment: CsvAttachment | null;
   chooseSources: () => void;
+  upload: PaperImports;
 }) {
   const csv = attachment?.name;
   // Avoid a second large-file parse on the home screen. Full datasets stay in the chart tool.
@@ -100,6 +100,24 @@ export function Welcome({
   const examples = trainingExamples(source);
   const current = index % Math.max(1, examples.length);
   const example = !csv && examples[current];
+  // The cover reads from the published abstract. The offline teaching
+  // example is a separate paraphrase and retains its own reader anchor.
+  function viewOriginal() {
+    if (!example || upload.importing) return;
+    const needle = current === 0 ? '28.4 BLEU' : current === 1 ? '41.8' : '3.5 days';
+    void upload.handleQuickArxiv(
+      '1706.03762v7',
+      'Attention Is All You Need (1706.03762v7)',
+      (original) => {
+        const line = original.pages
+          ?.find((p) => p.num === 1)
+          ?.lines.find((l) => l.str.includes(needle));
+        return line
+          ? { paperId: original.id, page: 1, snippet: needle, anchorLine: line.str }
+          : undefined;
+      },
+    );
+  }
   const paper = selected.find((p) => p.id === activePaper.id) ?? selected[0];
   function selectExample(next: number) {
     const position = (next + examples.length) % examples.length;
@@ -167,9 +185,21 @@ export function Welcome({
         >
           <figcaption>
             <span>
-              <BookOpen size={15} /> 示例节选 {example.target.page}
+              <BookOpen size={15} /> {current === 1 ? '摘要数据' : '摘要原句'} · 第 1 页
             </span>
             <cite lang="en">{example.title}</cite>
+            {!studioTab && (
+              <button
+                type="button"
+                className="cover-original"
+                onClick={viewOriginal}
+                disabled={upload.importing}
+                aria-label="看原页，载入 v7 原件并定位摘要"
+                title="从 arXiv 载入 v7 原件，定位第 1 页"
+              >
+                {upload.importing ? '载入中' : '看原页'} <ArrowUpRight size={14} />
+              </button>
+            )}
           </figcaption>
           <h1>
             每个结论，
@@ -177,8 +207,11 @@ export function Welcome({
             都能回到<em>原文</em>
           </h1>
           <blockquote lang="en">
-            “{current !== 0 && '…'}
-            {example.before}
+            {
+              ['Our model achieves ', 'English-to-French translation · ', '…after training for '][
+                current
+              ]
+            }
             <button
               type="button"
               className="cover-quote-link"
@@ -189,7 +222,7 @@ export function Welcome({
                 {example.score} {example.unit}
               </mark>
             </button>
-            {example.after}…”
+            {[' on the WMT 2014 English-to-German…', '', ' on eight GPUs…'][current]}
           </blockquote>
           <div className="cover-actions">
             <button

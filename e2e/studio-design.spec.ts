@@ -121,7 +121,7 @@ test('jumping to a different excerpt and returning preserves the citation and fo
 test('filtering the library leaves the full A/B choices and swapping them reverses the order', async ({
   page,
 }) => {
-  await button(page, '去重').click();
+  await button(page, '文献与版本').click();
   const input = page.getByLabel('筛选文献库');
   const read = button(page, '打开精读');
   await expect(read).toHaveCount(3);
@@ -170,7 +170,7 @@ test('the example follows both citation directions without changing the workspac
 test('the plotted column, caption, swatches and downloaded SVG are synchronized', async ({
   page,
 }) => {
-  await button(page, '制图').click();
+  await button(page, '写作与制图').click();
   await button(page, '查看数据表').click();
   const table = page.getByRole('table', { name: '制图数据' });
   await expect(table.getByRole('cell', { name: '28.4' })).toBeVisible();
@@ -203,7 +203,7 @@ test('the plotted column, caption, swatches and downloaded SVG are synchronized'
 test('add headings before the bibliography and download the actual manuscript', async ({
   page,
 }) => {
-  await button(page, '制图').click();
+  await button(page, '写作与制图').click();
   await button(page, '写作自查').click();
   const draft = page.getByLabel('学术草稿', { exact: true });
   await draft.fill('## 引言\n第一段 [4]。\n\n## 参考文献\n[4] 示例条目');
@@ -283,7 +283,7 @@ test('projected figures are readable, zoom by keyboard and return to the unmodif
   page,
 }) => {
   await page.setViewportSize({ width: 320, height: 640 });
-  await button(page, '制图').click();
+  await button(page, '写作与制图').click();
   const open = button(page, '专注展示');
   await open.press('Enter');
   const dialog = page.getByRole('dialog', { name: '专注展示' });
@@ -361,7 +361,7 @@ test('a long model name stays accessible on a narrow screen and the browser tint
   await expect(page.locator('[aria-current=location]')).toContainText('41.8 BLEU');
   await button(page, '图谱').click();
   await button(page, '查看示例图谱').click();
-  await button(page, '制图').click();
+  await button(page, '写作与制图').click();
   await button(page, '专注展示').click();
   await expect(page.getByRole('dialog', { name: '专注展示' })).toBeVisible();
   expect(requests).toEqual([]);
@@ -370,7 +370,7 @@ test('a long model name stays accessible on a narrow screen and the browser tint
 test('search in a long revision keeps all matched words and opens the original text', async ({
   page,
 }) => {
-  await button(page, '去重').click();
+  await button(page, '文献与版本').click();
   await button(page, '跨版本对比').click();
   const search = page.getByRole('searchbox', { name: '搜索对比段落' });
   await search.fill('significantly');

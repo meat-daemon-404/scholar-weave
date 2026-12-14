@@ -6,7 +6,7 @@ function button(page: Page, name: string) {
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/');
-  await button(page, '制图').click();
+  await button(page, '写作与制图').click();
   await expect(page.getByRole('img', { name: '图表预览' })).toBeVisible();
 });
 
@@ -112,7 +112,9 @@ test('charts with too little data lead back to the CSV, and extra axes stay acce
 });
 
 test('a previous export cannot clear a repeated success or a newer CSV error', async ({ page }) => {
-  await page.clock.install();
+  // Keep the success interval independent of disk/download latency.
+  await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+  await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
   const success = page.getByText('已导出 scholarweave-chart.svg', { exact: true });
   async function downloadSvg() {
     const [file] = await Promise.all([

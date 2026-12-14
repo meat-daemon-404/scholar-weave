@@ -4,10 +4,12 @@ import { WRITING_SECTIONS, type WritingAuditResult } from '@scholarweave/researc
 export function WritingChecklist({
   audit,
   started,
+  unfinished,
   onAppend,
 }: {
   audit: WritingAuditResult;
   started: boolean;
+  unfinished: number;
   onAppend: (section: string) => void;
 }) {
   return (
@@ -18,10 +20,10 @@ export function WritingChecklist({
       </h3>
       <div className="writing-grade">
         <strong>
-          {started ? audit.score : '—'}
-          <small> / 100</small>
+          {started ? audit.matchedSections.length : '—'}
+          <small> / {WRITING_SECTIONS.length} 节</small>
         </strong>
-        <span>{started ? '格式自查' : '等待正文'}</span>
+        <span>{started ? (unfinished ? unfinished + ' 处待补' : '逐项复核内容') : '等待正文'}</span>
       </div>
       <p>仅检查章节标题和文献匹配，内容需自行核实。</p>
       <h4>

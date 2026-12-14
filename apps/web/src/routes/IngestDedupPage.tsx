@@ -17,6 +17,7 @@ import {
 import { PaperDetails } from '../components/PaperDetails';
 import { VersionComparison } from '../components/VersionComparison';
 import '../styles/studio-tools.css';
+import '../styles/paper-evidence.css';
 import {
   DEMO_PAPER_V1,
   DEMO_PAPER_V7,
@@ -25,7 +26,7 @@ import {
 } from '@scholarweave/research-engine';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 import { importLocalPaper } from '../lib/import-local-paper';
-import { loadPdfBinary, loadPaperPages } from '../lib/pdf-idb';
+import { loadPdfBinary, loadPaperPages, type PaperColdPages } from '../lib/pdf-idb';
 import { parsePdfBuffer } from '../lib/pdf-parser';
 import { useWorkspace } from '../lib/workspace-store';
 
@@ -164,7 +165,7 @@ export function IngestDedupPage({
     [papers, paperBId],
   );
 
-  const [texts, setTexts] = useState<Record<string, string | null>>({});
+  const [texts, setTexts] = useState<Record<string, PaperColdPages | null>>({});
   const [retryRead, setRetryRead] = useState(0);
   const missing = [paperA, paperB].find((p) => !p.pages && texts[p.id] === null);
   useEffect(() => {
@@ -175,7 +176,12 @@ export function IngestDedupPage({
         .filter((p) => !p.pages)
         .map(async (p) => {
           const doc = await loadPaperPages(p.id).catch(() => null);
-          if (!stale) setTexts((prev) => ({ ...prev, [p.id]: doc?.text || null }));
+          if (!stale)
+            setTexts((prev) => {
+              // Retain only the current pair, and reuse its page maps across swaps.
+              const companion = p.id === paperA.id ? paperB : paperA;
+              return { [p.id]: doc, [companion.id]: prev[companion.id] ?? null };
+            });
         }),
     );
     return () => {
@@ -192,8 +198,8 @@ export function IngestDedupPage({
     )
       return null;
     return comparePaperVersions(
-      { ...paperA, text: paperA.pages ? paperA.text : texts[paperA.id]! },
-      { ...paperB, text: paperB.pages ? paperB.text : texts[paperB.id]! },
+      paperA.pages ? paperA : { ...paperA, ...texts[paperA.id]! },
+      paperB.pages ? paperB : { ...paperB, ...texts[paperB.id]! },
     );
   }, [activeTab, paperA, paperB, texts]);
   async function retryPage(page: number) {
@@ -206,6 +212,8 @@ export function IngestDedupPage({
         retry: { page, previous: activePaper.pages },
         onProgress: setUploadStatus,
       });
+      if (result.pages[page - 1]?.ocrStatus === 'low-quality')
+        throw new Error('本次识别质量较低，保留原内容。请打开原件逐项核对。');
       if (result.pages[page - 1]?.ocrStatus !== 'recognized')
         throw new Error('未识别到文字，保留原内容。请确认该页有字且语言包可用。');
       await addPaper(
@@ -215,6 +223,7 @@ export function IngestDedupPage({
           outline: result.bookmarks,
           text: result.fullText,
           ocrPagesRun: result.ocrPagesRun,
+          mathLines: result.mathLines,
         },
         result.storageBuf,
       );
@@ -361,9 +370,9 @@ export function IngestDedupPage({
           {[
             { id: 'library', label: `文献库 (${papers.length})`, short: '文献库' },
             { id: 'dedup', label: '跨版本对比', short: '版本' },
-            { id: 'ocr', label: '扫描件 OCR', short: 'OCR' },
+            { id: 'ocr', label: '扫描件 OCR', short: '扫描' },
             { id: 'extract', label: '表格与公式', short: '表与公式' },
-            { id: 'textbook', label: '长教材切分', short: '教材' },
+            { id: 'textbook', label: '长教材切分', short: '切分' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -532,7 +541,7 @@ export function IngestDedupPage({
                     </span>
                     <button
                       type="button"
-                      data-reader-return="文献去重"
+                      data-reader-return="文献与版本"
                       onClick={() => {
                         setActivePaperId(parsedPreview.paperId);
                         setActiveCitationTarget(null);
@@ -628,7 +637,7 @@ export function IngestDedupPage({
                     <div className="ingest-actions">
                       <button
                         type="button"
-                        data-reader-return="文献去重"
+                        data-reader-return="文献与版本"
                         onClick={() => {
                           setActivePaperId(p.id);
                           setActiveCitationTarget(null);
@@ -737,7 +746,7 @@ export function IngestDedupPage({
 
           {dedup ? (
             <VersionComparison
-              key={paperA.id + '-' + paperB.id}
+              key={JSON.stringify([paperA.id, paperB.id].sort())}
               result={dedup}
               paperA={paperA}
               paperB={paperB}

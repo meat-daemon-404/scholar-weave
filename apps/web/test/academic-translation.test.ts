@@ -95,3 +95,38 @@ describe('academic translation', () => {
     ).rejects.toThrow(/未保留/);
   });
 });
+
+it('keeps verified fragments of two independent interrupted paragraphs, including the abstract boundary', async () => {
+  const { createTranslationSession, splitTranslationText } =
+    await import('../src/lib/academic-translation');
+  const a = 'Study One\nDr. A\nAbstract\nMeasured 41.0 BLEU [2].';
+  const b = 'Study Two\nDr. B\nAbstract\nMeasured 41.8 BLEU [2].';
+  expect(splitTranslationText(a)).toEqual([
+    'Study One\nDr. A\n',
+    'Abstract\nMeasured 41.0 BLEU [2].',
+  ]);
+  const translate = createTranslationSession(config, serverLlm);
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(stream('llm-grounded', ['研究一']))
+    .mockResolvedValueOnce(stream('llm-grounded', []))
+    .mockResolvedValueOnce(stream('llm-grounded', ['研究二']))
+    .mockResolvedValueOnce(stream('llm-grounded', []))
+    .mockResolvedValueOnce(stream('llm-grounded', ['摘要 41.0 BLEU ⟦SW0⟧。']))
+    .mockResolvedValueOnce(stream('llm-grounded', ['摘要 41.8 BLEU ⟦SW0⟧。']));
+  vi.stubGlobal('fetch', fetcher);
+  await expect(translate(a, {})).rejects.toThrow(/完整/);
+  await expect(translate(b, {})).rejects.toThrow(/完整/);
+  await expect(translate(a, {})).resolves.toBe('研究一\n\n摘要 41.0 BLEU [2]。');
+  await expect(translate(b, {})).resolves.toBe('研究二\n\n摘要 41.8 BLEU [2]。');
+  expect(fetcher).toHaveBeenCalledTimes(6);
+});
+
+it('keeps a structural keyword inside a literal intact, even beside Chinese characters', async () => {
+  const { splitTranslationText } = await import('../src/lib/academic-translation');
+  const literal = '$$x = y\nAbstract\nz = 3$$';
+  const source = 'An identity: ' + literal + ' 解释。';
+  const pieces = splitTranslationText(source);
+  expect(pieces.join('')).toBe(source);
+  expect(pieces.some((part) => part.includes(literal))).toBe(true);
+});

@@ -27,9 +27,9 @@ import { ThemeSegmentedControl } from './ThemeSegmentedControl';
 const tools = [
   { id: null, icon: MessagesSquare, label: '问答', title: '向文献提问' },
   { id: 'reader', icon: BookOpen, label: '精读', title: '阅读、翻译与核对原文' },
-  { id: 'dedup', icon: Files, label: '去重', title: '解析文献与比对版本' },
+  { id: 'dedup', icon: Files, label: '文献与版本', title: '解析文献与比对版本' },
   { id: 'graph', icon: Network, label: '图谱', title: '追踪引用与检索 arXiv' },
-  { id: 'viz', icon: ChartNoAxesCombined, label: '制图', title: '科研制图与写作' },
+  { id: 'viz', icon: ChartNoAxesCombined, label: '写作与制图', title: '科研制图与写作' },
 ] as const;
 
 function useFitsShelf(split: boolean) {
@@ -53,7 +53,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { studioTab, studioExpanded, setStudioTab, setStudioExpanded, openModelSettings } =
     useStudioUi();
   const { llmConfig, serverLlm } = useRuntime();
-  const { papers } = useLibrary();
+  const { papers, activePaper } = useLibrary();
   const [collapsed, setCollapsed] = useState(false);
   const [overlay, setOverlay] = useState(false);
   const fits = useFitsShelf(studioTab !== null) && !studioExpanded;
@@ -95,6 +95,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   function showTool(tab: StudioTab | null) {
     const next = tab === studioTab ? null : tab;
     if (!next) setStudioExpanded(false);
+    else if (next === 'reader' && activePaper.hasBinary) setStudioExpanded(true);
     setStudioTab(next);
   }
 
@@ -158,12 +159,23 @@ export function AppShell({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 key={label}
+                aria-label={label}
                 title={title}
                 aria-pressed={studioTab === id}
                 onClick={() => showTool(id)}
               >
                 <Icon size={17} aria-hidden="true" />
-                {label}
+                {id === 'dedup' ? (
+                  <>
+                    文献<span className="tool-tail">与版本</span>
+                  </>
+                ) : id === 'viz' ? (
+                  <>
+                    写作<span className="tool-tail">与制图</span>
+                  </>
+                ) : (
+                  label
+                )}
               </button>
             ))}
           </nav>

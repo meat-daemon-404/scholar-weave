@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { ParallelReader } from '../components/ParallelReader';
 import { ReaderChapters } from '../components/ReaderChapters';
+import { ReaderExport } from '../components/ReaderExport';
 import { ReaderType } from '../components/ReaderType';
 import { readStyle } from '../lib/reading-style';
 import { ReaderPageJump } from '../components/ReaderPageJump';
@@ -47,6 +48,7 @@ import {
   TRANSLATION_BATCH_SIZE,
   translateAcademicBlocks,
   createTranslationSession,
+  splitTranslationText,
   translationAvailable,
   translationTarget,
 } from '../lib/academic-translation';
@@ -84,6 +86,7 @@ type ScrollTarget =
 interface ReaderEvidence {
   target: CitationTarget & Partial<Pick<EvidenceRef, 'evidenceId' | 'original'>>;
   line: LineLocateResult | null;
+  local?: boolean;
 }
 
 // The locator may match only a prefix. Mark words only if the entire supplied
@@ -122,7 +125,10 @@ function textOrigin(paper: WorkspacePaper, page?: PdfPage) {
   if (!paper.hasBinary)
     return paper.source === 'arxiv' ? 'arXiv 摘要 · 非原件' : '导入文本 · 非原件';
   if (page?.ocrStatus === 'recognized') return 'OCR 识别文本 · 请对照原件';
-  if (page?.ocrStatus === 'failed') return 'OCR 识别失败 · 可在去重中重试';
+  if (page?.ocrStatus === 'failed') return 'OCR 识别失败 · 可在文献与版本中重试';
+  if (page?.ocrStatus === 'pending') return '等待补充识别 · 可先核对原件';
+  if (page?.ocrStatus === 'blank') return '空白页 · 已跳过识别';
+  if (page?.ocrStatus === 'low-quality') return 'OCR 质量较低 · 草稿仅供人工核对';
   if (page?.ocrStatus === 'empty') return 'OCR 未检测到文字';
   return 'PDF 提取文本';
 }
@@ -148,6 +154,9 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   const [chosenChapter, setChosenChapter] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [pdfScale, setPdfScale] = useState(1);
+  const [textFirst, setTextFirst] = useState(
+    () => !!window.matchMedia?.('(max-width: 600px)').matches,
+  );
   const [pdfStatus, setPdfStatus] = useState('');
   const [loadingRealPdf, setLoadingRealPdf] = useState(false);
   const [searchScope, setSearchScope] = useState<'current' | 'all'>('current');
@@ -157,6 +166,16 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   const [selectedRefNum, setSelectedRefNum] = useState<number | null>(null);
   const [returnParagraph, setReturnParagraph] = useState<number | null>(null);
   const [evidence, setEvidence] = useState<ReaderEvidence | null>(null);
+  const [previous, setPrevious] = useState<{
+    page: number;
+    chapter: string;
+    evidence: ReaderEvidence | null;
+    paragraph?: number;
+    textFirst: boolean;
+    scroll: number;
+    horizontal: number;
+    vertical: number;
+  } | null>(null);
   const [coldPages, setColdPages] = useState<PdfPage[] | null | undefined>(undefined);
   const [selection, setSelection] = useState<{
     text: string;
@@ -166,6 +185,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   const [selectionBusy, setSelectionBusy] = useState(false);
   const [translations, setTranslations] = useState<Record<number, string>>({});
   const [translationStatus, setTranslationStatus] = useState('');
+  const [failures, setFailures] = useState<Record<number, string>>({});
   const [translating, setTranslating] = useState<number[]>([]);
   const [wholeDocument, setWholeDocument] = useState(false);
 
@@ -290,6 +310,8 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
       const hit =
         candidate?.matchType === 'exact' || (candidate?.score ?? 0) >= 12 ? candidate : null;
       setViewMode('document');
+      setPrevious(null);
+      setTextFirst(false);
       setChosenChapter('');
       setCurrentPage(Math.min(pageCount, Math.max(1, hit?.page ?? activeCitationTarget.page)));
       setScrollTarget(null);
@@ -365,7 +387,8 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     };
     centreLine();
     (hit ?? region).focus({ preventScroll: true });
-    region.scrollIntoView?.({ block: 'nearest' });
+    if (evidence.local) region.closest('.reader-view')?.scrollIntoView?.({ block: 'start' });
+    else region.scrollIntoView?.({ block: 'nearest' });
     if (!lines || !hit || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(centreLine);
     observer.observe(lines);
@@ -442,6 +465,82 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     setEvidence(null);
   }
 
+  function rememberLocation() {
+    const surface = evidenceRef.current?.querySelector('.pdf-window');
+    setPrevious({
+      page: currentPage,
+      chapter: chosenChapter,
+      evidence,
+      paragraph: viewMode === 'bilingual' ? position.get() : undefined,
+      textFirst,
+      scroll: paperTextRef.current?.scrollTop ?? 0,
+      horizontal: surface?.scrollLeft ?? 0,
+      vertical: surface?.scrollTop ?? 0,
+    });
+  }
+
+  function goBack() {
+    if (!previous) return;
+    setCurrentPage(previous.page);
+    setChosenChapter(previous.chapter);
+    setEvidence(previous.evidence);
+    setTextFirst(previous.textFirst);
+    setPrevious(null);
+    if (previous.paragraph !== undefined) {
+      position.set(previous.paragraph);
+      setViewMode('bilingual');
+      setScrollTarget({ kind: 'paragraph', index: previous.paragraph });
+    } else {
+      setViewMode('document');
+    }
+    requestAnimationFrame(() => {
+      const text = paperTextRef.current;
+      if (text) text.scrollTop = previous.scroll;
+      const surface = evidenceRef.current?.querySelector('.pdf-window');
+      if (surface) {
+        surface.scrollLeft = previous.horizontal;
+        surface.scrollTop = previous.vertical;
+      }
+    });
+  }
+
+  function openRow(page: PdfPage, index: number) {
+    const text = page.lines[index]?.str;
+    jumpPage(page.num);
+    setTextFirst(false);
+    if (!text?.trim()) return;
+    setEvidence({
+      target: { paperId: activePaper.id, page: page.num, snippet: text },
+      line: {
+        page: page.num,
+        lineIdx: index,
+        lineText: text,
+        matchType: 'exact',
+        score: text.length,
+      },
+      local: true,
+    });
+  }
+
+  function jumpCaption(caption: WorkspacePaper['captions'][number]) {
+    const page = activePages.find((p) => p.num === caption.page);
+    rememberLocation();
+    if (!page) return jumpPage(caption.page);
+    const row = page.lines.findIndex(
+      ({ str }) => str.includes(caption.label) && str.includes(caption.caption.slice(0, 15)),
+    );
+    openRow(page, row);
+  }
+
+  function comparePage(block: ReaderParagraph) {
+    const page = activePages.find((p) => p.num === block.page);
+    if (!page) return;
+    const start = block.text.split('\n')[0]?.trim();
+    const row = page.lines.findIndex(({ str }) => str.trim() === start);
+    rememberLocation();
+    openRow(page, row);
+  }
+
   function jumpHeading(node: WorkspacePaper['outline'][number]) {
     const paragraph = chapters.byId.get(node.id) ?? chapters.firstByPage.get(node.page);
     if (viewMode === 'bilingual' && paragraph !== undefined) {
@@ -454,26 +553,20 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
       );
       return;
     }
-    jumpPage(node.page);
-    setChosenChapter(node.id);
+    rememberLocation();
     const page = activePages.find((p) => p.num === node.page);
-    if (!page) return;
-    const candidate = locateLine([page], node.title, node.page);
-    if (
-      candidate &&
-      headingMatches(node.title, candidate.lineText) &&
-      candidate.lineText.includes(node.title)
-    ) {
-      setEvidence({
-        target: { paperId: activePaper.id, page: page.num, snippet: node.title },
-        line: candidate,
-      });
-    }
+    if (page)
+      openRow(
+        page,
+        page.lines.findIndex(({ str }) => headingMatches(node.title, str)),
+      );
+    else jumpPage(node.page);
+    setChosenChapter(node.id);
   }
 
   function readParallel() {
     if (viewMode === 'bilingual') return;
-    const snippet = evidence?.target.snippet;
+    const snippet = evidence?.line?.lineText ?? evidence?.target.snippet;
     const paragraph =
       (snippet
         ? paragraphs.find((p) => p.page === currentPage && p.text.includes(snippet))?.index
@@ -488,6 +581,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   }
 
   function readSource() {
+    setTextFirst(false);
     if (viewMode === 'document') return;
     const activeBlock = paragraphs[position.get()];
     if (activeBlock && activeBlock.page !== currentPage) jumpPage(activeBlock.page);
@@ -545,46 +639,58 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     documentController.current = controller;
     setWholeDocument(all);
     setTranslationStatus('');
+    let batch: ReaderParagraph[] = [];
     try {
       // Small sequential batches keep cloud requests bounded and retain completed paragraphs on retry.
       for (let start = 0; start < targets.length;) {
         controller.signal.throwIfAborted();
-        const batch = [targets[start]!];
+        batch = [targets[start]!];
         let length = batch[0]!.text.length;
+        const structured = splitTranslationText(batch[0]!.text).length > 1;
         for (const next of targets.slice(start + 1, start + 8)) {
-          if (length + next.text.length > TRANSLATION_BATCH_SIZE) break;
+          if (
+            structured ||
+            length + next.text.length > TRANSLATION_BATCH_SIZE ||
+            splitTranslationText(next.text).length > 1
+          )
+            break;
           batch.push(next);
           length += next.text.length;
         }
         setTranslating(batch.map((block) => block.index));
         const options = { llmConfig, serverLlm, signal: controller.signal };
-        const translated =
-          batch.length === 1 && length > TRANSLATION_BATCH_SIZE
-            ? [
-                await resume.document(batch[0]!.text, {
-                  signal: controller.signal,
-                  target: translationTarget(batch[0]!.text),
-                }),
-              ]
-            : await translateAcademicBlocks(
-                batch.map((block) => block.text),
-                options,
-              );
+        const translated = structured
+          ? [
+              await resume.document(batch[0]!.text, {
+                signal: controller.signal,
+                target: translationTarget(batch[0]!.text),
+              }),
+            ]
+          : await translateAcademicBlocks(
+              batch.map((block) => block.text),
+              options,
+            );
         controller.signal.throwIfAborted();
-        setTranslations((previous) => ({
-          ...previous,
-          ...Object.fromEntries(batch.map((block, index) => [block.index, translated[index]!])),
-        }));
+        const done = Object.fromEntries(
+          batch.map((block, index) => [block.index, translated[index]!]),
+        );
+        setTranslations((previous) => ({ ...previous, ...done }));
+        setFailures((previous) => {
+          const remaining = { ...previous };
+          for (const key of Object.keys(done)) delete remaining[Number(key)];
+          return remaining;
+        });
         start += batch.length;
       }
     } catch (error) {
-      setTranslationStatus(
-        controller.signal.aborted
-          ? '已停止，已完成的译文仍可阅读。'
-          : error instanceof Error
-            ? error.message
-            : '翻译未完成。',
-      );
+      if (controller.signal.aborted) {
+        setTranslationStatus('已停止，已完成的译文仍可阅读。');
+      } else {
+        const problem = error instanceof Error ? error.message : '翻译未完成。';
+        const failed = Object.fromEntries(batch.map((block) => [block.index, problem]));
+        setFailures((previous) => ({ ...previous, ...failed }));
+        if (all && batch[0]) setScrollTarget({ kind: 'translation', index: batch[0].index });
+      }
     } finally {
       documentController.current = null;
       setWholeDocument(false);
@@ -599,6 +705,22 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   }
 
   function renderLinkedText(text: string, block: ReaderParagraph, translated = false) {
+    const target = evidence?.target;
+    const anchored =
+      target &&
+      target.page === block.page &&
+      evidence.line?.matchType === 'exact' &&
+      (!target.anchorLine || block.text.includes(target.anchorLine));
+    // Split citations into links without discarding a mark in the same paragraph.
+    // Only highlight a translated measurement if it literally appears on both sides.
+    const snippet = !anchored
+      ? undefined
+      : !translated
+        ? target.snippet
+        : block.text.includes(target.snippet)
+          ? correspondingMeasure(target.snippet, text)
+          : undefined;
+    const marked = (part: string) => (snippet ? markExcerpt(part, snippet) : part);
     if (block.bibliography || /^\s*(?:\x60{3}|~~~)/.test(block.text)) return text;
     const pieces = [];
     let start = 0;
@@ -606,7 +728,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
       const numbers = citationNumbers(match[1] ?? '');
       if (!numbers.some((number) => linkedNumbers.has(number))) continue;
       pieces.push(
-        text.slice(start, match.index),
+        marked(text.slice(start, match.index)),
         <span key={match.index} className="whitespace-nowrap">
           [
           {numbers.map((number, index) => (
@@ -631,22 +753,8 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
       );
       start = match.index + match[0].length;
     }
-    if (pieces.length) return [...pieces, text.slice(start)];
-    const target = evidence?.target;
-    if (
-      !target ||
-      target.page !== block.page ||
-      !evidence.line ||
-      evidence.line.matchType !== 'exact'
-    )
-      return text;
-    if (!translated) return markExcerpt(text, target.snippet);
-    // Only highlight a measurement that appears literally on both sides.
-    // The translated wording itself has no evidentiary status.
-    const measurement = correspondingMeasure(target.snippet, text);
-    return measurement && block.text.includes(target.snippet)
-      ? markExcerpt(text, measurement)
-      : text;
+    if (pieces.length) return [...pieces, marked(text.slice(start))];
+    return marked(text);
   }
 
   function sourceParagraph(block: ReaderParagraph) {
@@ -685,7 +793,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
   }
 
   const effectiveShowToc = showToc && !focusMode;
-  const revealing = !!evidence && viewMode === 'document';
+  const revealing = !!evidence && !evidence.local && viewMode === 'document';
   const highlightedLine = evidence?.line;
   const approximate =
     evidence &&
@@ -715,11 +823,83 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     currentPage,
     chosenChapter,
     jumpHeading,
-    jumpPage,
+    page: currentPageObj,
+    lineIndex: highlightedLine?.lineIdx,
+    jumpCaption,
     readingLabel,
   };
+  const compactChapters =
+    effectiveShowToc && (activePaper.outline.length > 0 || activePaper.captions.length > 0) ? (
+      <ReaderChapters compact {...navigation} />
+    ) : null;
+  const pageControls = (
+    <div className="reader-nav flex flex-wrap items-center gap-2">
+      <div className="reader-page-controls" role="group" aria-label="翻页">
+        <button
+          type="button"
+          disabled={currentPage <= 1}
+          onClick={() => jumpPage(currentPage - 1)}
+          className={buttonClass}
+          aria-label={isDemo ? '上一节' : '上一页'}
+          aria-keyshortcuts="ArrowLeft"
+          title={isDemo ? '上一节 (←)' : '上一页 (←)'}
+        >
+          <ChevronLeft size={17} aria-hidden />
+          <span>{isDemo ? '上一节' : '上一页'}</span>
+        </button>
+        {activePaper.hasBinary && pageCount > 1 ? (
+          <ReaderPageJump
+            key={currentPage}
+            page={currentPage}
+            count={pageCount}
+            onJump={(page) => {
+              if (page !== currentPage) jumpPage(page);
+              evidenceRef.current?.focus({ preventScroll: true });
+            }}
+          />
+        ) : (
+          <span className="text-xs text-ink-2">
+            {readingLabel(currentPage)}
+            {abstractOnly ? '' : ' / ' + pageCount}
+          </span>
+        )}
+        <button
+          type="button"
+          disabled={currentPage >= pageCount}
+          onClick={() => jumpPage(currentPage + 1)}
+          className={buttonClass}
+          aria-label={isDemo ? '下一节' : '下一页'}
+          aria-keyshortcuts="ArrowRight"
+          title={isDemo ? '下一节 (→)' : '下一页 (→)'}
+        >
+          <span>{isDemo ? '下一节' : '下一页'}</span>
+          <ChevronRight size={17} aria-hidden />
+        </button>
+      </div>
+      {activePaper.hasBinary && (
+        <div
+          role="group"
+          aria-label="PDF 缩放"
+          className="reader-zoom flex flex-wrap gap-1 ml-auto"
+        >
+          {[1, 1.25, 1.5].map((scale) => (
+            <button
+              key={scale}
+              type="button"
+              aria-pressed={pdfScale === scale}
+              onClick={() => setPdfScale(scale)}
+              className={buttonClass}
+            >
+              {Math.round(scale * 100)}%
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
   return (
     <div
+      data-original={activePaper.hasBinary}
       data-size={readingStyle.size}
       data-leading={readingStyle.leading}
       data-tone={readingStyle.tone}
@@ -728,8 +908,20 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
       <header className="reader-head flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
         <div className="flex min-w-0 flex-[1_1_240px] items-center gap-2">
           <h1 className="visually-hidden">双语精读</h1>
+          {previous && (
+            <button
+              type="button"
+              className="reader-return"
+              onClick={goBack}
+              aria-label={previous.paragraph === undefined ? '返回上一位置' : '返回双语原段'}
+            >
+              <ChevronLeft size={15} aria-hidden />
+              {previous.paragraph === undefined ? '上一位置' : '返回双语'}
+            </button>
+          )}
           <select
             aria-label="切换阅读文献"
+            title={activePaper.title}
             value={activePaper.id}
             onChange={(event) => setActivePaperId(event.target.value)}
             className="min-h-9 min-w-0 max-w-[454px] flex-1 truncate rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
@@ -773,6 +965,23 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
             </button>
           )}
           <div className="sw-segmented">
+            {activePaper.hasBinary && (
+              <button
+                type="button"
+                aria-label="阅读提取正文"
+                className="sw-segmented-btn transcript-toggle"
+                data-active={viewMode === 'document' && textFirst && !evidence}
+                aria-pressed={viewMode === 'document' && textFirst && !evidence}
+                disabled={!currentPageObj?.text.trim()}
+                onClick={() => {
+                  readSource();
+                  setTextFirst(true);
+                  setEvidence(null);
+                }}
+              >
+                正文
+              </button>
+            )}
             <button
               type="button"
               aria-label="双语联动"
@@ -781,13 +990,17 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
               className="sw-segmented-btn"
               onClick={readParallel}
             >
-              双语联动
+              双语<span className="parallel-long-label">联动</span>
             </button>
             <button
               type="button"
-              data-active={viewMode === 'document'}
+              data-active={
+                viewMode === 'document' && (!activePaper.hasBinary || !textFirst || !!evidence)
+              }
               aria-label={activePaper.hasBinary ? '原件与行级高亮' : '原文与行级高亮'}
-              aria-pressed={viewMode === 'document'}
+              aria-pressed={
+                viewMode === 'document' && (!activePaper.hasBinary || !textFirst || !!evidence)
+              }
               className="sw-segmented-btn"
               onClick={readSource}
             >
@@ -860,6 +1073,8 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
 
       <div
         data-evidence={revealing}
+        data-document={activePaper.hasBinary && viewMode === 'document' && !revealing}
+        data-transcript={textFirst && !evidence && !!currentPageObj?.text.trim()}
         data-focus={focusMode}
         data-with-toc={effectiveShowToc}
         className="reader-layout grid grid-cols-1 items-start gap-3 [overflow-wrap:anywhere] @min-[900px]/reader:grid-cols-12"
@@ -874,9 +1089,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
               : '@min-[900px]/reader:col-span-12 @min-[1200px]/reader:col-span-9')
           }
         >
-          {effectiveShowToc && activePaper.outline.length > 0 && (
-            <ReaderChapters compact {...navigation} />
-          )}
+          {(!activePaper.hasBinary || viewMode === 'bilingual') && compactChapters}
           {loadingPages && (
             <p role="status" className="m-0 text-xs text-ink-2">
               正在加载文献原文…
@@ -889,44 +1102,55 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
           )}
           {viewMode === 'bilingual' ? (
             <>
-              {(!hasSamples || canTranslate || busy || completed > 0) && (
-                <div className="reader-translate flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={
-                      !canTranslate || busy || !paragraphs.length || completed === paragraphs.length
-                    }
-                    className={buttonClass}
-                    onClick={() =>
-                      void translateParagraphs(
-                        paragraphs.filter((block) => !translations[block.index]),
-                        true,
-                      )
-                    }
-                  >
-                    <Languages size={15} aria-hidden />
-                    {isDemo
-                      ? '翻译全部节选'
-                      : abstractOnly
-                        ? '翻译摘要'
-                        : completed > 0 && completed < paragraphs.length
-                          ? '继续全文翻译'
-                          : '全文翻译'}
-                  </button>
-                  {busy && (
+              <div className="reader-translate flex flex-wrap items-center gap-2">
+                {(!hasSamples || canTranslate || busy || completed > 0) && (
+                  <>
                     <button
                       type="button"
+                      disabled={
+                        !canTranslate ||
+                        busy ||
+                        !paragraphs.length ||
+                        completed === paragraphs.length
+                      }
                       className={buttonClass}
-                      onClick={() => documentController.current?.abort()}
+                      onClick={() =>
+                        void translateParagraphs(
+                          paragraphs.filter((block) => !translations[block.index]),
+                          true,
+                        )
+                      }
                     >
-                      停止翻译
+                      <Languages size={15} aria-hidden />
+                      {isDemo
+                        ? '翻译全部节选'
+                        : abstractOnly
+                          ? '翻译摘要'
+                          : completed > 0 && completed < paragraphs.length
+                            ? '继续全文翻译'
+                            : '全文翻译'}
                     </button>
-                  )}
-                  <span role="status" className="text-xs text-ink-2">
-                    模型已完成 {completed} / {paragraphs.length} 段
-                  </span>
-                </div>
-              )}
+                    {busy && (
+                      <button
+                        type="button"
+                        className={buttonClass}
+                        onClick={() => documentController.current?.abort()}
+                      >
+                        停止翻译
+                      </button>
+                    )}
+                    <span role="status" className="text-xs text-ink-2">
+                      模型已完成 {completed} / {paragraphs.length} 段
+                    </span>
+                  </>
+                )}
+                <ReaderExport
+                  paper={activePaper}
+                  paragraphs={paragraphs}
+                  translations={translations}
+                  samples={samples}
+                />
+              </div>
               {paragraphs.length > 0 && (canTranslate || completed > 0) && (
                 <progress
                   aria-label="段落翻译进度"
@@ -969,6 +1193,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                   const translated = translations[block.index];
                   const example = !translated && samples[block.index];
                   const inProgress = translating.includes(block.index);
+                  const failure = failures[block.index];
                   return (
                     <article
                       key={block.index}
@@ -981,6 +1206,18 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                       <div className="parallel-source">
                         <div className="parallel-label">
                           <span>{readingLabel(block.page)} · 原文</span>
+                          {activePaper.hasBinary && (
+                            <button
+                              type="button"
+                              className="reader-check-page"
+                              aria-label={
+                                '核对原页 · 第 ' + block.page + ' 页，段落 ' + (block.index + 1)
+                              }
+                              onClick={() => comparePage(block)}
+                            >
+                              <ScanText size={14} aria-hidden /> 核对原页
+                            </button>
+                          )}
                           {(translated || example) && (
                             <button
                               type="button"
@@ -1019,7 +1256,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                                 回到原文 ↑
                               </button>
                             )}
-                            {example && canTranslate && !inProgress && (
+                            {example && canTranslate && !inProgress && !failure && (
                               <button
                                 type="button"
                                 disabled={busy}
@@ -1029,6 +1266,18 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                               </button>
                             )}
                           </div>
+                          {failure && !inProgress && (
+                            <div role="status" className="reader-failure">
+                              <span>{failure}</span>
+                              <button
+                                type="button"
+                                disabled={busy || !canTranslate}
+                                onClick={() => void translateParagraphs([block], false)}
+                              >
+                                重试此段
+                              </button>
+                            </div>
+                          )}
                           {inProgress ? (
                             <span className="text-xs text-ink-3">正在翻译此段…</span>
                           ) : translated ? (
@@ -1036,14 +1285,16 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                           ) : example ? (
                             translatedParagraph(example, block)
                           ) : (
-                            <button
-                              type="button"
-                              className={buttonClass}
-                              disabled={busy || !canTranslate}
-                              onClick={() => void translateParagraphs([block], false)}
-                            >
-                              翻译此段
-                            </button>
+                            !failure && (
+                              <button
+                                type="button"
+                                className={buttonClass}
+                                disabled={busy || !canTranslate}
+                                onClick={() => void translateParagraphs([block], false)}
+                              >
+                                翻译此段
+                              </button>
+                            )
                           )}
                         </div>
                       )}
@@ -1105,69 +1356,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
             </>
           ) : (
             <>
-              <div className="reader-nav flex flex-wrap items-center gap-2">
-                <div className="reader-page-controls" role="group" aria-label="翻页">
-                  <button
-                    type="button"
-                    disabled={currentPage <= 1}
-                    onClick={() => jumpPage(currentPage - 1)}
-                    className={buttonClass}
-                    aria-label={isDemo ? '上一节' : '上一页'}
-                    aria-keyshortcuts="ArrowLeft"
-                    title={isDemo ? '上一节 (←)' : '上一页 (←)'}
-                  >
-                    <ChevronLeft size={17} aria-hidden />
-                    <span>{isDemo ? '上一节' : '上一页'}</span>
-                  </button>
-                  {activePaper.hasBinary && pageCount > 1 ? (
-                    <ReaderPageJump
-                      key={currentPage}
-                      page={currentPage}
-                      count={pageCount}
-                      onJump={(page) => {
-                        if (page !== currentPage) jumpPage(page);
-                        evidenceRef.current?.focus({ preventScroll: true });
-                      }}
-                    />
-                  ) : (
-                    <span className="text-xs text-ink-2">
-                      {readingLabel(currentPage)}
-                      {abstractOnly ? '' : ' / ' + pageCount}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    disabled={currentPage >= pageCount}
-                    onClick={() => jumpPage(currentPage + 1)}
-                    className={buttonClass}
-                    aria-label={isDemo ? '下一节' : '下一页'}
-                    aria-keyshortcuts="ArrowRight"
-                    title={isDemo ? '下一节 (→)' : '下一页 (→)'}
-                  >
-                    <span>{isDemo ? '下一节' : '下一页'}</span>
-                    <ChevronRight size={17} aria-hidden />
-                  </button>
-                </div>
-                {activePaper.hasBinary && (
-                  <div
-                    role="group"
-                    aria-label="PDF 缩放"
-                    className="reader-zoom flex flex-wrap gap-1 ml-auto"
-                  >
-                    {[1, 1.25, 1.5].map((scale) => (
-                      <button
-                        key={scale}
-                        type="button"
-                        aria-pressed={pdfScale === scale}
-                        onClick={() => setPdfScale(scale)}
-                        className={buttonClass}
-                      >
-                        {Math.round(scale * 100)}%
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+              {!activePaper.hasBinary && pageControls}
               {(evidence || currentPageObj || activePaper.hasBinary) && (
                 <div
                   className="reader-context reading-page"
@@ -1176,13 +1365,20 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                   aria-label={evidence ? '引用上下文' : '逐行文本'}
                   tabIndex={-1}
                 >
-                  <div className="reader-location" id={domId + '-source'}>
+                  <div
+                    className={
+                      activePaper.hasBinary && !revealing && !currentPageObj?.ocrStatus
+                        ? 'reader-location sr-only'
+                        : 'reader-location'
+                    }
+                    id={domId + '-source'}
+                  >
                     {evidence?.target.evidenceId != null ? (
                       <b className="evidence-index">E{evidence.target.evidenceId}</b>
                     ) : (
                       <ScanText aria-hidden="true" size={18} />
                     )}
-                    <strong>
+                    <strong className={activePaper.hasBinary ? 'sr-only' : undefined}>
                       {isDemo ? activePaper.title.replace(/^示例节选 · /, '') : activePaper.title}
                     </strong>
                     <span>{textOrigin(activePaper, currentPageObj)}</span>
@@ -1193,6 +1389,12 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                       </span>
                     )}
                   </div>
+                  {currentPageObj?.ocrStatus === 'low-quality' && currentPageObj.ocrDraft && (
+                    <details className="reader-ocr-draft">
+                      <summary>查看低质量 OCR 草稿 · 未纳入检索</summary>
+                      <p>{currentPageObj.ocrDraft}</p>
+                    </details>
+                  )}
                   {evidence && !highlightedLine && (
                     <p role="status" className="reader-caution">
                       已打开引用位置，未找到可高亮的匹配原文。
@@ -1216,10 +1418,22 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                       title={activePaper.title}
                       line={sourceLine}
                       scale={pdfScale}
+                      fullPage={!evidence}
+                      controls={
+                        <>
+                          {pageControls}
+                          {compactChapters}
+                        </>
+                      }
                     />
                   )}
                   {currentPageObj && (
-                    <div ref={paperTextRef} className="reader-lines">
+                    <div
+                      ref={paperTextRef}
+                      className="reader-lines"
+                      role="region"
+                      aria-label={textOrigin(activePaper, currentPageObj)}
+                    >
                       {currentPageObj.lines.map((line, index) => {
                         const hit =
                           highlightedLine?.page === currentPage &&
@@ -1233,7 +1447,25 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                             aria-describedby={hit ? domId + '-source' : undefined}
                             className="reader-line"
                           >
-                            <span aria-hidden="true">{index + 1}</span>
+                            <span>
+                              {activePaper.hasBinary &&
+                              !currentPageObj.ocrStatus &&
+                              line.str.trim() ? (
+                                <button
+                                  type="button"
+                                  title="在原页中定位此行"
+                                  aria-label={'在原页定位第 ' + (index + 1) + ' 行'}
+                                  onClick={() => {
+                                    rememberLocation();
+                                    openRow(currentPageObj, index);
+                                  }}
+                                >
+                                  {index + 1}
+                                </button>
+                              ) : (
+                                <span aria-hidden="true">{index + 1}</span>
+                              )}
+                            </span>
                             <span>
                               {hit && evidence && !approximate
                                 ? markExcerpt(line.str, evidence.target.snippet)

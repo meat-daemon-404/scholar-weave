@@ -146,34 +146,40 @@ export async function translateAcademicBlocks(
   return output;
 }
 
-// A reader owns one slot per independent operation (selection and document).
-// Never persist source text, credentials or results. Only interrupted work survives.
+// Interrupted paragraphs share a small in-memory budget. A successful retry
+// elsewhere must not discard the verified prefix of a longer paragraph.
 export function createTranslationSession(llmConfig: LlmConfig, serverLlm: ServerLlmStatus) {
-  let pending: {
-    text: string;
-    target: TranslationTarget | undefined;
-    translated: string[];
-  } | undefined;
+  const pending = new Map<string, string[]>();
 
   return async (
     text: string,
     { target, signal }: Pick<TranslationOptions, 'target' | 'signal'>,
   ): Promise<string> => {
     const parts = splitTranslationText(text);
-    const translated =
-      pending?.text === text && pending.target === target ? pending.translated : [];
-    pending = undefined;
+    const key = (target ?? 'auto') + ':' + text;
+    const translated = pending.get(key) ?? [];
+    pending.delete(key);
     try {
       for (let index = translated.length; index < parts.length; index++) {
         const part = parts[index]!;
-        const [result] = await translateAcademicBlocks([part], { llmConfig, serverLlm, target, signal });
+        const [result] = await translateAcademicBlocks([part], {
+          llmConfig,
+          serverLlm,
+          target,
+          signal,
+        });
         translated.push(result ?? part);
       }
     } catch (error) {
       // Only complete, placeholder-verified parts may be reused. Cap retained UTF-16 units.
-      const size = translated.reduce((sum, value) => sum + value.length, text.length);
+      const size = translated.reduce((sum, value) => sum + value.length, key.length);
       if (translated.length && size <= 65536) {
-        pending = { text, target, translated };
+        let remaining = 65536 - size;
+        for (const [oldKey, values] of [...pending].reverse()) {
+          remaining -= values.reduce((sum, value) => sum + value.length, oldKey.length);
+          if (remaining < 0) pending.delete(oldKey);
+        }
+        pending.set(key, translated);
       }
       throw error;
     }
@@ -191,12 +197,29 @@ export function splitTranslationText(text: string): string[] {
     start: match.index,
     end: match.index + match[0].length,
   }));
+  // PDF extraction can collapse the author list and the whole abstract into
+  // one citation paragraph. Split requests, never the citation coordinates.
+  const breaks = Array.from(
+    text.matchAll(
+      /\n(?=\s*(?:(?:abstract|摘要|key\s*words|关键词|references|参考文献)\s*[:：]?(?:\s|$)|\d+(?:\.\d+)*\s+[A-Z\p{Script=Han}]))/giu,
+    ),
+    (match) => match.index + 1,
+  );
   const parts: string[] = [];
   for (let start = 0; start < text.length;) {
     let end = Math.min(start + TRANSLATION_BATCH_SIZE, text.length);
-    if (end < text.length) {
-      const boundary = text.slice(start, end).search(/[。！？.!?\n](?=[^。！？.!?\n]{0,180}$)/);
+    const section = breaks.find((index) => index > start && index < end);
+    if (section) end = section;
+    else if (end < text.length) {
+      // Do not treat decimal points in measurements as sentence endings.
+      const sample = text.slice(start, end);
+      const boundary = sample.search(/(?:[。！？\n]|[.!?](?=\s))(?=[\s\S]{0,300}$)/u);
       if (boundary >= TRANSLATION_BATCH_SIZE / 2) end = start + boundary + 1;
+      else if (sample.lastIndexOf(' ') > TRANSLATION_BATCH_SIZE * 0.75)
+        end = start + sample.lastIndexOf(' ') + 1;
+      else if (/[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+    }
+    if (end < text.length) {
       const range = protectedRanges.find((range) => range.start < end && range.end > end);
       if (range) end = range.start > start ? range.start : range.end;
     }

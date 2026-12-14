@@ -6,11 +6,15 @@ import { tokenizeForSearch } from './rag-verify';
 import {
   collectGroundedDirections,
   matchCitationEvidence,
+  type BibliographyEntry,
   type CitationEvidence,
+  type CitationReview,
   type PaperStatement,
 } from './citation-evidence';
 
 export { citationArxivKey, inferCitationYear, normalizeArxivId } from './citation-evidence';
+export { getGraphPaperMetadata } from './citation-metadata';
+export type { CitationReview } from './citation-evidence';
 
 export interface GraphPaperNode {
   id: string;
@@ -19,6 +23,9 @@ export interface GraphPaperNode {
   arxivId?: string;
   doi?: string;
   bibliographicTitle?: string;
+  authors?: string[];
+  aliases?: string[];
+  shortTitle?: string;
   keywords: string[];
   cites: string[];
   abstract?: string;
@@ -30,6 +37,10 @@ export interface CitationGraphNode {
   title: string;
   year: number;
   arxivId?: string;
+  authors?: string[];
+  aliases?: string[];
+  shortTitle?: string;
+  bibliographicTitle?: string;
   inDegree: number;
   outDegree: number;
   centrality: number;
@@ -43,16 +54,20 @@ export interface CitationGraphResult {
   nodes: CitationGraphNode[];
   edges: Array<{ source: string; target: string; kind: 'cites'; evidence?: CitationEvidence }>;
   communities: Array<{ id: number; label: string; count: number }>;
+  pending: CitationReview[];
+  unmatched: Map<string, BibliographyEntry[]>;
   futureWorkBridges: Array<{
     paperA: string;
     paperB: string;
     sharedTerms: string[];
     proposal: string;
     evidence?: PaperStatement & { paperId: string };
+    sources?: Array<PaperStatement & { paperId: string }>;
   }>;
   followUpEvidence: Array<{
     direction: PaperStatement & { paperId: string };
     finding: PaperStatement & { paperId: string };
+    sources: Array<PaperStatement & { paperId: string }>;
   }>;
   surveyOutline: string[];
 }
@@ -117,18 +132,37 @@ export function layoutCitationNodes(nodes: CitationGraphNode[]) {
 }
 
 function classifyCommunity(node: GraphPaperNode): { id: number; label: string } {
-  const bag = `${node.title} ${node.keywords.join(' ')} ${node.abstract ?? ''}`.toLowerCase();
-  if (/optic|laser|photon|wave|physics|science|material|molecule|protein/.test(bag)) {
-    return { id: 2, label: '光学与科学计算' };
-  }
-  if (/diffusion|vision|vit|image|video|multimodal|clip|ocr/.test(bag)) {
-    return { id: 1, label: '视觉与多模态生成' };
-  }
-  if (/rag|retriev|agent|tool|hallucinat|verif|graph|citation|memory/.test(bag)) {
-    return { id: 3, label: '检索增强与智能体' };
-  }
-  if (/\b(?:language model|llm|attention|transformer|bert|gpt)\b/.test(bag)) {
-    return { id: 0, label: '注意力与语言模型' };
+  // Prioritize title terms. Author affiliations such as Computer Science
+  // and substrings such as "rag" in "average" are not subject signals.
+  for (const bag of [
+    node.bibliographicTitle || node.title,
+    node.keywords.join(' '),
+    node.abstract ?? '',
+  ]) {
+    if (
+      /\b(?:optics?|optical|lasers?|photons?|photonic|physics|molecules?|proteins?)\b|光学|光子|激光|物理/i.test(
+        bag,
+      )
+    )
+      return { id: 2, label: '光学与科学计算' };
+    if (
+      /\b(?:diffusion|vision|visual|vit|images?|video|multimodal|clip|ocr)\b|视觉|图像|多模态/i.test(
+        bag,
+      )
+    )
+      return { id: 1, label: '视觉与多模态生成' };
+    if (
+      /\b(?:rag|retrieval|retrieving|agents?|tools?|hallucinations?|graphs?|citations?)\b|检索|智能体|知识图谱/i.test(
+        bag,
+      )
+    )
+      return { id: 3, label: '检索增强与智能体' };
+    if (
+      /\b(?:language (?:models?|modeling|representations?|understanding|generation)|llms?|nlp|attention|transformers?|\w*bert\w*|gpt|machine translation|word representations?|sequence[- ]to[- ]sequence|text encoders?)\b|语言模型|注意力|机器翻译/i.test(
+        bag,
+      )
+    )
+      return { id: 0, label: '注意力与语言模型' };
   }
   return { id: 4, label: '其他主题' };
 }
@@ -175,12 +209,15 @@ function computePageRank(
 }
 
 /** 构建局域引用图谱 + PageRank + 社区聚类 + Swanson Future Work 桥接点 */
-export function buildCitationGraph(papers: GraphPaperNode[]): CitationGraphResult {
+export function buildCitationGraph(
+  papers: GraphPaperNode[],
+  confirmed: CitationReview[] = [],
+): CitationGraphResult {
   const idSet = new Set(papers.map((p) => p.id));
   const inDeg = new Map<string, number>();
   const outDeg = new Map<string, number>();
   const edges: CitationGraphResult['edges'] = [];
-  const { citations, bodyById } = matchCitationEvidence(papers);
+  const { citations, bodyById, pending, unmatched } = matchCitationEvidence(papers, confirmed);
 
   for (const p of papers) {
     inDeg.set(p.id, 0);
@@ -222,6 +259,10 @@ export function buildCitationGraph(papers: GraphPaperNode[]): CitationGraphResul
       title: p.title,
       year: p.year,
       arxivId: p.arxivId,
+      bibliographicTitle: p.bibliographicTitle,
+      shortTitle: p.shortTitle,
+      aliases: p.aliases,
+      authors: p.authors,
       inDegree: ind,
       outDegree: outd,
       centrality: Number(((ind * 1.5 + outd) / (maxDeg * 1.5)).toFixed(3)),
@@ -285,19 +326,21 @@ export function buildCitationGraph(papers: GraphPaperNode[]): CitationGraphResul
     ? rankedBridges.map((item) => item.bridge)
     : directions
         .filter((item) => !item.later)
-        .map(({ paper, page, snippet, terms }) => ({
+        .map(({ paper, page, snippet, terms, sources }) => ({
           paperA: paper.title,
           paperB: '',
           sharedTerms: terms,
           proposal: `《${paper.title}》第 ${page} 页提出的候选方向：“${snippet}”`,
           evidence: { paperId: paper.id, page, snippet },
+          sources,
         }));
-  const followUpEvidence = directions.flatMap(({ paper, page, snippet, later }) =>
+  const followUpEvidence = directions.flatMap(({ paper, page, snippet, later, sources }) =>
     later
       ? [
           {
             direction: { paperId: paper.id, page, snippet },
             finding: { paperId: later.paper.id, page: later.page, snippet: later.snippet },
+            sources,
           },
         ]
       : [],
@@ -319,8 +362,10 @@ export function buildCitationGraph(papers: GraphPaperNode[]): CitationGraphResul
   return {
     nodes,
     edges,
+    pending,
+    unmatched,
     communities,
-    futureWorkBridges: futureWorkBridges.slice(0, 5),
+    futureWorkBridges: demoGraph ? futureWorkBridges.slice(0, 5) : futureWorkBridges,
     followUpEvidence,
     surveyOutline,
   };

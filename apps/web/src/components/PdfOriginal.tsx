@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
 } from 'react';
 import type { PageViewport, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
@@ -77,9 +78,11 @@ interface Props {
   title: string;
   line: ReturnType<typeof originalLine>;
   scale: number;
+  controls?: ReactNode;
+  fullPage?: boolean;
 }
 
-export function PdfOriginal({ source, page, title, line, scale }: Props) {
+export function PdfOriginal({ source, page, title, line, scale, controls, fullPage }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const preview = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -164,31 +167,46 @@ export function PdfOriginal({ source, page, title, line, scale }: Props) {
   }
 
   const focusWidth = box ? Math.min(2.4, Math.max(1, 0.9 / box.width)) : 1;
-  const inlineWidth = focusWidth * scale * 100 + '%';
+  const inlineWidth = (fullPage ? 1 : focusWidth) * scale * 100 + '%';
   const fullWidth =
     whole && viewport
       ? 'min(100%, ' + viewport.width / viewport.height + ' * 100cqh)'
       : 'min(' + zoom * 100 + '%, ' + Math.round(1120 * zoom) + 'px)';
 
   return (
-    <div className="reader-canvas" data-lens={!!line && (!render || !!box) && !problem}>
+    <div
+      className="reader-canvas"
+      data-lens={!fullPage && !!line && (!render || !!box) && !problem}
+    >
       <div className="pdf-info">
-        <span role="status">
+        {controls}
+        <span role="status" className={viewport && !problem ? 'sr-only' : 'pdf-message'}>
           {problem ||
             (viewport && doc
               ? 'PDF 原件渲染就绪 · 第 ' + page + ' / ' + doc.numPages + ' 页'
               : '正在打开 PDF 第 ' + page + ' 页…')}
         </span>
         {box && (
-          <button type="button" onClick={() => centre(preview.current)}>
+          <button
+            type="button"
+            aria-label="回到高亮"
+            title="回到高亮"
+            onClick={() => centre(preview.current)}
+          >
             <Crosshair size={14} />
-            回到高亮
+            <span>回到高亮</span>
           </button>
         )}
         {viewport && (
-          <button type="button" onClick={expand} aria-haspopup="dialog">
+          <button
+            type="button"
+            aria-label="放大原页"
+            title="放大原页"
+            onClick={expand}
+            aria-haspopup="dialog"
+          >
             <Maximize2 size={14} />
-            放大原页
+            <span>放大原页</span>
           </button>
         )}
       </div>

@@ -733,6 +733,17 @@ function boundUnits(text: string, num: string): string[] {
   const units: string[] = [];
   for (const match of text.matchAll(values)) {
     const after = text.slice(match.index + num.length);
+    // A hidden dimension of 512 cannot support 512 TPUs. Normalize the
+    // classifier and number separately from the device and optional model.
+    const device = after.match(
+      /^\s*(?:块|张|台|个|颗|枚|片)?\s*(?:NVIDIA\s+)?(?:([A-Z]+\d+[A-Z0-9-]*)\s*)?(GPU|TPU|CPU)s?\b/i,
+    );
+    if (device) {
+      const kind = device[2]!.toLowerCase();
+      units.push(kind);
+      if (device[1]) units.push(kind + '-' + device[1].toLowerCase());
+      continue;
+    }
     const unit = after
       .match(
         /^\s*(毫秒|秒|分钟|小时|天|千克|公斤|个果实|枚果实|(?:milliseconds|seconds|ms|min|s|kg|mg|km|cm|mm|g|m|gb|mb|days?|hours?|fruits?|gpu[s]?|tpu[s]?|bleu)\b|%)/i,
@@ -1123,7 +1134,14 @@ export function extractPremiseClaims(goal: string): string | undefined {
       scrubbed,
     );
 
-  if (hasSignificantMetricNumber || hasUnitBoundSingleDigit) return trimmed;
+  if (
+    hasSignificantMetricNumber ||
+    hasUnitBoundSingleDigit ||
+    /(?<![\d.])\d\s*(?:块|张|台|个|颗|枚|片)?\s*(?:NVIDIA\s+)?(?:[A-Z]+\d+[A-Z0-9-]*\s*)?(?:GPU|TPU|CPU)s?\b/i.test(
+      trimmed,
+    )
+  )
+    return trimmed;
   if (/\bbleu\b/i.test(scrubbed)) {
     for (const m of scrubbed.matchAll(SINGLE_DIGIT)) {
       if (boundUnits(scrubbed, m[0]).includes('bleu')) return trimmed;

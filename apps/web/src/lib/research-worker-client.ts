@@ -13,7 +13,12 @@ import {
   type DuplicateMatch,
   type PaperInput,
 } from '@scholarweave/research-engine';
-import { parsePdfBuffer, type ParsePdfOptions, type ParsedPdfDocument } from './pdf-parser';
+import {
+  deferSparsePages,
+  parsePdfBuffer,
+  type ParsePdfOptions,
+  type ParsedPdfDocument,
+} from './pdf-parser';
 import type {
   AnalyzePaperWorkerResult,
   WorkerRequestMessage,
@@ -161,6 +166,7 @@ export async function parsePdfInWorker(
     if (
       opts.enableOcr !== false &&
       typeof document !== 'undefined' &&
+      !(opts.deferSparseOcr && deferSparsePages(parsed.pages)) &&
       parsed.pages.some((page) => page.text.trim().length < 20)
     ) {
       return parsePdfBuffer(rawBuf, {

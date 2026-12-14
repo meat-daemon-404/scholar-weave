@@ -1,8 +1,19 @@
 import { versionRanges, type Change } from '../lib/version-ranges';
 import { Fragment, useMemo, useState } from 'react';
-import { ArrowUpRight, ChevronDown, GitCompareArrows, Search } from 'lucide-react';
+import {
+  ArrowRight,
+  ArrowUpRight,
+  ChevronDown,
+  GitCompareArrows,
+  Search,
+  TriangleAlert,
+} from 'lucide-react';
 import { useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
-import type { comparePaperVersions } from '@scholarweave/research-engine';
+import {
+  parseArxivId,
+  type comparePaperVersions,
+  type TableChange,
+} from '@scholarweave/research-engine';
 
 type Difference = ReturnType<typeof comparePaperVersions>;
 const kinds = { modified: '修订', added: '新增', removed: '删除', same: '一致' };
@@ -160,8 +171,8 @@ function VersionRow({
         : { left: [], right: [] },
     [h],
   );
-  const [open, setOpen] = useState<{ row: typeof h; query: string } | null>(null);
-  const expanded = open?.row === h && open.query === query;
+  const [open, setOpen] = useState<string | null>(null);
+  const expanded = open === query;
   const modified = h.kind === 'modified';
   const a = highlighted(
     modified ? (h.v1Text ?? '') : (h.v2Text ?? h.v1Text ?? ''),
@@ -187,7 +198,7 @@ function VersionRow({
               type="button"
               className="version-expand"
               aria-expanded={expanded}
-              onClick={() => setOpen(expanded ? null : { row: h, query })}
+              onClick={() => setOpen(expanded ? null : query)}
             >
               <ChevronDown size={14} aria-hidden />
               {expanded ? '收起整段' : '展开整段'}
@@ -233,6 +244,81 @@ function VersionRow({
   );
 }
 
+function VersionMeasures({
+  changes,
+  paperA,
+  paperB,
+}: {
+  changes: TableChange[];
+  paperA: WorkspacePaper;
+  paperB: WorkspacePaper;
+}) {
+  const { openCitationInReader } = useStudioUi();
+  const [limit, setLimit] = useState(1);
+  function label(paper: WorkspacePaper, side: string) {
+    const version = parseArxivId(paper.arxivId)?.version;
+    return version ? side + ' · v' + version : side;
+  }
+  function value(cell: TableChange['a'], paper: WorkspacePaper, side: string) {
+    return (
+      <button
+        type="button"
+        data-reader-return="版本对比"
+        aria-label={label(paper, side) + '，' + cell.value + '，查看第 ' + cell.page + ' 页原表'}
+        onClick={() =>
+          openCitationInReader({ paperId: paper.id, page: cell.page, snippet: cell.line })
+        }
+      >
+        <strong>{cell.value}</strong>
+        <small>
+          {label(paper, side)} · 第 {cell.page} 页 <ArrowUpRight size={12} aria-hidden />
+        </small>
+      </button>
+    );
+  }
+  return (
+    <section className="version-results" aria-label="同表数值变化">
+      {changes.slice(0, limit).map(({ a, b, mentions }, i) => (
+        <article className="version-measure" key={i}>
+          <header>
+            <span>
+              同表数值变化 · {a.table.replace(/^Table\s*/i, '表 ')} · {a.column}
+            </span>
+            <h3>{a.row}</h3>
+          </header>
+          <div className="version-values">
+            {value(a, paperA, 'A')}
+            <ArrowRight size={18} aria-hidden />
+            {value(b, paperB, 'B')}
+          </div>
+          {mentions.map(({ paperId, value, page, line }) => (
+            <button
+              key={paperId}
+              className="version-residue"
+              data-reader-return="版本对比"
+              type="button"
+              title={line}
+              onClick={() => openCitationInReader({ paperId, page, snippet: line })}
+            >
+              <TriangleAlert size={15} aria-hidden />
+              <span>
+                {paperId === paperA.id ? label(paperA, 'A') : label(paperB, 'B')} 正文也出现{' '}
+                <strong>{value}</strong>，请核对语境
+              </span>
+              第 {page} 页 <ArrowUpRight size={13} aria-hidden />
+            </button>
+          ))}
+        </article>
+      ))}
+      {limit < changes.length && (
+        <button type="button" className="version-more" onClick={() => setLimit(limit + 10)}>
+          继续查看其他 {changes.length - limit} 处数值变化
+        </button>
+      )}
+    </section>
+  );
+}
+
 export function VersionComparison({
   result,
   paperA,
@@ -245,8 +331,33 @@ export function VersionComparison({
   const demo = paperA.source === 'demo' || paperB.source === 'demo';
   const keepA = result.recommendedKeepId === paperA.id;
   const keep = keepA ? paperA : paperB;
-  const recommendation = (keepA ? 'A · ' : 'B · ') + keep.title.replace(/^示例节选 · /, '');
-  const [filter, setFilter] = useState<Kind | 'all'>('all');
+  const other = keepA ? paperB : paperA;
+  const version = parseArxivId(keep.arxivId)?.version;
+  const otherVersion = parseArxivId(other.arxivId)?.version;
+  const recommendation =
+    (keepA ? 'A · ' : 'B · ') + (version ? 'v' + version : keep.title.replace(/^示例节选 · /, ''));
+  const reason =
+    keep.hasBinary !== other.hasBinary
+      ? '含 PDF 原件'
+      : result.baseArxivId && version && otherVersion && version > otherVersion
+        ? '同一 arXiv 编号，版本较新'
+        : (keep.fingerprint?.textLength ?? keep.text.length) >
+            (other.fingerprint?.textLength ?? other.text.length)
+          ? '提取的文字更多'
+          : '';
+  // Added/removed follow the physical document while A/B labels reverse.
+  const [selection, setSelection] = useState<{ kind: Kind | 'all'; base: string }>({
+    kind: 'all',
+    base: paperA.id,
+  });
+  const filter =
+    selection.base === paperA.id
+      ? selection.kind
+      : selection.kind === 'added'
+        ? 'removed'
+        : selection.kind === 'removed'
+          ? 'added'
+          : selection.kind;
   const [count, setCount] = useState(30);
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
@@ -257,16 +368,18 @@ export function VersionComparison({
     removed: summary.removedParagraphs,
     same: summary.unchangedParagraphs,
   };
-  const visible = hunks.filter(
-    (h) =>
-      (filter === 'all' || h.kind === filter) &&
-      (!query ||
-        [h.section === 'Front Matter' ? '文献开头' : h.section, h.v1Text, h.v2Text].some((text) =>
-          text?.toLowerCase().includes(query),
-        )),
-  );
+  const visible = hunks
+    .map((h, index) => ({ h, index }))
+    .filter(
+      ({ h }) =>
+        (filter === 'all' || h.kind === filter) &&
+        (!query ||
+          [h.section === 'Front Matter' ? '文献开头' : h.section, h.v1Text, h.v2Text].some((text) =>
+            text?.toLowerCase().includes(query),
+          )),
+    );
   function choose(kind: Kind | 'all') {
-    setFilter(kind);
+    setSelection({ kind, base: paperA.id });
     setCount(30);
   }
   return (
@@ -282,7 +395,13 @@ export function VersionComparison({
             {result.baseArxivId ? 'arXiv ' + result.baseArxivId + ' · ' : ''}
             {isSameWork ? (
               <>
-                建议保留 <strong>{recommendation}</strong>
+                {reason ? (
+                  <>
+                    建议保留 <strong>{recommendation}</strong>，{reason}
+                  </>
+                ) : (
+                  '暂无明确保留依据，可先保留两份'
+                )}
               </>
             ) : (
               '未判为同一研究，保留两篇文献。'
@@ -299,8 +418,12 @@ export function VersionComparison({
           </div>
         )}
       </div>
+      {!!result.tableChanges?.length && (
+        <VersionMeasures changes={result.tableChanges} paperA={paperA} paperB={paperB} />
+      )}
       {hunks.length > 0 && (
         <>
+          {!!result.tableChanges?.length && <h3 className="version-full">全文差异</h3>}
           {!demo && (
             <p className="version-note">
               按提取文本对比，分页和换行可能影响结果。点 A、B 页码核对原文。
@@ -350,8 +473,8 @@ export function VersionComparison({
           {!visible.length && (
             <p className="version-empty">当前筛选下没有匹配段落，请更换关键词或筛选类型。</p>
           )}
-          {visible.slice(0, count).map((h, i) => (
-            <VersionRow key={i} h={h} query={query} paperA={paperA} paperB={paperB} />
+          {visible.slice(0, count).map(({ h, index }) => (
+            <VersionRow key={index} h={h} query={query} paperA={paperA} paperB={paperB} />
           ))}
           {count < visible.length && (
             <button className="version-more" type="button" onClick={() => setCount((n) => n + 30)}>

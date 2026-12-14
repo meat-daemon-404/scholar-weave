@@ -1,4 +1,4 @@
-import { parseArxivId } from '@scholarweave/research-engine';
+import { getGraphPaperMetadata, parseArxivId } from '@scholarweave/research-engine';
 import { parsePdfInWorker } from './research-worker-client';
 import type { LibraryContextValue } from './workspace-store';
 
@@ -12,6 +12,7 @@ export async function importLocalPaper(
     label: file.name,
     maxPages: 600,
     enableOcr: true,
+    deferSparseOcr: true,
     onProgress,
   });
   const cleanTitle = file.name.replace(/\.pdf$/i, '');
@@ -25,6 +26,12 @@ export async function importLocalPaper(
   const arxivId = arxiv
     ? arxiv.base + (arxiv.version !== null ? 'v' + arxiv.version : '')
     : undefined;
+  const metadata = getGraphPaperMetadata({ title: cleanTitle, text: parsed.fullText, arxivId });
+  // Keep a filename when a short document has no identifiable title block.
+  const title =
+    metadata.abstract || metadata.authors.length || /^(?:title|标题)\s*[:：]/im.test(header ?? '')
+      ? metadata.title.trim() || cleanTitle
+      : cleanTitle;
   const result = await addPaper(
     {
       id:
@@ -35,7 +42,7 @@ export async function importLocalPaper(
           .slice(0, 100) +
         '-' +
         crypto.randomUUID(),
-      title: cleanTitle,
+      title,
       arxivId,
       pageCount: parsed.numPages,
       text: parsed.fullText,
@@ -52,6 +59,10 @@ export async function importLocalPaper(
     (p) => p.ocrStatus === 'failed' || p.ocrStatus === 'empty',
   ).length;
   const summary = [
+    parsed.pages.some((p) => p.ocrStatus === 'pending') ? '正文已可阅读，低文本页在后台检查' : '',
+    parsed.pages.some((p) => p.ocrStatus === 'low-quality')
+      ? '部分扫描页识别质量较低，已留作草稿，请在「扫描件 OCR」核对'
+      : '',
     parsed.pages.length < parsed.numPages ? '仅索引前 ' + parsed.pages.length + ' 页' : '',
     failed ? failed + ' 页没有可用识别结果，可在「扫描件 OCR」中查看并重试' : '',
   ]

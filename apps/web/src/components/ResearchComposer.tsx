@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
   Brain,
@@ -19,6 +19,7 @@ import type { ResearchChat } from '../lib/use-research-chat';
 import type { PaperImports } from '../lib/use-paper-imports';
 
 interface ComposerProps {
+  scanAction?: ReactNode;
   chat: ResearchChat;
   upload: PaperImports;
   attach: () => void;
@@ -150,7 +151,14 @@ function SourcePicker({ chooseSources }: { chooseSources: () => void }) {
   );
 }
 
-export function ResearchComposer({ chat, upload, attach, ask, chooseSources }: ComposerProps) {
+export function ResearchComposer({
+  chat,
+  upload,
+  attach,
+  ask,
+  chooseSources,
+  scanAction,
+}: ComposerProps) {
   const shelf = useShelf();
   const empty = !chat.turns.length;
   return (
@@ -244,6 +252,7 @@ export function ResearchComposer({ chat, upload, attach, ask, chooseSources }: C
           <Layers size={16} />
           <span>记忆</span>
         </button>
+        {scanAction}
         {!empty && (
           <button type="button" aria-label="新对话" title="新对话" onClick={chat.reset}>
             <MessageSquarePlus size={17} />

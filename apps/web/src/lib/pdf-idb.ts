@@ -218,11 +218,15 @@ export const deletePaperBinary = deletePdfBinary;
 export async function savePaperColdHot<T extends { id: string }>(
   paper: T,
   binary?: ArrayBuffer,
+  ifCurrent?: { addedAt: string },
 ): Promise<void> {
   const { meta, cold } = splitColdHotRecord(paper.id, paper as unknown as Record<string, unknown>);
-  touchPagesLru(paper.id, cold);
+  const writable = (stored?: StoredMetaEnvelope) =>
+    !ifCurrent || (stored?.addedAt === ifCurrent.addedAt && !stored.archived);
 
   if (!hasIndexedDb()) {
+    if (!writable(metaMemoryFallback.get(paper.id))) return;
+    touchPagesLru(paper.id, cold);
     metaMemoryFallback.set(paper.id, meta);
     pagesMemoryFallback.set(paper.id, cold);
     if (binary) {
@@ -238,12 +242,26 @@ export async function savePaperColdHot<T extends { id: string }>(
       : [META_STORE, PAGES_STORE];
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(storeNames, 'readwrite');
-      tx.objectStore(META_STORE).put(meta, paper.id);
-      tx.objectStore(PAGES_STORE).put(cold, paper.id);
-      if (binary) {
-        tx.objectStore(BINARIES_STORE).put(binary, paper.id);
+      let saved = false;
+      const put = () => {
+        saved = true;
+        tx.objectStore(META_STORE).put(meta, paper.id);
+        tx.objectStore(PAGES_STORE).put(cold, paper.id);
+        if (binary) tx.objectStore(BINARIES_STORE).put(binary, paper.id);
+      };
+      if (ifCurrent) {
+        // A background scan must never resurrect a deleted or superseded import.
+        const request = tx.objectStore(META_STORE).get(paper.id);
+        request.onsuccess = () => {
+          if (writable(request.result)) put();
+        };
+      } else {
+        put();
       }
-      tx.oncomplete = () => resolve();
+      tx.oncomplete = () => {
+        if (saved) touchPagesLru(paper.id, cold);
+        resolve();
+      };
       tx.onerror = () => reject(tx.error ?? new Error('IndexedDB cold/hot put failed'));
       // Quota can run out at commit, after every put succeeded and without an error event.
       tx.onabort = () => reject(tx.error ?? new Error('IndexedDB cold/hot commit aborted'));

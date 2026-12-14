@@ -23,7 +23,14 @@ export default defineConfig({
         server.middlewares.use('/ocr/', (req, res, next) => {
           const file = ocrFiles.find(({ name }) => req.url === '/' + name);
           if (!file) return next();
-          res.setHeader('Content-Type', file.name === 'LICENSE' ? 'text/plain' : 'text/javascript');
+          res.setHeader(
+            'Content-Type',
+            file.name.endsWith('.gz')
+              ? 'application/gzip'
+              : file.name === 'LICENSE'
+                ? 'text/plain'
+                : 'text/javascript',
+          );
           res.end(file.read());
         });
       },

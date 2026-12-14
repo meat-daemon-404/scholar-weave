@@ -1,3 +1,4 @@
+import type { EvidenceNote } from '../lib/inspect-paper';
 import {
   Activity,
   lazy,
@@ -102,11 +103,12 @@ interface ReaderOrigin {
 }
 
 interface StudioProps {
+  note?: EvidenceNote;
   attachedCsv: CsvAttachment | null;
   setAttachedCsv: (csv: CsvAttachment | null) => void;
   setInput: Dispatch<SetStateAction<string>>;
 }
-export function StudioPane({ attachedCsv, setAttachedCsv, setInput }: StudioProps) {
+export function StudioPane({ note, attachedCsv, setAttachedCsv, setInput }: StudioProps) {
   const { studioTab, setStudioTab, studioExpanded, setStudioExpanded } = useStudioUi();
   const { papers, activePaper } = useLibrary();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -247,7 +249,7 @@ export function StudioPane({ attachedCsv, setAttachedCsv, setInput }: StudioProp
         <LazyDiscoveryGraphPage />
       </VisitedTool>
       <VisitedTool name="viz" active={studioTab === 'viz'}>
-        <LazyCopilotVizPage attachedCsv={attachedCsv} onCsvChange={setAttachedCsv} />
+        <LazyCopilotVizPage note={note} attachedCsv={attachedCsv} onCsvChange={setAttachedCsv} />
       </VisitedTool>
       <VisitedTool name="dedup" active={studioTab === 'dedup'}>
         <LazyIngestDedupPage

@@ -22,7 +22,7 @@ import {
   DEMO_GRAPH_PAPERS,
   buildCitationGraph,
   citationArxivKey,
-  extractPaperMetadata,
+  getGraphPaperMetadata,
   findRepositoryUrl,
   findShortestCitationPath,
   generateGroundedSurvey,
@@ -35,6 +35,7 @@ import {
   type GraphPaperNode,
   type CitationGraphNode,
   type CitationGraphResult,
+  type CitationReview,
   type RecommendedArxivPaper,
 } from '@scholarweave/research-engine';
 import { useShelf } from '../lib/shelf';
@@ -60,8 +61,8 @@ const COMMUNITY_COLORS: Record<number, string> = {
   4: '#57637c',
 };
 
-// The built-in corpus has stable short identifiers. Never infer aliases for
-// imported titles, even if an imported paper happens to use the same ID.
+// The built-in corpus has stable short identifiers. Imported labels must
+// come from that paper, never from the example IDs.
 const EXAMPLE_LABELS: Record<string, string> = {
   'mcculloch-1943': 'McCulloch',
   'lecun-1998': 'LeCun',
@@ -90,6 +91,52 @@ const EXAMPLE_LABELS: Record<string, string> = {
 const WATCH_INTERVAL_MS = 11 * 60_000;
 const FEEDBACK_KEY = 'sw-arxiv-discovery-feedback-v1';
 const ACTION = 'sw-net-button';
+
+function paperLabel(paper: CitationGraphNode, example: boolean) {
+  return (example ? EXAMPLE_LABELS[paper.id] : paper.shortTitle) || paper.title;
+}
+
+function searchKey(text: string) {
+  return text
+    .normalize('NFKD')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function graphSearch(nodes: CitationGraphNode[], search: string, example: boolean) {
+  const query = searchKey(search);
+  const exact = new Set<string>();
+  const partial = new Set<string>();
+  if (!query) return exact;
+  for (const node of nodes) {
+    const fields = [
+      node.title,
+      node.bibliographicTitle,
+      paperLabel(node, example),
+      node.arxivId,
+      node.arxivId && 'arXiv:' + node.arxivId,
+      ...(node.aliases ?? []),
+      ...(node.authors ?? []),
+      node.year ? String(node.year) : '',
+      node.communityLabel,
+    ];
+    for (const field of fields) {
+      if (!field) continue;
+      const value = searchKey(field);
+      if (value === query) exact.add(node.id);
+      if (value.includes(query)) partial.add(node.id);
+    }
+  }
+  // Enter on an exact short name must not jump to another paper mentioning it.
+  return exact.size ? exact : partial;
+}
+
+function matchLabel(evidence: NonNullable<CitationGraphResult['edges'][number]['evidence']>) {
+  if (evidence.method === 'manual') return '人工确认';
+  if (evidence.method === 'doi') return 'DOI 匹配';
+  if (evidence.method === 'arxiv') return 'arXiv 匹配';
+  return evidence.corroborated ? '题名、作者与年份相符' : '题名匹配';
+}
 
 function readFeedback(): ArxivFeedback[] {
   try {
@@ -225,8 +272,7 @@ function CitationCanvas({
         ? 'transformer-2017'
         : 'mcculloch-1943'
       : '';
-  const captionFor = (paper: CitationGraphNode) =>
-    (example && EXAMPLE_LABELS[paper.id]) || paper.title;
+  const captionFor = (paper: CitationGraphNode) => paperLabel(paper, example);
   const viewport = useRef<HTMLDivElement>(null);
   const layout = useMemo(() => layoutCitationNodes(nodes), [nodes]);
   const [size, setSize] = useState({ width: layout.width, height: layout.height });
@@ -360,7 +406,7 @@ function CitationCanvas({
               const next = ids[(ids.indexOf(selected.id) + 1) % ids.length];
               if (next) onSelect(next);
             }}
-            placeholder="定位标题、年份或社区"
+            placeholder="查题名、简称、作者或编号"
           />
           {hasSearch && (
             <>
@@ -509,7 +555,17 @@ function CitationCanvas({
                   strokeWidth={
                     currentLink ? 3.4 : kind === 'path' ? 2.6 : kind === 'link' ? 1.9 : 1.3
                   }
-                  opacity={kind === 'edge' ? (path ? 0.2 : network ? 0.55 : 0.72) : 1}
+                  opacity={
+                    kind === 'edge'
+                      ? path
+                        ? 0.16
+                        : network
+                          ? edges.length > 40
+                            ? 0.3
+                            : 0.55
+                          : 0.72
+                      : 1
+                  }
                   markerEnd={`url(#cite-${kind})`}
                 />
               );
@@ -524,7 +580,7 @@ function CitationCanvas({
               const caption = captionFor(node);
               // Budget for emphasized Latin aliases at the narrow pane's 11px size.
               // Use the actual slot; a taller pane can change the number of columns.
-              const tightAlias = example && network && pos.labelWidth < caption.length * 5.8;
+              const tightAlias = network && pos.labelWidth < caption.length * 5.8;
               const atHop = hop?.from === node.id || hop?.to === node.id;
               const color = ORBIT_COLORS[node.community] ?? ORBIT_COLORS[4];
               const neighbor = !path && links.has(node.id);
@@ -653,6 +709,7 @@ function CitationCanvas({
             <strong>{preview.title}</strong>
             <span>
               {preview.year || '年份未知'} · {preview.communityLabel}
+              {preview.arxivId && ' · ' + preview.arxivId}
             </span>
             <span>
               被引用 {preview.inDegree} · 引用了 {preview.outDegree} · PageRank {preview.pageRank}
@@ -823,6 +880,7 @@ export function DiscoveryGraphPage() {
   const [requestedCommunity, setCommunityFilter] = useState<number | 'all'>('all');
   const [nodeSearch, setNodeSearch] = useState('');
   const [showSurvey, setShowSurvey] = useState(false);
+  const [confirmed, setConfirmed] = useState<CitationReview[]>([]);
   const [copyStatus, setCopyStatus] = useState('');
   const [liveCandidates, setLiveCandidates] = useState<ArxivCandidate[]>([]);
   const [arxivStatus, setArxivStatus] = useState('输入研究关键词检索 arXiv。');
@@ -871,33 +929,36 @@ export function DiscoveryGraphPage() {
     if (scanning) return [];
     return realPapers.map((p) => {
       const text = p.pages?.length ? p.text : (coldText?.[p.id] ?? (p.hasBinary ? '' : p.text));
-      const explicitTitle = text.slice(0, 1000).match(/^\s*(?:title|标题)\s*[:：]\s*(.+)$/im)?.[1];
-      const bibliographicTitle =
-        explicitTitle ??
-        (p.source === 'upload' && /\n/.test(text)
-          ? extractPaperMetadata(text, p.title, p.arxivId).title
-          : undefined);
+      const metadata = getGraphPaperMetadata({ title: p.title, text, arxivId: p.arxivId });
       return {
         id: p.id,
-        title: p.title,
-        bibliographicTitle,
+        ...metadata,
+        bibliographicTitle:
+          p.source === 'upload' && /\n/.test(text) ? metadata.bibliographicTitle : p.title,
         year:
           p.source === 'arxiv'
             ? (p.year ?? inferCitationYear(text, p.arxivId))
             : inferCitationYear(text, p.arxivId),
         arxivId: p.arxivId,
-        keywords: p.title
+        keywords: metadata.title
           .split(/[\s:_-]+/)
           .filter((w) => w.length >= 3)
           .slice(0, 5),
         cites: [],
-        abstract: p.text.slice(0, 300),
         text,
       };
     });
   }, [showDemo, scanning, realPapers, coldText]);
 
-  const graph = useMemo(() => buildCitationGraph(graphPapers), [graphPapers]);
+  const graph = useMemo(() => buildCitationGraph(graphPapers, confirmed), [graphPapers, confirmed]);
+  const ranked = useMemo(
+    () =>
+      graph.nodes
+        .filter((node) => node.inDegree > 0)
+        .sort((left, right) => right.pageRank - left.pageRank || right.inDegree - left.inDegree)
+        .slice(0, 3),
+    [graph.nodes],
+  );
   const survey = useMemo(() => generateGroundedSurvey(graph), [graph]);
   const nodeById = useMemo(() => {
     const index = new Map<string, (typeof graph.nodes)[number]>();
@@ -926,6 +987,8 @@ export function DiscoveryGraphPage() {
       ? currentNode
       : primaryNode;
   const selectedId = selectedNode?.id;
+  const pending = graph.pending.filter((item) => item.source === selectedId);
+  const unmatched = selectedId ? (graph.unmatched.get(selectedId) ?? []) : [];
   const pathTargetId =
     nodeById.has(requestedTarget) && requestedTarget !== selectedId ? requestedTarget : '';
   const unscannedCount = coldPapers.filter(
@@ -970,22 +1033,10 @@ export function DiscoveryGraphPage() {
     [liveCandidates, searchRequest, realPapers, researchProfile, feedback],
   );
 
-  const normalizedNodeSearch = nodeSearch.trim().toLowerCase();
-  const matchedNodeIds = useMemo(() => {
-    const set = new Set<string>();
-    if (!normalizedNodeSearch) return set;
-    for (const n of visibleNodes) {
-      const hay = `${n.title} ${n.arxivId ?? ''} ${n.year} ${n.communityLabel}`.toLowerCase();
-      const label = showDemo ? EXAMPLE_LABELS[n.id] : undefined;
-      if (
-        hay.includes(normalizedNodeSearch) ||
-        label?.toLowerCase().includes(normalizedNodeSearch)
-      ) {
-        set.add(n.id);
-      }
-    }
-    return set;
-  }, [visibleNodes, normalizedNodeSearch, showDemo]);
+  const matchedNodeIds = useMemo(
+    () => graphSearch(visibleNodes, nodeSearch, showDemo),
+    [visibleNodes, nodeSearch, showDemo],
+  );
 
   useEffect(() => {
     if (!searchRequest) return;
@@ -1191,6 +1242,41 @@ export function DiscoveryGraphPage() {
     if (value !== 'all') setPathTargetId('');
   }
 
+  function direction(fw: CitationGraphResult['futureWorkBridges'][number], index: number) {
+    const evidence = fw.evidence;
+    if (!evidence)
+      return (
+        <p key={index} className="m-0">
+          {fw.proposal}
+        </p>
+      );
+    const sources = fw.sources ?? [evidence];
+    return (
+      <div className="sw-net-direction" key={index}>
+        <p>{evidence.snippet}</p>
+        <div className="sw-net-actions">
+          {sources.map((item, i) => {
+            const node = nodeById.get(item.paperId);
+            return (
+              <button
+                key={i}
+                type="button"
+                className={ACTION}
+                title={node?.title}
+                data-reader-return="引用图谱"
+                onClick={() => openCitationInReader(item)}
+              >
+                {node && paperLabel(node, false)}
+                {node?.arxivId && ' · ' + node.arxivId} · 第 {item.page} 页
+                <ArrowUpRight size={14} />
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   const exampleAction = (
     <button type="button" className={ACTION} onClick={toggleSource}>
       {showDemo ? <ArrowLeft size={15} /> : <Network size={15} />}
@@ -1326,13 +1412,43 @@ export function DiscoveryGraphPage() {
                 </button>
               ))}
             </div>
+            {!showDemo && ranked.length > 0 && (
+              <div className="sw-net-core" role="group" aria-label="核心文献">
+                <div>
+                  <strong>核心文献</strong>
+                  <small>库内 PageRank</small>
+                </div>
+                {ranked.map((node, rank) => (
+                  <button
+                    key={node.id}
+                    type="button"
+                    title={node.title}
+                    aria-label={'查看核心文献 ' + node.title}
+                    aria-pressed={selectedId === node.id}
+                    onClick={() => followCitation(node)}
+                  >
+                    <b>{rank + 1}</b>
+                    <span>{paperLabel(node, false)}</span>
+                    <small>
+                      {node.year || '年份未知'} · 被引 {node.inDegree}
+                    </small>
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="sw-net-selection">
               <div aria-live="polite">
                 <span className="sw-net-meta">
                   <i style={{ backgroundColor: COMMUNITY_COLORS[selectedNode.community] }} />
                   {selectedNode.communityLabel} · {selectedNode.year || '年份未知'}
+                  {!showDemo && selectedNode.arxivId && ' · arXiv:' + selectedNode.arxivId}
                 </span>
                 <h2>{selectedNode.title}</h2>
+                {!showDemo &&
+                  selectedNode.bibliographicTitle &&
+                  selectedNode.bibliographicTitle !== selectedNode.title && (
+                    <p>文内题名 · {selectedNode.bibliographicTitle}</p>
+                  )}
                 <p>
                   入度 {selectedNode.inDegree} · 出度 {selectedNode.outDegree} · PageRank{' '}
                   <strong>{selectedNode.pageRank}</strong>
@@ -1358,7 +1474,11 @@ export function DiscoveryGraphPage() {
                     .filter((node) => node.id !== selectedNode.id)
                     .map((node) => (
                       <option key={node.id} value={node.id}>
+                        {!showDemo && node.shortTitle && node.shortTitle !== node.title
+                          ? node.shortTitle + ' · '
+                          : ''}
                         {node.title.slice(0, 56)}
+                        {!showDemo && node.arxivId ? ' · ' + node.arxivId : ''}
                         {node.year ? ` (${node.year})` : ''}
                       </option>
                     ))}
@@ -1414,7 +1534,7 @@ export function DiscoveryGraphPage() {
                                 onClick={() => followCitation(paper)}
                               >
                                 <i style={{ backgroundColor: COMMUNITY_COLORS[paper.community] }} />
-                                <span>{(showDemo && EXAMPLE_LABELS[paper.id]) || paper.title}</span>
+                                <span>{paperLabel(paper, showDemo)}</span>
                               </button>
                             ))}
                           </div>
@@ -1426,7 +1546,62 @@ export function DiscoveryGraphPage() {
               )}
             {!showDemo && (
               <div className="sw-net-evidence">
-                <h2>引用依据</h2>
+                <div className="sw-net-header">
+                  <h2>引用依据</h2>
+                  <span className="sw-net-note">
+                    本篇参考文献 · 已连出 {selectedNode.outDegree} · 待复查 {pending.length} ·
+                    未匹配 {unmatched.length}
+                  </span>
+                </div>
+                <p className="sw-net-note">
+                  仅统计已解析条目，漏连不代表没有引用。点击原句可回到引用方的参考文献。
+                </p>
+                {pending.length > 0 && (
+                  <div className="sw-net-review">
+                    <strong>待复查 · 确认后才计入引用路径和排名</strong>
+                    {pending.map((item, index) => {
+                      const candidate = nodeById.get(item.target);
+                      return (
+                        <div key={index}>
+                          <b>
+                            {candidate?.title} {candidate?.arxivId && ' · ' + candidate.arxivId}
+                          </b>
+                          <p>
+                            {item.reason} · 第 {item.entry.page} 页
+                          </p>
+                          <p>{item.entry.snippet}</p>
+                          <div className="sw-net-actions">
+                            <button
+                              type="button"
+                              className={ACTION}
+                              data-reader-return="引用图谱"
+                              onClick={() =>
+                                openCitationInReader({
+                                  paperId: item.source,
+                                  page: item.entry.page,
+                                  snippet: item.entry.anchor,
+                                })
+                              }
+                            >
+                              核对原文
+                            </button>
+                            <button
+                              type="button"
+                              className={ACTION}
+                              onClick={() => {
+                                setSelectedNodeId(item.source);
+                                setConfirmed((choices) => [...choices, item]);
+                              }}
+                            >
+                              确认引用
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <p>手动确认仅对当前页面有效，可在引用依据中撤销。</p>
+                  </div>
+                )}
                 {related.length === 0 && <p>在工作区尚未找到有依据的相连引用。</p>}
                 {related.map((edge) => {
                   const evidence = edge.evidence;
@@ -1434,31 +1609,72 @@ export function DiscoveryGraphPage() {
                   const source = nodeById.get(edge.source)?.title;
                   const target = nodeById.get(edge.target)?.title;
                   return (
-                    <button
-                      key={`${edge.source}->${edge.target}`}
-                      type="button"
-                      data-reader-return="引用图谱"
-                      onClick={() =>
-                        openCitationInReader({
-                          paperId: edge.source,
-                          page: evidence.page,
-                          snippet: evidence.anchor,
-                        })
-                      }
-                    >
-                      <strong>
-                        {source} → {target} · 第 {evidence.page} 页 ·{' '}
-                        {evidence.method === 'title'
-                          ? '标题'
-                          : evidence.method === 'doi'
-                            ? 'DOI'
-                            : 'arXiv'}{' '}
-                        匹配
-                      </strong>
-                      <span>{evidence.snippet}</span>
-                    </button>
+                    <div key={JSON.stringify([edge.source, edge.target])}>
+                      <button
+                        className="sw-net-proof"
+                        type="button"
+                        data-reader-return="引用图谱"
+                        onClick={() =>
+                          openCitationInReader({
+                            paperId: edge.source,
+                            page: evidence.page,
+                            snippet: evidence.anchor,
+                          })
+                        }
+                      >
+                        <small>
+                          第 {evidence.page} 页 · {matchLabel(evidence)}
+                        </small>
+                        <strong>
+                          {source} → {target}
+                        </strong>
+                        <span>{evidence.snippet}</span>
+                      </button>
+                      {evidence.method === 'manual' && (
+                        <button
+                          type="button"
+                          className={ACTION}
+                          onClick={() =>
+                            setConfirmed((choices) =>
+                              choices.filter(
+                                (choice) =>
+                                  choice.source !== edge.source || choice.target !== edge.target,
+                              ),
+                            )
+                          }
+                        >
+                          撤销确认
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
+                {unmatched.length > 0 && (
+                  <details key={selectedNode.id} className="sw-net-unmatched">
+                    <summary>未匹配到库内文献 · {unmatched.length} 条</summary>
+                    <p className="sw-net-note">
+                      可能尚未导入，或题名、编号未能识别。可打开原文核对。
+                    </p>
+                    {unmatched.map((entry, index) => (
+                      <button
+                        type="button"
+                        className="sw-net-proof"
+                        key={index}
+                        data-reader-return="引用图谱"
+                        onClick={() =>
+                          openCitationInReader({
+                            paperId: selectedNode.id,
+                            page: entry.page,
+                            snippet: entry.anchor,
+                          })
+                        }
+                      >
+                        <small>第 {entry.page} 页</small>
+                        <span>{entry.snippet}</span>
+                      </button>
+                    ))}
+                  </details>
+                )}
               </div>
             )}
           </>
@@ -1635,40 +1851,31 @@ export function DiscoveryGraphPage() {
           {graph.futureWorkBridges.length === 0 && (
             <p className="m-0">当前文本中没有可展示的候选方向。</p>
           )}
-          {graph.futureWorkBridges.map((fw, idx) => {
-            const evidence = fw.evidence;
-            return evidence ? (
-              <button
-                key={idx}
-                type="button"
-                className={`${ACTION} text-left`}
-                data-reader-return="引用图谱"
-                onClick={() => openCitationInReader(evidence)}
-              >
-                {fw.proposal}
-              </button>
-            ) : (
-              <p key={idx} className="m-0">
-                {fw.proposal}
-              </p>
-            );
-          })}
+          {graph.futureWorkBridges.slice(0, 5).map(direction)}
+          {graph.futureWorkBridges.length > 5 && (
+            <details>
+              <summary>其余 {graph.futureWorkBridges.length - 5} 条候选方向</summary>
+              {graph.futureWorkBridges.slice(5).map(direction)}
+            </details>
+          )}
           {graph.followUpEvidence.length > 0 && (
             <details>
               <summary className="cursor-pointer">
                 {graph.followUpEvidence.length} 条已找到相似后续结果的方向
               </summary>
-              {graph.followUpEvidence.map(({ direction, finding }, index) => (
+              {graph.followUpEvidence.map(({ sources, finding }, index) => (
                 <div key={index} className="mt-2 flex flex-col gap-1">
-                  {[direction, finding].map((evidence) => (
+                  {[...sources, finding].map((evidence, i) => (
                     <button
-                      key={evidence.paperId}
+                      key={i}
                       type="button"
                       className={`${ACTION} text-left`}
                       data-reader-return="引用图谱"
                       onClick={() => openCitationInReader(evidence)}
                     >
-                      《{nodeById.get(evidence.paperId)?.title}》第 {evidence.page} 页 ·{' '}
+                      {i < sources.length ? '候选方向' : '后续结果'} · 《
+                      {nodeById.get(evidence.paperId)?.title}》
+                      {nodeById.get(evidence.paperId)?.arxivId} 第 {evidence.page} 页 ·{' '}
                       {evidence.snippet}
                     </button>
                   ))}

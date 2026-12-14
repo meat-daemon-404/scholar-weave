@@ -7,10 +7,20 @@ import { readFileSync } from 'node:fs';
 export function ocrAssets(webConfigUrl: string) {
   const fromTesseract = createRequire(createRequire(webConfigUrl).resolve('tesseract.js'));
   const core = dirname(fromTesseract.resolve('tesseract.js-core'));
-  return [
+  // Same integer LSTM language file selected by this worker by default.
+  // Resolve at build time so PDF contents and OCR traffic stay on this origin.
+  const eng = dirname(createRequire(webConfigUrl).resolve('@tesseract.js-data/eng'));
+  const engines = [
     'tesseract-core-lstm.wasm.js',
     'tesseract-core-simd-lstm.wasm.js',
     'tesseract-core-relaxedsimd-lstm.wasm.js',
     'LICENSE',
   ].map((name) => ({ name, read: () => readFileSync(join(core, name)) }));
+  return [
+    ...engines,
+    {
+      name: 'eng.traineddata.gz',
+      read: () => readFileSync(join(eng, '4.0.0_best_int', 'eng.traineddata.gz')),
+    },
+  ];
 }

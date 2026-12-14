@@ -10,13 +10,14 @@ export async function startOcr(onProgress?: (message: string) => void) {
   );
   const timer = setTimeout(stop, 25000);
   const hint = setTimeout(
-    () => onProgress?.('正在准备英文 OCR 资源 · 首次使用需要联网。超时后可逐页重试。'),
+    () => onProgress?.('正在加载随应用提供的英文 OCR 资源，超时后可逐页重试。'),
     5500,
   );
   const pending = import('tesseract.js').then(({ createWorker }) =>
     createWorker('eng', undefined, {
       workerPath,
       corePath: '/ocr',
+      langPath: '/ocr',
       workerBlobURL: false,
       errorHandler: stop,
     }),

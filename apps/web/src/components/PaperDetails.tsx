@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useLibrary, useStudioUi } from '../lib/workspace-store';
 import { focusLine } from '../lib/excerpt-focus';
+import { scanTableLines } from '../lib/pdf-parser';
 
 interface Props {
   tab: 'ocr' | 'extract' | 'textbook';
@@ -19,6 +20,15 @@ interface Props {
   retry: (page: number) => Promise<void>;
   onAsk?: (paperId: string, page: number, text: string) => void;
 }
+
+const scanState = {
+  pending: '后台检查中',
+  failed: '识别失败',
+  empty: '未识别出文字',
+  blank: '正文区空白 · 已跳过',
+  'low-quality': '质量较低 · 待核对',
+  recognized: '已提取文字',
+};
 
 export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
   const { papers, activePaper: paper, setActivePaperId, selectedPaperIds } = useLibrary();
@@ -33,17 +43,39 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
         : [],
     [tab, paper],
   );
-  const unread = scans.filter((p) => p.ocrStatus !== 'recognized');
+  const pending = scans.filter((p) => p.ocrStatus === 'pending').length;
+  const unread = scans.filter(
+    (p) => !p.ocrStatus || ['failed', 'low-quality', 'empty'].includes(p.ocrStatus),
+  );
+  const recognized = scans.filter((p) => p.ocrStatus === 'recognized').length;
+  const skipped = scans.filter((p) => p.ocrStatus === 'blank').length;
+  const lowQuality = scans.filter((p) => p.ocrStatus === 'low-quality').length;
   const pendingOnly = filter === 'unread' && unread.length > 0;
   const candidates = useMemo(
     () =>
       tab !== 'extract'
         ? []
         : (paper.pages ?? []).flatMap((p) => [
-            ...(p.tableRows ?? []).map((cells) => ({ cells, page: p.num, kind: 'table' as const })),
+            ...(p.tableRows ?? []).map((cells) => ({
+              cells,
+              page: p.num,
+              kind: 'table' as const,
+              scan: false,
+            })),
+            ...scanTableLines(p).map((str) => ({
+              cells: [str],
+              page: p.num,
+              kind: 'table' as const,
+              scan: true,
+            })),
             ...p.lines
               .filter((line) => line.isMath)
-              .map((line) => ({ cells: [line.str], page: p.num, kind: 'math' as const })),
+              .map((line) => ({
+                cells: [line.str],
+                page: p.num,
+                kind: 'math' as const,
+                scan: !!p.ocrStatus,
+              })),
           ]),
     [paper, tab],
   );
@@ -121,8 +153,10 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
             <>
               <div className="details-meta">
                 <strong>扫描识别</strong>
-                <span>
-                  已识别 {scans.length - unread.length} / {scans.length} 页
+                <span role="status">
+                  {pending ? '后台检查 ' + pending + ' 页 · ' : ''}提取文字 {recognized} 页
+                  {skipped > 0 && ' · 跳过空白页 ' + skipped + ' 页'}
+                  {lowQuality > 0 && ' · 低质量草稿 ' + lowQuality + ' 页'}
                 </span>
                 {!!unread.length && (
                   <button
@@ -133,30 +167,43 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
                       setLimit(30);
                     }}
                   >
-                    仅看未识别 ({unread.length})
+                    仅看待核对 ({unread.length})
                   </button>
                 )}
               </div>
-              <p>文字由本地英文 OCR 提取。作者名、数字和公式请对照原页。</p>
+              <p>
+                共检查 {scans.length} 页。英文 OCR
+                只提取文字，数字和公式仍需核对。低质量草稿不参与检索。
+              </p>
               <div className="scan-grid">
                 {(pendingOnly ? unread : scans).slice(0, limit).map((p) => (
-                  <article key={p.num} className="scan-page">
+                  <article key={p.num} className="scan-page" data-quality={p.ocrStatus}>
                     <header>
                       {source(p.num)}
                       <span data-ready={p.ocrStatus === 'recognized'}>
-                        {p.ocrStatus === 'recognized'
-                          ? '已识别'
-                          : p.ocrStatus === 'empty'
-                            ? '未检测到文字'
-                            : p.ocrStatus === 'failed'
-                              ? '识别失败'
-                              : '未识别'}
+                        {p.ocrStatus ? scanState[p.ocrStatus] : '未识别'}
                       </span>
                     </header>
-                    <p className="line-clamp-3">
-                      {p.text.trim().slice(0, 180) || '暂无文本，请查看原页。'}
-                    </p>
-                    <button type="button" disabled={busy} onClick={() => void retry(p.num)}>
+                    {p.ocrDraft ? (
+                      <details className="ocr-draft">
+                        <summary>查看识别草稿</summary>
+                        <p>{p.ocrDraft}</p>
+                      </details>
+                    ) : (
+                      <p className="line-clamp-3">
+                        {p.text.trim().slice(0, 180) ||
+                          (p.ocrStatus === 'blank'
+                            ? '仅检查了正文区域，可打开原页核对边缘内容。'
+                            : p.ocrStatus === 'pending'
+                              ? '可先阅读其他页面。'
+                              : '暂无文本，请查看原页。')}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy || !!pending}
+                      onClick={() => void retry(p.num)}
+                    >
                       <RefreshCw size={13} aria-hidden />
                       重新识别此页
                     </button>
@@ -193,7 +240,7 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
           </div>
           <p>
             {paper.hasBinary
-              ? '按 PDF 坐标与数学符号提取候选。扫描件保留 OCR 文本，不推断单元格。'
+              ? '按 PDF 坐标与数学符号提取候选。OCR 表格仅展示题注附近的原始识别行，不推断单元格。'
               : '当前内容来自' + (paper.source === 'demo' ? '示例节选' : '摘要') + '。'}
             边界、单位及跨行公式请核对原文。
           </p>
@@ -205,7 +252,7 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
               <p>可以切换文献，或打开精读检查原文。</p>
             </div>
           )}
-          {visible.slice(0, limit).map(({ cells, page, kind }, i) => (
+          {visible.slice(0, limit).map(({ cells, page, kind, scan }, i) => (
             <article className="source-detail" key={page + '-' + i}>
               <header>
                 {kind === 'math' ? (
@@ -213,7 +260,11 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
                 ) : (
                   <Table2 size={16} aria-hidden />
                 )}
-                <strong>{kind === 'math' ? '公式候选' : '表格候选'}</strong>
+                <strong>
+                  {scan && 'OCR · '}
+                  {kind === 'math' ? '公式候选' : '表格候选'}
+                </strong>
+                {scan && <small>请核对原件</small>}
                 {source(page, cells.join(' '))}
                 <button
                   type="button"

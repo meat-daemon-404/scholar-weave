@@ -1,6 +1,9 @@
 ﻿import { describe, expect, it } from 'vitest';
 import {
   auditWritingDraft,
+  describeVizChart,
+  planVizChart,
+  prepareVizData,
   buildGroundedWritingOutline,
   renderMermaidFlowchartSvg,
   runVizCopilot,
@@ -13,6 +16,9 @@ describe('chart and writing copilot', () => {
   it('uses the actual metric, interprets latency and loss, and leaves unknown directions neutral', () => {
     const chart = runVizCopilot(latency, { yCol: 'BLEU' });
     expect(chart.svg).toContain('Latency_ms Comparison');
+    const explicit = describeVizChart(planVizChart(prepareVizData(latency)), 'auto', 'explicit');
+    expect(explicit.captionZh).toContain('最小值 10，最大值 90');
+    expect(explicit.captionZh).toContain('时延（ms，原列 Latency_ms）');
     expect(chart.captionZh).toContain('Fast 的观测值最低（10');
     expect(chart.captionEn).toContain('mean=50');
     expect(chart.rSquared).toBeUndefined();

@@ -33,6 +33,7 @@ import {
 } from '@scholarweave/research-engine';
 import { setArchived, loadPaperMetaList, loadPaperPages, savePaperColdHot } from './pdf-idb';
 import { analyzePaperInWorker } from './research-worker-client';
+import { failedOcr, finishPendingOcr } from './pending-ocr';
 
 export interface WorkspacePaper {
   id: string;
@@ -270,7 +271,11 @@ export interface LibraryContextValue {
   chunkIndex: ChunkSearchIndex;
   selectedPaperIds: string[];
   selectedChunks: HierarchicalChunk[];
-  searchSelectedChunks: (query: string, topK?: number) => ReturnType<typeof searchChunksIndexed>;
+  searchSelectedChunks: (
+    query: string,
+    topK?: number,
+    paperId?: string,
+  ) => ReturnType<typeof searchChunksIndexed>;
   togglePaperSelection: (id: string) => void;
   selectPapers: (ids: string[], selected: boolean) => void;
   setActivePaperId: (id: string) => void;
@@ -496,6 +501,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   // Lazy-load cold pages[] & full text from IDB v3 LRU when opening an active paper
   const activePaperHasPages = Boolean(activePaper.pages && activePaper.pages.length > 0);
+  const pendingOcr = papers.findLast(
+    (p) => p.hasBinary && p.pages?.some((page) => page.ocrStatus === 'pending'),
+  );
+  useEffect(() => {
+    if (!pendingOcr) return;
+    const task = new AbortController();
+    void finishPendingOcr(pendingOcr, task.signal)
+      .catch(() => failedOcr(pendingOcr))
+      .then((result) => {
+        if (task.signal.aborted) return;
+        setPapers((prev) => prev.map((p) => (p === pendingOcr ? result : p)));
+      });
+    return () => task.abort();
+  }, [pendingOcr]);
+
   useEffect(() => {
     if (activePaperHasPages) return;
     let cancelled = false;
@@ -521,12 +541,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [groups, selectedPaperIds]);
 
   const searchSelectedChunks = useCallback(
-    (query: string, topK = 5) =>
+    (query: string, topK = 5, paperId?: string) =>
       selectedPaperIds.length === 0
         ? []
         : searchChunksIndexed(chunkIndex, query, {
             topK,
             paperIds: selectedPaperIds,
+            paperId,
           }),
     [chunkIndex, selectedPaperIds],
   );

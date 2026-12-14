@@ -224,14 +224,14 @@ test('version filters retain the text and switching tools keeps the manuscript',
   page,
 }) => {
   await page.goto('/');
-  await action(page, '制图').click();
+  await action(page, '写作与制图').click();
   await expect(page.getByLabel('图表预览')).toBeInViewport();
   await action(page, '查看英文图注').click();
   await expect(action(page, '查看中文图注')).toBeVisible();
   await action(page, '写作自查').click();
   const draft = page.getByLabel('学术草稿', { exact: true });
   await draft.fill('This manuscript is still a work in progress.');
-  await action(page, '去重').click();
+  await action(page, '文献与版本').click();
   await action(page, '跨版本对比').click();
   const filters = page.getByRole('group', { name: '筛选段落差异' });
   await filters.getByRole('button', { name: '修订 3' }).click();
@@ -242,7 +242,7 @@ test('version filters retain the text and switching tools keeps the manuscript',
   await expect(page.locator('.version-hunk')).toContainText('Model Variations');
   await action(page, '问答').click();
   await expect(draft).toBeHidden();
-  await action(page, '制图').click();
+  await action(page, '写作与制图').click();
   await expect(draft).toHaveValue('This manuscript is still a work in progress.');
   await action(page, '实验图表').click();
   await expect(action(page, '查看中文图注')).toBeVisible();
@@ -252,7 +252,7 @@ test('a textbook passage returns to the right source and keeps the selected docu
   page,
 }) => {
   await page.goto('/');
-  await action(page, '去重').click();
+  await action(page, '文献与版本').click();
   await action(page, '长教材切分').click();
   const selected = page.getByLabel('选择解析文献');
   await selected.selectOption('udl-541');
@@ -325,7 +325,7 @@ test('the graph never submits an arXiv query just by being shown again', async (
   expect(queries).toEqual([]);
   await action(page, '联网检索 arXiv').click();
   await expect(page.getByText(/没有匹配结果，请尝试其他关键词/)).toBeVisible();
-  await action(page, '制图').click();
+  await action(page, '写作与制图').click();
   await expect(page.getByLabel('图表预览')).toBeVisible();
   await action(page, '图谱').click();
   await expect(query).toHaveValue('Sparse transformers');

@@ -126,7 +126,7 @@ test('the plot is visible before editing and both exports reflect the current fi
   page,
 }) => {
   await page.goto('/');
-  await button(page, '制图').click();
+  await button(page, '写作与制图').click();
   const svg = page.getByRole('img', { name: '图表预览' }).locator('svg');
   await expect(svg).toBeInViewport({ ratio: 0.99 });
   await expect(button(page, '导出 3× PNG')).toBeInViewport({ ratio: 0.99 });

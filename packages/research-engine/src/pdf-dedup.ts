@@ -21,10 +21,23 @@ export interface PdfTextLine {
 
 export interface PdfPage {
   tableRows?: string[][];
+  tableCells?: TableCell[];
   num: number;
   text: string;
   lines: PdfTextLine[];
-  ocrStatus?: 'recognized' | 'empty' | 'failed';
+  ocrStatus?: 'pending' | 'blank' | 'recognized' | 'low-quality' | 'empty' | 'failed';
+  /** Unreliable OCR is available for inspection, never copied into indexed text. */
+  ocrDraft?: string;
+  ocrConfidence?: number;
+}
+
+export interface TableCell {
+  table: string;
+  row: string;
+  column: string;
+  slot: number;
+  value: string;
+  line: string;
 }
 
 export interface OcrPagePlan {
@@ -70,6 +83,7 @@ export interface PaperDedupResult {
   textSimilarity: number;
   sampled?: boolean;
   recommendedKeepId: string;
+  tableChanges?: TableChange[];
   hunks: VersionDiffHunk[];
   summary: {
     addedParagraphs: number;
@@ -77,6 +91,12 @@ export interface PaperDedupResult {
     modifiedParagraphs: number;
     unchangedParagraphs: number;
   };
+}
+
+export interface TableChange {
+  a: TableCell & { page: number };
+  b: TableCell & { page: number };
+  mentions: { paperId: string; page: number; line: string; value: string }[];
 }
 
 export interface HierarchicalChunk {
@@ -204,31 +224,67 @@ function mergeColumnLines(items: PdfTextLine[]): PdfTextLine[] {
 /** Reconstruct only rows with separated cell positions, before two-column
  * reflow loses the alignment. Preserve original cell strings and omit guessed headers. */
 export function extractTableRows(lines: PdfTextLine[]): string[][] {
+  return extractTableEvidence(lines).tableRows;
+}
+
+/** Keep the permissive candidate list for browsing. Comparing numbers requires
+ * an explicit caption and a column header above the measured cell centre.
+ * Positional slots survive blank cells and repeated subheaders in grouped tables. */
+export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(lines)) {
   const bands: PdfTextLine[][] = [];
   for (const item of [...lines].sort((a, b) => b.y - a.y)) {
     const last = bands.at(-1);
     if (last?.[0] && Math.abs(last[0].y - item.y) < 2.5) last.push(item);
     else bands.push([item]);
   }
-  const rows: string[][] = [];
+  const tableRows: string[][] = [];
+  const tableCells: TableCell[] = [];
+  let table = '';
+  let header: PdfTextLine[] = [];
+  let previousY = Infinity;
   for (const band of bands) {
-    const cells: string[] = [];
+    const segments: PdfTextLine[][] = [];
     let end = -Infinity;
     for (const part of band.sort((a, b) => a.x - b.x)) {
-      if (!cells.length || part.x - end >= Math.max(5, (part.h ?? 9) * 0.6))
-        cells.push(part.str.trim());
-      else cells[cells.length - 1] += ' ' + part.str.trim();
+      if (!segments.length || part.x - end >= Math.max(5, (part.h ?? 9) * 0.6)) segments.push([]);
+      segments.at(-1)!.push(part);
       end = part.x + (part.w ?? 0);
     }
+    const cells = segments.map((parts) => parts.map((p) => p.str.trim()).join(' '));
+    const first = band[0]!;
+    const caption = cells.join(' ').match(/^(Table\s*\d+|表\s*\d+)\s*[:：.-]/i);
+    if (caption || previousY - first.y > 3 * (first.h || 10)) {
+      table = caption?.[1] ?? '';
+      header = [];
+    }
+    previousY = first.y;
+    if (caption) continue;
     if (
       cells.length >= 2 &&
       cells.some((c) => /[\p{L}]/u.test(c)) &&
       cells.every((c) => c.length <= 85) &&
       cells.slice(1).some((c) => /^-?\d+(?:\.\d+)?(?:%|[eE][-+]?\d+)?(?:\s|$)/.test(c))
-    )
-      rows.push(cells);
+    ) {
+      tableRows.push(cells);
+      if (!table || !header.length) continue;
+      const line = ordered.find(
+        (l) => Math.abs(l.y - first.y) < 2.5 && l.str.startsWith(cells[0]!),
+      )?.str;
+      if (!line) continue;
+      for (const parts of segments.slice(1)) {
+        const value = mergeColumnLines(parts)[0]?.str;
+        if (!value || !/^[+−-]?\d+(?:\.\d+)?%?$/.test(value)) continue;
+        const last = parts.at(-1)!;
+        const centre = (parts[0]!.x + last.x + (last.w ?? 0)) / 2;
+        const slot = header.findIndex((h) => h.x - 2 <= centre && h.x + (h.w ?? 0) + 2 >= centre);
+        if (slot < 0 || !line.includes(value)) continue;
+        tableCells.push({ table, row: cells[0]!, column: header[slot]!.str, slot, value, line });
+      }
+    } else if (table && segments.length >= 2 && cells.every((c) => /\p{L}/u.test(c))) {
+      header = segments.map((parts) => mergeColumnLines(parts)[0]!);
+    }
   }
-  return rows;
+  return { tableRows, tableCells };
 }
 
 /** 双栏阅读顺序重排：利用 x 中心直方图寻找栏间空隙，栏内按同行 y 聚类合并碎片，左栏接右栏 */
@@ -574,25 +630,75 @@ const EMPTY_DIFF_SUMMARY = {
   unchangedParagraphs: 0,
 } as const;
 
+/** Ambiguous repeated rows, OCR and cells with incompatible units are never paired. */
+function compareTables(a: PaperInput, b: PaperInput): TableChange[] {
+  function cells(paper: PaperInput) {
+    const map = new Map<string, TableChange['a'] | null>();
+    for (const page of paper.pages ?? []) {
+      if (page.ocrStatus) continue;
+      for (const cell of page.tableCells ?? []) {
+        const row = cell.row.replace(/\s*\[\d+\]$/, '');
+        const key = JSON.stringify([cell.table, row, cell.slot, cell.column]);
+        map.set(key, map.has(key) ? null : { ...cell, page: page.num });
+      }
+    }
+    return map;
+  }
+  const left = cells(a);
+  const right = cells(b);
+  const changes: TableChange[] = [];
+  const numeric = (value: string) => Number(value.replace('−', '-').replace('%', ''));
+  for (const [key, first] of left) {
+    const second = right.get(key);
+    if (
+      !first ||
+      !second ||
+      first.value.endsWith('%') !== second.value.endsWith('%') ||
+      numeric(first.value) === numeric(second.value)
+    )
+      continue;
+    changes.push({ a: first, b: second, mentions: [] });
+  }
+  // An identical numeral elsewhere is a reading cue, not proof of a contradiction.
+  // Index only requested literals once per document, even for very large tables.
+  function addMentions(paper: PaperInput, other: 'a' | 'b') {
+    const requested = new Map(changes.map((c) => [c[other].value, c]));
+    for (const page of paper.pages ?? []) {
+      if (!requested.size) return;
+      if (page.ocrStatus) continue;
+      const rows = new Set(page.tableCells?.map((c) => c.line));
+      for (const { str: line } of page.lines) {
+        if (rows.has(line) || !/\p{L}{3,}/u.test(line) || !/[.。,:，：]/.test(line)) continue;
+        for (const match of line.matchAll(/(?<![\w.+−-])[+−-]?\d+\.\d+%?(?![\w%]|\.\d)/g)) {
+          const value = match[0];
+          requested.get(value)?.mentions.push({ paperId: paper.id, page: page.num, line, value });
+          requested.delete(value);
+        }
+      }
+    }
+  }
+  if (changes.length) {
+    addMentions(a, 'b');
+    addMentions(b, 'a');
+  }
+  return changes;
+}
+
 /** 三级漏斗语义版本去重与段落差异比对（覆盖 1706.03762v1 vs v7，无关长文档 O(1) 提前终止） */
 export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): PaperDedupResult {
   const arxivA = parseArxivId(paperA.arxivId ?? paperA.id ?? paperA.title);
   const arxivB = parseArxivId(paperB.arxivId ?? paperB.id ?? paperB.title);
   const titleSimilarity = Number(trigramJaccard(paperA.title, paperB.title).toFixed(4));
 
-  let recommendedKeepId = paperB.id;
+  let recommendedKeepId =
+    paperA.text.length === paperB.text.length
+      ? [paperA.id, paperB.id].sort()[0]!
+      : paperA.text.length > paperB.text.length
+        ? paperA.id
+        : paperB.id;
   if (arxivA && arxivB && arxivA.base === arxivB.base) {
     const delta = (arxivA.version ?? 0) - (arxivB.version ?? 0);
-    recommendedKeepId =
-      delta === 0
-        ? paperA.text.length >= paperB.text.length
-          ? paperA.id
-          : paperB.id
-        : delta > 0
-          ? paperA.id
-          : paperB.id;
-  } else if (paperA.text.length > paperB.text.length * 1.1) {
-    recommendedKeepId = paperA.id;
+    if (delta) recommendedKeepId = delta > 0 ? paperA.id : paperB.id;
   }
 
   if (
@@ -678,8 +784,14 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
 
   // Reserve exact paragraphs before matching revisions. This also avoids a quadratic
   // comparison for re-imported textbooks and repeated headers on multiple pages.
-  const parasA = splitTaggedParagraphs(paperA.text);
-  const parasB = splitTaggedParagraphs(paperB.text);
+  // Greedy revision matching has a direction. Match once in canonical order and
+  // project back into the caller's A/B orientation so search and anchors survive a swap.
+  const reversed =
+    sameArxivBase && arxivA?.version !== arxivB?.version
+      ? (arxivA?.version ?? 0) > (arxivB?.version ?? 0)
+      : paperA.id > paperB.id;
+  const parasA = splitTaggedParagraphs(reversed ? paperB.text : paperA.text);
+  const parasB = splitTaggedParagraphs(reversed ? paperA.text : paperB.text);
   const positions = new Map<string, number[]>();
   for (let j = parasB.length - 1; j >= 0; j--) {
     const key = parasB[j]!.norm;
@@ -728,6 +840,14 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
     }
   }
 
+  if (reversed) {
+    for (const h of hunks) {
+      [h.v1Page, h.v2Page] = [h.v2Page, h.v1Page];
+      [h.v1Text, h.v2Text] = [h.v2Text, h.v1Text];
+      if (h.kind === 'added') h.kind = 'removed';
+      else if (h.kind === 'removed') h.kind = 'added';
+    }
+  }
   return {
     isSameWork,
     reason,
@@ -736,6 +856,7 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
     textSimilarity,
     sampled,
     recommendedKeepId,
+    tableChanges: compareTables(paperA, paperB),
     hunks,
     summary: {
       addedParagraphs: hunks.filter((h) => h.kind === 'added').length,

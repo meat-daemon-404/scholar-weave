@@ -4,7 +4,15 @@ export interface CitationEvidence {
   page: number;
   snippet: string;
   anchor: string;
-  method: 'doi' | 'arxiv' | 'title';
+  method: 'doi' | 'arxiv' | 'title' | 'manual';
+  corroborated?: boolean;
+}
+
+export interface CitationReview {
+  source: string;
+  target: string;
+  entry: BibliographyEntry;
+  reason: string;
 }
 
 export interface PaperStatement {
@@ -20,18 +28,20 @@ interface EvidencePaper {
   doi?: string;
   arxivId?: string;
   bibliographicTitle?: string;
+  authors?: string[];
 }
 
 const REFERENCES =
-  /^\s*(?:(?:\d+(?:\.\d+)*\.?|[ivx]+\.)\s+)?(?:references(?: and notes)?|bibliography|works cited|literature cited|参考文献|參考文獻)\s*(?:[:：]|$)/i;
+  /^\s*(?:(?:\d+(?:\.\d+)*\.?|[ivx]+\.)\s+)?(?:r\s?eferences(?: and notes)?|bibliography|works cited|literature cited|参考文献|參考文獻)\s*(?:[:：]|$)/i;
 const END_REFERENCES =
   /^\s*(?:\d+\.?\s+)?(?:appendix|appendices|supplementary materials?|acknowledg[e]?ments?|附录|附錄|致谢|致謝)(?:\s+[a-z0-9])?\s*(?:[:：.]|$)/i;
-const NUMBERED_ENTRY = /^\s*(?:\[\s*\d+\s*\]|\d{1,4}[.)])\s*/;
+const NUMBERED_ENTRY =
+  /^\s*(?:\[\s*(?:\d+|[^\]]{2,55}(?:18|19|20)\d{2}[a-z]?)\s*\]|\d{1,3}[.)](?!\d))\s*/;
 const AUTHOR_ENTRY =
-  /^(?:\p{Lu}\.\s*\p{L}|\p{Lu}\p{L}+(?:[-’']\p{L}+)?[,，]\s*\p{Lu}\.?\b|.{3,70}\s+\((?:18|19|20)\d{2}[a-z]?\)\.)/u;
+  /^(?!In |The |Proceedings |International |Journal )(?:\p{Lu}\.\s*\p{L}|\p{Lu}[\p{L}’'-]+[,，]\s*\p{Lu}|.{3,70}\s+\((?:18|19|20)\d{2}[a-z]?\)\.|\p{Lu}[\p{L}’'-]+ (?:\p{Lu}\.? )?\p{Lu}[\p{L}’'-]+(?:[,.]| and | et al\b))/u;
 const DOI = /\b10\.\d{4,9}\/[a-z0-9%._;()/:+-]+/gi;
 const ARXIV =
-  /(?:\barxiv\s*:\s*|\barxiv\.org\/(?:abs|pdf)\/|\b10\.48550\/arxiv\.)(\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z.-]+\/\d{7}(?:v\d+)?)(?![\w/])/gi;
+  /(?:\barxiv\s*:\s*|\barxiv\.org\/(?:abs|pdf)\/|\b(?:corr|arxiv(?: preprint)?)[,\s]+abs\/|\b10\.48550\/arxiv\.)(\d{4}\.\d{4,5}(?:v\d+)?|[a-z][a-z.-]+\/\d{7}(?:v\d+)?)(?![\w/])/gi;
 
 export function citationArxivKey(id: string): string {
   return normalizeArxivId(id).replace(/v\d+$/, '');
@@ -72,7 +82,7 @@ function normalize(text: string): string {
     .toLowerCase();
 }
 
-interface BibliographyEntry extends PaperStatement {
+export interface BibliographyEntry extends PaperStatement {
   anchor: string;
 }
 
@@ -80,6 +90,7 @@ function splitPaper(text: string): { entries: BibliographyEntry[]; body: PaperSt
   const body: PaperStatement[] = [];
   const entries: BibliographyEntry[] = [];
   let inBibliography = false;
+  let numbered = false;
   let entry: BibliographyEntry | undefined;
   function flushEntry() {
     if (entry) entries.push(entry);
@@ -95,6 +106,7 @@ function splitPaper(text: string): { entries: BibliographyEntry[]; body: PaperSt
       if (heading) {
         flushEntry();
         inBibliography = true;
+        numbered = false;
         line = line.slice(heading[0].length).trim();
         if (!line) continue;
       }
@@ -107,14 +119,17 @@ function splitPaper(text: string): { entries: BibliographyEntry[]; body: PaperSt
         continue;
       }
 
-      const beginsEntry = NUMBERED_ENTRY.test(line) || AUTHOR_ENTRY.test(line);
+      const marker = NUMBERED_ENTRY.test(line);
+      if (marker) numbered = true;
+      const beginsEntry =
+        marker || (!numbered && !entry?.snippet.endsWith(',') && AUTHOR_ENTRY.test(line));
       if (beginsEntry || (!entry && /\b(?:18|19|20)\d{2}\b/.test(line))) {
         flushEntry();
         entry = { page, snippet: line, anchor: line };
       } else if (entry) {
         // PDF line breaks may split a word across a hyphen.
         const hyphenated = /\p{L}-$/u.test(entry.snippet) && /^\p{Ll}/u.test(line);
-        entry.snippet = hyphenated ? entry.snippet.slice(0, -1) + line : `${entry.snippet} ${line}`;
+        entry.snippet = hyphenated ? entry.snippet + line : `${entry.snippet} ${line}`;
         if (entry.page === page && entry.anchor.length < 24) entry.anchor += ` ${line}`;
       }
     }
@@ -130,19 +145,23 @@ function titleKey(title: string): string {
 
 // Only use the title field. The conference, publisher or journal can itself
 // be a title in the library. Do not scan those fields for a fallback match.
-function referenceTitle(reference: string) {
+function referenceParts(reference: string) {
   const quoted = reference.match(/["“«《]([^"”»》]+)["”»》]/u);
-  if (quoted?.[1]) return titleKey(quoted[1]);
-  const afterAuthors = reference
-    .replace(/^.{1,180}?\((?:18|19|20)\d{2}[a-z]?\)\.\s*/u, '')
-    .replace(
-      /^(?:\p{Lu}\.\s*)+\p{L}[\p{L}’'-]*(?:,? (?:and )?(?:\p{Lu}\.\s*)+\p{L}[\p{L}’'-]*)*[.,]\s+/u,
-      '',
-    )
-    .replace(/^\p{Lu}[\p{L}’'-]+,\s*(?:\p{Lu}\.\s*)+/u, '');
-  return titleKey(
-    afterAuthors.split(/(?:\.\s|[。；;]|\s*\[[A-Z]\]|\s+\((?:18|19|20)\d{2}\))/u)[0] ?? '',
+  const year = Number(reference.match(/\b((?:18|19|20)\d{2})[a-z]?\b(?!\.\d)/i)?.[1]) || 0;
+  if (quoted?.[1])
+    return { title: titleKey(quoted[1]), authors: reference.slice(0, quoted.index), year };
+  // Split after the byline, never after initials or at an arbitrary occurrence
+  // of the title later in an entry (e.g. a journal or proceedings name).
+  const apa = reference.match(/^.{1,300}?\s+\((?:18|19|20)\d{2}[a-z]?\)\.\s+/u)?.[0];
+  const initials = reference.match(/^\p{Lu}[\p{L}’'-]+,\s*(?:\p{Lu}\.\s*)+(?=\p{Lu}\p{Ll})/u)?.[0];
+  const byline = reference.match(/^.{2,360}?(?<!\b\p{Lu})\.\s+/u)?.[0];
+  const authors = apa ?? initials ?? (byline && AUTHOR_ENTRY.test(byline) ? byline : '');
+  const remainder = reference.slice(authors.length).replace(/^(?:18|19|20)\d{2}[a-z]?\.\s+/, '');
+  const title = titleKey(
+    remainder.split(/(?:[.?!]\s|[。；;]|\s*\[[A-Z]\]|\s+\((?:18|19|20)\d{2}\))/u)[0] ?? '',
   );
+  const uncertainByline = /^\p{Lu}[\p{L}-]+ \p{Lu}[\p{L}-]+\.\s+$/u.test(authors);
+  return { title, authors, year, uncertainByline };
 }
 
 function identity(paper: EvidencePaper): { doi: string; arxiv: string } {
@@ -165,6 +184,9 @@ interface Candidate {
   id: string;
   doi: string;
   arxiv: string;
+  title: string;
+  authors: Set<string>;
+  year: number;
 }
 
 function addCandidate(index: Map<string, Candidate[]>, key: string, candidate: Candidate) {
@@ -174,23 +196,35 @@ function addCandidate(index: Map<string, Candidate[]>, key: string, candidate: C
   else index.set(key, [candidate]);
 }
 
-export function matchCitationEvidence(papers: EvidencePaper[]) {
+export function matchCitationEvidence(papers: EvidencePaper[], confirmed: CitationReview[] = []) {
   const parsed = new Map(papers.map((paper) => [paper.id, splitPaper(paper.text ?? '')]));
   // Keep every collision in paper order: ambiguity must not turn into a first-hit edge.
   const dois = new Map<string, Candidate[]>();
   const versions = new Map<string, Candidate[]>();
   const families = new Map<string, Candidate[]>();
   const titles = new Map<string, Candidate[]>();
+  const compactTitles = new Map<string, Candidate[]>();
   for (const paper of papers) {
-    const candidate = { id: paper.id, ...identity(paper) };
+    const title = titleKey(paper.bibliographicTitle || paper.title);
+    const authors = new Set(
+      titleKey(paper.authors?.join(' ') ?? '')
+        .split(' ')
+        .filter((name) => name.length > 1 && name !== 'and'),
+    );
+    const candidate = { id: paper.id, ...identity(paper), title, year: paper.year, authors };
     addCandidate(dois, candidate.doi, candidate);
     addCandidate(versions, candidate.arxiv, candidate);
     addCandidate(families, citationArxivKey(candidate.arxiv), candidate);
-    addCandidate(titles, titleKey(paper.bibliographicTitle || paper.title), candidate);
+    addCandidate(titles, title, candidate);
+    if (title.length >= 18) addCandidate(compactTitles, title.replaceAll(' ', ''), candidate);
   }
+  const pending: CitationReview[] = [];
+  const unmatched = new Map<string, BibliographyEntry[]>();
   const citations = new Map<string, Map<string, CitationEvidence>>();
   for (const [source, { entries }] of parsed) {
     const matches = new Map<string, CitationEvidence>();
+    const missing: BibliographyEntry[] = [];
+    unmatched.set(source, missing);
     for (const entry of entries) {
       const doi = cleanDoi(entry.snippet);
       const arxiv = normalizeArxivId(entry.snippet.matchAll(ARXIV).next().value?.[1] ?? '');
@@ -202,28 +236,84 @@ export function matchCitationEvidence(papers: EvidencePaper[]) {
       // Both hits require intersection. Never fall back to a title after conflicting hits.
       const intersection = byDoi && byArxiv ? new Set(byArxiv) : null;
       let pool = byDoi ?? byArxiv;
+      let parts: ReturnType<typeof referenceParts> | undefined;
       if (!pool) {
-        const title = referenceTitle(entry.snippet.replace(NUMBERED_ENTRY, ''));
-        if (title.length < 4) continue;
-        pool = titles.get(title);
+        parts = referenceParts(entry.snippet.replace(NUMBERED_ENTRY, ''));
+        if (parts.title.length >= 4) {
+          pool = titles.get(parts.title) ?? compactTitles.get(parts.title.replaceAll(' ', ''));
+        }
       }
-      if (!pool) continue;
-      const candidates = pool.filter(
+      const candidates = (pool ?? []).filter(
         (candidate) =>
           (!candidate.doi || !doi || candidate.doi === doi) &&
           (!intersection || intersection.has(candidate)) &&
           (!candidate.arxiv || !arxiv || byArxiv !== undefined),
       );
-      const target = candidates.length === 1 ? candidates[0]?.id : undefined;
-      if (!target || target === source || matches.has(target)) continue;
+      if (!candidates.length) {
+        if (NUMBERED_ENTRY.test(entry.snippet) || doi || arxiv || parts?.year) missing.push(entry);
+        continue;
+      }
+      const candidate = candidates[0]!;
+      const names = (parts?.authors ?? '').split(/,|\band\b|&/i).flatMap((author) => {
+        const name = titleKey(author.replace(/\(\d{4}[a-z]?\)/i, ''))
+          .split(' ')
+          .filter((part) => part.length > 1)
+          .at(-1);
+        return name ? [name] : [];
+      });
+      const hasAuthors = !!parts?.authors && candidate.authors.size > 0;
+      const authorAgrees = hasAuthors && names.some((name) => candidate.authors.has(name));
+      const dated = !!parts?.year && candidate.year > 0;
+      // A conference year may follow the preprint. Keep weaker pairs out of
+      // graph counts, paths and PageRank unless the reader explicitly confirms.
+      const yearAgrees = dated && Math.abs(candidate.year - parts!.year) <= 1;
+      const reason =
+        candidates.length > 1
+          ? '同一条目对应多篇文献或多个版本'
+          : parts?.uncertainByline && !authorAgrees
+            ? '作者和题名的分界不明确'
+            : hasAuthors && !authorAgrees
+              ? '题名相同，作者未能对上'
+              : hasAuthors && dated && !yearAgrees
+                ? '题名相同，年份相差超过一年'
+                : parts && parts.title !== candidate.title && !(authorAgrees && yearAgrees)
+                  ? '题名断词不同，作者或年份不完整'
+                  : '';
+      let target = candidate.id;
+      if (reason) {
+        const choices = candidates
+          .filter((item) => item.id !== source && !matches.has(item.id))
+          .map(({ id }) => ({ source, target: id, entry, reason }));
+        const manual = choices.find((choice) =>
+          confirmed.some(
+            (item) =>
+              item.source === source &&
+              item.target === choice.target &&
+              item.entry.page === entry.page &&
+              item.entry.snippet === entry.snippet,
+          ),
+        );
+        if (!manual) {
+          pending.push(...choices);
+          continue;
+        }
+        target = manual.target;
+      }
+      if (target === source || matches.has(target)) continue;
       matches.set(target, {
         ...entry,
-        method: byDoi ? 'doi' : byArxiv ? 'arxiv' : 'title',
+        method: reason ? 'manual' : byDoi ? 'doi' : byArxiv ? 'arxiv' : 'title',
+        ...(authorAgrees && yearAgrees && !reason ? { corroborated: true } : {}),
       });
     }
     citations.set(source, matches);
   }
-  return { citations, bodyById: new Map(Array.from(parsed, ([id, item]) => [id, item.body])) };
+  return {
+    citations,
+    pending: pending.filter((item) => !citations.get(item.source)?.has(item.target)),
+    unmatched,
+    bodyById: new Map(Array.from(parsed, ([id, item]) => [id, item.body])),
+  };
 }
 
 const FUTURE =
@@ -239,6 +329,12 @@ function subjectTerms(text: string): Set<string> {
   return new Set(
     tokenizeForSearch(text).filter((term) => !GENERIC.test(term) && !/^\d+$/.test(term)),
   );
+}
+
+function workKey(paper: EvidencePaper) {
+  if (paper.arxivId) return 'arxiv:' + citationArxivKey(paper.arxivId);
+  if (paper.doi) return 'doi:' + cleanDoi(paper.doi);
+  return 'paper:' + paper.id;
 }
 
 export function collectGroundedDirections(
@@ -263,7 +359,7 @@ export function collectGroundedDirections(
       if (terms.size < 3) return [];
       const later = findings.find((finding) => {
         if (
-          finding.paper.id === item.paper.id ||
+          workKey(finding.paper) === workKey(item.paper) ||
           !item.paper.year ||
           finding.paper.year <= item.paper.year
         )
@@ -273,5 +369,22 @@ export function collectGroundedDirections(
       });
       return [{ ...item, later, terms: [...terms].slice(0, 4) }];
     });
-  return directions;
+  // A preprint revision is another source for the same statement, not a
+  // second open problem. Never collapse identical claims by unrelated papers.
+  const unique = new Map<
+    string,
+    (typeof directions)[number] & {
+      sources: Array<PaperStatement & { paperId: string }>;
+    }
+  >();
+  for (const item of directions) {
+    const statement = normalize(item.snippet)
+      .replace(/(\p{L})-\s+(?=\p{Ll})/gu, '$1')
+      .replace(/\s+/g, ' ');
+    const key = JSON.stringify([workKey(item.paper), statement]);
+    const group = unique.get(key) ?? { ...item, sources: [] };
+    group.sources.push({ paperId: item.paper.id, page: item.page, snippet: item.snippet });
+    unique.set(key, group);
+  }
+  return [...unique.values()];
 }

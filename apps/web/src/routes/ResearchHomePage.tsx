@@ -10,6 +10,8 @@ import { useResearchChat } from '../lib/use-research-chat';
 import { useStudioUi, type StudioTab } from '../lib/workspace-store';
 import { RenderBoundary } from '../components/RenderBoundary';
 import { WorkspaceDivider } from '../components/WorkspaceDivider';
+import { InspectionLaunch } from '../components/ConsistencyPanel';
+import type { EvidenceNote, PaperCheck } from '../lib/inspect-paper';
 import { StudioPane } from './StudioPane';
 
 interface ResearchHomePageProps {
@@ -40,6 +42,21 @@ export function ResearchHomePage({
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const citationOrigin = useRef<HTMLButtonElement | null>(null);
+  const [note, setNote] = useState<EvidenceNote>();
+  const onNote = useCallback(
+    (n: EvidenceNote) => {
+      setNote(n);
+      setStudioTab('viz');
+    },
+    [setStudioTab],
+  );
+  function runScan(result: PaperCheck) {
+    if (upload.busyMsg?.startsWith('已入库') || upload.busyMsg?.startsWith('已载入'))
+      upload.dismiss();
+    setStudioExpanded(false);
+    setStudioTab(null);
+    chat.inspect(result);
+  }
   const empty = chat.turns.length === 0;
   const attach = () => file.current?.click();
   const ask = (prompt: string, source: 'composer' | 'starter' = 'composer') => {
@@ -62,7 +79,11 @@ export function ResearchHomePage({
     const latest = chat.turns.at(-1);
     // A local response arrives as a whole list. Start with the question and E1
     // rather than jumping past them to the final card. Still follow live drafts.
-    if (latest?.excerpts?.length) {
+    if (latest?.check || latest?.readout) {
+      const last = el.querySelector('.research-turn:last-child');
+      if (last)
+        el.scrollTop += last.getBoundingClientRect().top - el.getBoundingClientRect().top - 14;
+    } else if (latest?.excerpts?.length) {
       const turn = el.querySelector('.research-turn:last-child');
       if (!turn) return;
       const first = turn.querySelector('.extract');
@@ -85,7 +106,7 @@ export function ResearchHomePage({
       if (!studioTab) origin.focus({ preventScroll: true });
     }
     if (!studioTab || studioTab === 'reader') {
-      const card = origin.closest<HTMLElement>('.extract');
+      const card = origin.closest<HTMLElement>('.extract, .cons-grid, .quick-readout');
       const pane = scroll.current;
       if (card && pane && pane.clientHeight) {
         // Keep the excerpt, its source and the selected number together if they fit.
@@ -120,6 +141,11 @@ export function ResearchHomePage({
 
   const composer = (
     <ResearchComposer
+      scanAction={
+        !empty && (
+          <InspectionLaunch compact run={runScan} busy={upload.importing || chat.streaming} />
+        )
+      }
       chat={chat}
       upload={upload}
       attach={attach}
@@ -175,7 +201,7 @@ export function ResearchHomePage({
           onClickCapture={(event) => {
             if (!(event.target instanceof Element)) return;
             const button = event.target.closest<HTMLButtonElement>(
-              '.cover-proof :is(.cover-link, .cover-measure, .cover-quote-link), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
+              '.cons-grid button, .quick-readout button, .cover-proof :is(.cover-link, .cover-measure, .cover-quote-link), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
             );
             if (!button) return;
             if (citationOrigin.current) delete citationOrigin.current.dataset.citationActive;
@@ -190,7 +216,14 @@ export function ResearchHomePage({
           <div className="chat-content">
             {empty ? (
               <>
-                <Welcome attachment={chat.attachedCsv} chooseSources={chooseSources} />
+                <Welcome
+                  attachment={chat.attachedCsv}
+                  chooseSources={chooseSources}
+                  upload={upload}
+                />
+                {!chat.attachedCsv && !studioTab && (
+                  <InspectionLaunch run={runScan} busy={upload.importing} />
+                )}
                 {composer}
                 <ResearchStart
                   ask={(prompt) => ask(prompt, 'starter')}
@@ -204,6 +237,8 @@ export function ResearchHomePage({
                 <RenderBoundary key={turn.id} title="本轮回答">
                   <ResearchTurn
                     turn={turn}
+                    upload={upload}
+                    onNote={onNote}
                     onOpenCitation={openCitationInReader}
                     onReview={openAudit}
                     onSources={chooseSources}
@@ -217,6 +252,7 @@ export function ResearchHomePage({
       </section>
       {studioTab && <WorkspaceDivider />}
       <StudioPane
+        note={note}
         attachedCsv={chat.attachedCsv}
         setAttachedCsv={chat.setAttachedCsv}
         setInput={chat.setInput}
