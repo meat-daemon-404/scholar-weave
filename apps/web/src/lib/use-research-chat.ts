@@ -802,20 +802,20 @@ export function useResearchChat() {
                     }))
                   : undefined,
               notice: isolated
-                ? conflicts
-                  ? '原文存在不同数值，已保留各处依据。生成稿仅可在审计与配置中查看。'
-                  : '草稿未通过检查。' +
-                    [
-                      finalBlockedNumbers.length
-                        ? '有 ' + finalBlockedNumbers.length + ' 项数值或归属未获支持'
-                        : '',
-                      finalBlockedCitations.length
-                        ? '有 ' + finalBlockedCitations.length + ' 处引用未匹配'
-                        : '',
-                    ]
-                      .filter(Boolean)
-                      .join('，') +
-                    '。以下为原始证据。可在审计与配置中复查原稿。'
+                ? !ragHits.length
+                  ? '所选文献中未找到依据，请补充文献后重试。'
+                  : conflicts
+                    ? '可逐条核对原文，生成稿仅供审计。'
+                    : [
+                        finalBlockedNumbers.length
+                          ? '有 ' + finalBlockedNumbers.length + ' 项数值或归属未获支持'
+                          : '',
+                        finalBlockedCitations.length
+                          ? '有 ' + finalBlockedCitations.length + ' 处引用未匹配'
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join('，') + '。请对照下方原文。'
                 : usedMode === 'deterministic' && fallbackText !== fallbackBody
                   ? fallbackText.slice(fallbackBody.length).trim()
                   : undefined,

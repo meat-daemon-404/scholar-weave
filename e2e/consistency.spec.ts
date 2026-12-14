@@ -103,3 +103,54 @@ test('native measurements show up before the stream returns, preserve evidence a
   expect(md).toContain('data:image/svg+xml');
   expect(md.match(/## 参考文献/g)).toHaveLength(1);
 });
+
+test('a small screen can inspect scope and all three sample records without scrolling', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 360, height: 740 } : { width: 1280, height: 720 });
+  await page.goto('/');
+  const start = page.getByRole('button', { name: /核对三处原文/ });
+  await expect(start).toBeInViewport({ ratio: 0.99 });
+  const upload = page.getByRole('button', { name: '导入我的论文' });
+  if (isMobile) {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(upload).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 360, height: 740 });
+  }
+  await expect(upload).toBeInViewport({ ratio: 1 });
+  await start.press('Enter');
+  const result = page.getByRole('region', { name: '论文内部矛盾检测' });
+  const scope = result.getByRole('button', { name: /检测范围/ });
+  await expect(scope).toBeInViewport({ ratio: 1 });
+  await expect(result.getByRole('button', { name: /载入原件并定位/ }).last()).toBeInViewport({
+    ratio: 1,
+  });
+  await expect(result.getByRole('button', { name: '载入原件核对' })).toBeInViewport({ ratio: 1 });
+  await expect(result.getByText('型号推定')).toBeVisible();
+  await scope.click();
+  await expect(result).toContainText('摘要未注明型号');
+  await scope.click();
+  await expect(scope).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('an uploaded document with no matched pair leaves the source accessible', async ({ page }) => {
+  await page.goto('/');
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '导入我的论文' }).click();
+  await (
+    await chooser
+  ).setFiles(
+    fixture('One measurement', [['A short paper', 'Abstract', 'Model A accuracy is 95%.']]),
+  );
+  await expect(page.getByText(/已入库「/).first()).toBeAttached();
+  await page.getByRole('button', { name: /论文矛盾检测/ }).click();
+  const region = page.getByRole('region', { name: '论文内部矛盾检测' });
+  await expect(region).toContainText('已检查 1 / 1 页');
+  await expect(region).toContainText('无法判断是否一致');
+  const open = region.getByRole('button', { name: '打开原件' });
+  await open.click();
+  await expect(page.getByText('Model A accuracy is 95%.').first()).toBeVisible();
+  await click(page, '返回问答');
+  await expect(open).toBeFocused();
+});

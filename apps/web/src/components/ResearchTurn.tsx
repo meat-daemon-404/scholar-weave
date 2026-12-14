@@ -17,7 +17,7 @@ import { AnswerTrace } from './AnswerTrace';
 import { focusTerms, excerptRanges } from '../lib/excerpt-focus';
 import { ConsistencyPanel, QuickReadout } from './ConsistencyPanel';
 import type { PaperImports } from '../lib/use-paper-imports';
-import type { EvidenceNote } from '../lib/inspect-paper';
+import type { EvidenceNote, PaperCheck } from '../lib/inspect-paper';
 import '../styles/evidence.css';
 
 // A match in the source is not a verdict on the model's interpretation.
@@ -100,6 +100,7 @@ interface TurnCardProps {
   turn: ChatTurn;
   upload?: PaperImports;
   onNote?: (n: EvidenceNote) => void;
+  onScan?: (result: PaperCheck) => void;
   onReview?: (id: string) => void;
   onSources?: () => void;
   onOpenCitation: (target: CitationTarget) => void;
@@ -108,6 +109,7 @@ export const ResearchTurn = memo(function ResearchTurn({
   turn,
   upload,
   onNote,
+  onScan,
   onOpenCitation,
   onReview,
   onSources,
@@ -128,9 +130,9 @@ export const ResearchTurn = memo(function ResearchTurn({
   }
   return (
     <article className="research-turn sw-turn-item sw-enter" id={'turn-' + turn.id}>
-      <div className="question-bubble">{turn.goal}</div>
+      {!turn.check?.explicit && <div className="question-bubble">{turn.goal}</div>}
       {turn.check && upload && onNote && (
-        <ConsistencyPanel check={turn.check} upload={upload} onNote={onNote} />
+        <ConsistencyPanel check={turn.check} upload={upload} onNote={onNote} onScan={onScan} />
       )}
       {!turn.check?.explicit && (
         <>
@@ -143,14 +145,31 @@ export const ResearchTurn = memo(function ResearchTurn({
               }
             />
           )}
-          <div className="answer-head">
-            <img src="/icon.svg" alt="" width="26" height="26" />
-            <strong>智阅织程</strong>
-            <span className="answer-status" data-state={state} role="status">
-              <Icon aria-hidden="true" size={14} />
-              {label}
-            </span>
-          </div>
+          {turn.isolated ? (
+            <div className="draft-review">
+              <div>
+                <span className="answer-status" data-state={state} role="status">
+                  <Icon aria-hidden="true" size={15} />
+                  {label}
+                </span>
+                {turn.notice && <p>{turn.notice}</p>}
+              </div>
+              {onReview && (
+                <button type="button" className="turn-audit" onClick={() => onReview(turn.id)}>
+                  查看本轮审计 <ArrowUpRight size={14} />
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="answer-head">
+              <img src="/icon.svg" alt="" width="26" height="26" />
+              <strong>智阅织程</strong>
+              <span className="answer-status" data-state={state} role="status">
+                <Icon aria-hidden="true" size={14} />
+                {label}
+              </span>
+            </div>
+          )}
 
           {!turn.isolated && !turn.stopped && turn.reasoningText.trim().length > 0 && (
             <div className="turn-reasoning rounded-2xl bg-surface-1 px-3.5 py-2 text-xs">
@@ -176,7 +195,7 @@ export const ResearchTurn = memo(function ResearchTurn({
           )}
           {turn.excerpts?.length ? (
             <div className="extracts">
-              {turn.notice && <p className="excerpt-warn">{turn.notice}</p>}
+              {!turn.isolated && turn.notice && <p className="excerpt-warn">{turn.notice}</p>}
               <p className="extract-count">
                 <strong>原文依据</strong>
                 <span className="extract-hint">点击片段回到原文</span>
@@ -292,7 +311,11 @@ export const ResearchTurn = memo(function ResearchTurn({
                 选择文献源 <ArrowUpRight size={15} />
               </button>
             )}
-          <AnswerTrace turn={turn} onOpenCitation={onOpenCitation} onReview={onReview} />
+          <AnswerTrace
+            turn={turn}
+            onOpenCitation={onOpenCitation}
+            onReview={turn.isolated ? undefined : onReview}
+          />
           {!turn.streaming && turn.canCopy && (
             <button type="button" className="answer-copy" onClick={() => void copy()}>
               <Copy size={14} />

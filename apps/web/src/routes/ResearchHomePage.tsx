@@ -201,12 +201,18 @@ export function ResearchHomePage({
           onClickCapture={(event) => {
             if (!(event.target instanceof Element)) return;
             const button = event.target.closest<HTMLButtonElement>(
-              '.cons-grid button, .quick-readout button, .cover-proof :is(.cover-link, .cover-measure, .cover-quote-link), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
+              '.cons-grid button, .cons-fetch, .cons-open-source, .quick-readout button, .cover-proof :is(.proof-read, .cover-quote-link), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
             );
             if (!button) return;
             if (citationOrigin.current) delete citationOrigin.current.dataset.citationActive;
-            citationOrigin.current = button;
-            button.dataset.citationActive = 'true';
+            // The fetch action disappears once the original PDF is available.
+            const origin = button.matches('.cons-fetch')
+              ? (button
+                  .closest('.consistency')
+                  ?.querySelector<HTMLButtonElement>('[data-fetch-target]') ?? button)
+              : button;
+            citationOrigin.current = origin;
+            origin.dataset.citationActive = 'true';
           }}
           onScroll={(e) => {
             const el = e.currentTarget;
@@ -220,10 +226,9 @@ export function ResearchHomePage({
                   attachment={chat.attachedCsv}
                   chooseSources={chooseSources}
                   upload={upload}
+                  attach={attach}
+                  runScan={runScan}
                 />
-                {!chat.attachedCsv && !studioTab && (
-                  <InspectionLaunch run={runScan} busy={upload.importing} />
-                )}
                 {composer}
                 <ResearchStart
                   ask={(prompt) => ask(prompt, 'starter')}
@@ -239,6 +244,7 @@ export function ResearchHomePage({
                     turn={turn}
                     upload={upload}
                     onNote={onNote}
+                    onScan={chat.streaming ? undefined : runScan}
                     onOpenCitation={openCitationInReader}
                     onReview={openAudit}
                     onSources={chooseSources}

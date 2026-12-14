@@ -3,6 +3,8 @@ import {
   ArrowUpRight,
   ArrowRight,
   BookOpen,
+  FileUp,
+  ScanSearch,
   BookOpenText,
   ChartColumn,
   ChevronLeft,
@@ -23,6 +25,8 @@ import {
 import type { CsvAttachment, PaperImports } from '../lib/use-paper-imports';
 import { DEMO_PAPER_V7, parseCsvDataset } from '@scholarweave/research-engine';
 import { useLibrary, useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
+import { checkPaper, type PaperCheck } from '../lib/inspect-paper';
+import { InspectionLaunch } from './ConsistencyPanel';
 import { PaperCover } from './PaperCover';
 import { EvidenceSky } from './EvidenceSky';
 import './research-cover.css';
@@ -75,10 +79,14 @@ export function Welcome({
   attachment,
   chooseSources,
   upload,
+  runScan,
+  attach,
 }: {
   attachment: CsvAttachment | null;
   chooseSources: () => void;
   upload: PaperImports;
+  runScan: (check: PaperCheck) => void;
+  attach: () => void;
 }) {
   const csv = attachment?.name;
   // Avoid a second large-file parse on the home screen. Full datasets stay in the chart tool.
@@ -98,6 +106,13 @@ export function Welcome({
   const selected = papers.filter((p) => selectedPaperIds.includes(p.id));
   const source = selected.find((p) => p.source === 'demo' && p.id === DEMO_PAPER_V7.id);
   const examples = trainingExamples(source);
+  const demo = source && checkPaper(source);
+  const discrepancy = demo?.groups.find((g) => g.differs);
+  const scores = new Map<string, string[]>();
+  for (const record of discrepancy?.records ?? []) {
+    const location = record.kind === 'body' ? '正文 ' + record.location : record.location;
+    scores.set(record.value, [...(scores.get(record.value) ?? []), location]);
+  }
   const current = index % Math.max(1, examples.length);
   const example = !csv && examples[current];
   // The cover reads from the published abstract. The offline teaching
@@ -144,7 +159,10 @@ export function Welcome({
     const group = anchors.current;
     if (group?.contains(event.currentTarget)) {
       const position = (next + examples.length) % examples.length;
-      group.querySelectorAll('button')[position]?.focus({ preventScroll: true });
+      // In split view only the active metric is visible after React commits.
+      requestAnimationFrame(() =>
+        group.querySelectorAll('button')[position]?.focus({ preventScroll: true }),
+      );
     }
   }
 
@@ -157,82 +175,83 @@ export function Welcome({
   }
 
   return (
-    <header className="research-cover" data-example={!!example} data-compact={!!studioTab}>
-      {!studioTab && (example || (!paper?.hasBinary && !csv)) && <EvidenceSky />}
-      {example ? (
-        <figure
-          className="cover-proof"
-          data-index={current}
-          onTouchStart={(event) => {
-            const start = event.touches[0];
-            touch.current =
-              event.touches.length === 1 && start && !(event.target as Element).closest('button')
-                ? { x: start.clientX, y: start.clientY }
-                : null;
-          }}
-          onTouchCancel={() => {
-            touch.current = null;
-          }}
-          onTouchEnd={(event) => {
-            const start = touch.current;
-            touch.current = null;
-            const end = event.changedTouches[0];
-            if (!start || !end || event.touches.length) return;
-            const dx = end.clientX - start.x;
-            if (Math.abs(dx) > Math.max(44, Math.abs(end.clientY - start.y) * 1.6))
-              selectExample(current + (dx < 0 ? 1 : -1));
-          }}
-        >
-          <figcaption>
-            <span>
-              <BookOpen size={15} /> {current === 1 ? '摘要数据' : '摘要原句'} · 第 1 页
-            </span>
-            <cite lang="en">{example.title}</cite>
-            {!studioTab && (
-              <button
-                type="button"
-                className="cover-original"
-                onClick={viewOriginal}
-                disabled={upload.importing}
-                aria-label="看原页，载入 v7 原件并定位摘要"
-                title="从 arXiv 载入 v7 原件，定位第 1 页"
-              >
-                {upload.importing ? '载入中' : '看原页'} <ArrowUpRight size={14} />
-              </button>
+    <>
+      <header className="research-cover" data-example={!!example} data-compact={!!studioTab}>
+        {!studioTab && !example && !paper?.hasBinary && !csv && <EvidenceSky />}
+        {example ? (
+          <figure
+            className="cover-proof"
+            data-index={current}
+            onTouchStart={(event) => {
+              const start = event.touches[0];
+              touch.current =
+                event.touches.length === 1 && start && !(event.target as Element).closest('button')
+                  ? { x: start.clientX, y: start.clientY }
+                  : null;
+            }}
+            onTouchCancel={() => {
+              touch.current = null;
+            }}
+            onTouchEnd={(event) => {
+              const start = touch.current;
+              touch.current = null;
+              const end = event.changedTouches[0];
+              if (!start || !end || event.touches.length) return;
+              const dx = end.clientX - start.x;
+              if (Math.abs(dx) > Math.max(44, Math.abs(end.clientY - start.y) * 1.6))
+                selectExample(current + (dx < 0 ? 1 : -1));
+            }}
+          >
+            {demo && discrepancy && !studioTab && (
+              <div className="case-study">
+                <div className="case-intro">
+                  <p className="case-source">
+                    <ScanSearch size={16} aria-hidden />
+                    论文矛盾检测 · 示例 <cite lang="en">{example.title}</cite>
+                  </p>
+                  <h1>
+                    同一篇论文，<em>该引用哪个数？</em>
+                  </h1>
+                  <p className="case-context">
+                    {discrepancy.dataset} · {discrepancy.scope} {discrepancy.metric} ·
+                    摘要与正文对照
+                  </p>
+                </div>
+                <div className="case-spread">
+                  <EvidenceSky />
+                  <div className="case-values">
+                    {Array.from(scores, ([value, locations]) => (
+                      <div key={value}>
+                        <span>{locations.join(' · ')}</span>
+                        <strong>{value}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div className="case-actions">
+                  <button
+                    className="cover-link"
+                    type="button"
+                    disabled={upload.importing}
+                    aria-label="论文矛盾检测 · 核对三处原文"
+                    onClick={() => runScan(demo)}
+                  >
+                    核对三处原文 <ArrowRight size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    className="case-upload"
+                    onClick={attach}
+                    disabled={upload.importing}
+                  >
+                    <FileUp size={16} />
+                    导入我的论文
+                  </button>
+                </div>
+              </div>
             )}
-          </figcaption>
-          <h1>
-            每个结论，
-            <wbr />
-            都能回到<em>原文</em>
-          </h1>
-          <blockquote lang="en">
-            {
-              ['Our model achieves ', 'English-to-French translation · ', '…after training for '][
-                current
-              ]
-            }
-            <button
-              type="button"
-              className="cover-quote-link"
-              aria-label={`查看 ${example.score} ${example.unit} 的示例原句`}
-              onClick={() => openCitationInReader(example.target)}
-            >
-              <mark>
-                {example.score} {example.unit}
-              </mark>
-            </button>
-            {[' on the WMT 2014 English-to-German…', '', ' on eight GPUs…'][current]}
-          </blockquote>
-          <div className="cover-actions">
-            <button
-              type="button"
-              className="cover-link"
-              onClick={() => openCitationInReader(example.target)}
-            >
-              查看示例原文 <ArrowRight size={17} />
-            </button>
-            {examples.length > 1 && (
+            <figcaption className="proof-strip">
+              {studioTab && <cite>{example.title}</cite>}
               <div className="proof-switch" role="group" aria-label="切换示例证据">
                 <button
                   type="button"
@@ -242,22 +261,24 @@ export function Welcome({
                 >
                   <ChevronLeft size={17} />
                 </button>
-                <span aria-live="polite" aria-atomic="true">
-                  <span className="visually-hidden">
-                    {example.label} · {example.score} {example.unit}，第 {current + 1} 条，共{' '}
-                    {examples.length} 条
-                  </span>
-                  <span className="proof-count" aria-hidden="true">
-                    {current + 1} / {examples.length}
-                  </span>
-                  <span className="proof-metric" aria-hidden="true">
-                    {example.short}
-                    <span>
-                      {examples.map((item, i) => (
-                        <i key={item.short} data-active={current === i} />
-                      ))}
-                    </span>
-                  </span>
+                <div className="cover-points" ref={anchors} role="group" aria-label="选择证据指标">
+                  {examples.map((item, i) => (
+                    <button
+                      key={item.short}
+                      type="button"
+                      aria-label={item.short + ' · ' + item.score + ' ' + item.unit}
+                      aria-pressed={current === i}
+                      tabIndex={current === i ? 0 : -1}
+                      onClick={() => selectExample(i)}
+                      onKeyDown={navigateExample}
+                    >
+                      {item.short}
+                    </button>
+                  ))}
+                </div>
+                <span className="visually-hidden" aria-live="polite" aria-atomic="true">
+                  {example.label} · {example.score} {example.unit}，第 {current + 1} 条，共{' '}
+                  {examples.length} 条
                 </span>
                 <button
                   type="button"
@@ -268,96 +289,108 @@ export function Welcome({
                   <ChevronRight size={17} />
                 </button>
               </div>
-            )}
-          </div>
-          <div className="cover-constellation">
-            <button
-              className="cover-measure"
-              type="button"
-              onClick={() => openCitationInReader(example.target)}
-              aria-label={`定位示例原句 · ${example.label} · ${example.score} ${example.unit}`}
-            >
-              <strong key={example.label}>
-                {example.score} <small>{example.unit}</small>
-              </strong>
-              <ArrowUpRight size={18} aria-hidden />
-              <span>{example.label}</span>
-            </button>
-            <div className="cover-points" ref={anchors} role="group" aria-label="选择证据指标">
-              {examples.map((item, i) => (
+              <blockquote lang="en">
+                <span>
+                  {['… achieves ', 'English-to-French · ', '…after training for '][current]}
+                </span>
                 <button
-                  key={item.short}
                   type="button"
-                  aria-label={`${item.short} · ${item.score} ${item.unit}`}
-                  aria-pressed={current === i}
-                  tabIndex={current === i ? 0 : -1}
-                  onClick={() => selectExample(i)}
-                  onKeyDown={navigateExample}
+                  className="cover-quote-link"
+                  aria-label={'查看 ' + example.score + ' ' + example.unit + ' 的示例原句'}
+                  onClick={() => openCitationInReader(example.target)}
                 >
-                  <span>{item.short}</span>
+                  <mark>
+                    {example.score} {example.unit}
+                  </mark>
                 </button>
-              ))}
+                <span>{[' on WMT 2014…', '', ' on eight GPUs…'][current]}</span>
+              </blockquote>
+              <div className="proof-actions">
+                <button
+                  type="button"
+                  className="proof-read"
+                  aria-label="查看示例原文"
+                  title="查看示例原文"
+                  onClick={() => openCitationInReader(example.target)}
+                >
+                  <BookOpen size={16} />
+                  <span>查看示例原文</span>
+                </button>
+                {!studioTab && (
+                  <button
+                    type="button"
+                    className="cover-original"
+                    onClick={viewOriginal}
+                    disabled={upload.importing}
+                    aria-label="看原页，载入 v7 原件并定位摘要"
+                    title="从 arXiv 载入 v7 原件，定位第 1 页"
+                  >
+                    {upload.importing ? '载入中' : '看原页'} <ArrowUpRight size={14} />
+                  </button>
+                )}
+              </div>
+            </figcaption>
+          </figure>
+        ) : !csv && paper?.hasBinary ? (
+          <PaperCover key={paper.id} paper={paper} count={selected.length} />
+        ) : (
+          <div className="cover-work" data-dataset={!!csv}>
+            <div className="cover-caption">
+              {csv ? <FileSpreadsheet size={16} /> : <ScanLine size={16} />}
+              {csv ? '实验数据' : paper ? '文献问答' : '文献库'}
+              {sample && (
+                <span>
+                  {sample.rows.length} 行 × {sample.headers.length} 列
+                </span>
+              )}
             </div>
-          </div>
-        </figure>
-      ) : !csv && paper?.hasBinary ? (
-        <PaperCover key={paper.id} paper={paper} count={selected.length} />
-      ) : (
-        <div className="cover-work" data-dataset={!!csv}>
-          <div className="cover-caption">
-            {csv ? <FileSpreadsheet size={16} /> : <ScanLine size={16} />}
-            {csv ? '实验数据' : paper ? '文献问答' : '文献库'}
-            {sample && (
-              <span>
-                {sample.rows.length} 行 × {sample.headers.length} 列
-              </span>
-            )}
-          </div>
-          <h1>{csv ? '从数据到图表' : paper ? '向所选文献提问' : '从一篇文献开始'}</h1>
-          <p title={csv || paper?.title}>
-            {csv ||
-              (paper
-                ? paper.title.replace(/^示例节选 · /, '') +
-                  (selected.length > 1 ? ' 等 ' + selected.length + ' 篇文献' : '')
-                : '勾选已有文献，或把 PDF 和 CSV 拖到这里。')}
-          </p>
-          <button className="cover-link" type="button" onClick={openDocument}>
-            {csv ? '打开实验制图' : paper ? '打开精读' : '选择文献源'}
-            <ArrowRight size={17} />
-          </button>
-          {sample && !studioTab && columns.length > 0 && (
-            <div className="cover-data">
-              <span>
-                <FileSpreadsheet size={15} aria-hidden /> CSV 预览{' '}
-                <small>{sample.numericColumns.length} 个数值列</small>
-              </span>
-              <table aria-label="表格内容预览">
-                <thead>
-                  <tr>
-                    {columns.map((name) => (
-                      <th scope="col" key={name} title={name}>
-                        {name}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {sample.rows.slice(0, 4).map((row, i) => (
-                    <tr key={i}>
+            <h1>{csv ? '从数据到图表' : paper ? '向所选文献提问' : '从一篇文献开始'}</h1>
+            <p title={csv || paper?.title}>
+              {csv ||
+                (paper
+                  ? paper.title.replace(/^示例节选 · /, '') +
+                    (selected.length > 1 ? ' 等 ' + selected.length + ' 篇文献' : '')
+                  : '勾选已有文献，或把 PDF 和 CSV 拖到这里。')}
+            </p>
+            <button className="cover-link" type="button" onClick={openDocument}>
+              {csv ? '打开实验制图' : paper ? '打开精读' : '选择文献源'}
+              <ArrowRight size={17} />
+            </button>
+            {sample && !studioTab && columns.length > 0 && (
+              <div className="cover-data">
+                <span>
+                  <FileSpreadsheet size={15} aria-hidden /> CSV 预览{' '}
+                  <small>{sample.numericColumns.length} 个数值列</small>
+                </span>
+                <table aria-label="表格内容预览">
+                  <thead>
+                    <tr>
                       {columns.map((name) => (
-                        <td key={name} title={String(row[name])}>
-                          {row[name]}
-                        </td>
+                        <th scope="col" key={name} title={name}>
+                          {name}
+                        </th>
                       ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
-    </header>
+                  </thead>
+                  <tbody>
+                    {sample.rows.slice(0, 4).map((row, i) => (
+                      <tr key={i}>
+                        {columns.map((name) => (
+                          <td key={name} title={String(row[name])}>
+                            {row[name]}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </header>
+      {!csv && !studioTab && !example && <InspectionLaunch run={runScan} busy={upload.importing} />}
+    </>
   );
 }
 

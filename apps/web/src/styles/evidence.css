@@ -685,3 +685,34 @@
     background-size: 0% 95%;
   }
 }
+
+/* Keep an isolated model draft separate from the usable source material. */
+.draft-review {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 18px;
+  flex-wrap: wrap;
+  border: 1px solid color-mix(in srgb, var(--gold) 22%, var(--line));
+  background: var(--gold-wash);
+  border-radius: 12px;
+  padding: 11px 15px;
+  margin: 14px 0;
+}
+.draft-review p {
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.6;
+  margin-top: 3px;
+}
+.research-turn .draft-review .answer-status[data-state='quarantined'] {
+  background: none;
+  color: var(--gold-ink);
+  font-size: 14px;
+  font-weight: 650;
+  padding: 0;
+}
+.research-turn .draft-review .turn-audit {
+  font-size: 13px;
+  font-weight: 550;
+}

@@ -161,6 +161,17 @@ export function ResearchComposer({
 }: ComposerProps) {
   const shelf = useShelf();
   const empty = !chat.turns.length;
+  const { activePaper } = useLibrary();
+  const check = chat.turns.at(-1)?.check;
+  // The attachment chip or matched example already shows the successful import.
+  // Keep the announcement audible without displacing the review controls.
+  const announcedInContext =
+    !upload.importing &&
+    ((chat.attachedCsv && upload.busyMsg === '已添加表格 ' + chat.attachedCsv.name) ||
+      (check?.demo &&
+        activePaper.hasBinary &&
+        activePaper.arxivId === check.title &&
+        upload.busyMsg === '已载入 ' + activePaper.pageCount + ' 页真实原件'));
   return (
     <form
       className="composer"
@@ -185,9 +196,7 @@ export function ResearchComposer({
       )}
       {!shelf.inline &&
         !shelf.drawer &&
-        (chat.attachedCsv &&
-        !upload.importing &&
-        upload.busyMsg === '已添加表格 ' + chat.attachedCsv.name ? (
+        (announcedInContext ? (
           <span className="sr-only" role="status">
             {upload.busyMsg}
           </span>
@@ -209,7 +218,7 @@ export function ResearchComposer({
           chat.attachedCsv
             ? '询问表格数据，或核对文献中的结论…'
             : empty
-              ? '向文献提问，或粘贴一段需要核实的结论…'
+              ? '向文献提问，或粘贴待核实的结论…'
               : '继续追问，或核对新的结论…'
         }
         onKeyDown={(e) => {

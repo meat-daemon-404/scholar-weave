@@ -74,15 +74,15 @@ test('the cover opens inline figures and keeps the excerpt in sync in split view
     await expect(page.locator('blockquote mark')).toHaveText('3.5 days');
     await page.keyboard.press('ArrowLeft');
     await expect(metric).toBeFocused();
-    const large = page.getByRole('button', { name: /定位示例原句.*41.8 BLEU/ });
+    const large = action(page, '查看 41.8 BLEU 的示例原句');
     await large.click();
     await expect(focused).toContainText('41.8 BLEU');
     await action(page, '下一条证据').click();
     await expect(focused).toContainText('3.5 days');
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('button', { name: /定位示例原句.*3.5 days/ })).toBeFocused();
+    await expect(action(page, '查看 3.5 days 的示例原句')).toBeFocused();
   } else {
-    const title = page.getByRole('heading', { level: 1, name: /每个结论/ });
+    const title = page.getByRole('heading', { level: 1, name: /该引用哪个数/ });
     await title.dispatchEvent('touchstart', {
       touches: [{ identifier: 1, clientX: 274, clientY: 225 }],
     });
