@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,6 +10,9 @@ const pkg = JSON.parse(readFileSync(resolve(rootDir, 'package.json'), 'utf8'));
 let commit;
 let modified = null;
 try {
+  // An extracted ZIP may live inside a different checkout. Do not inherit
+  // that repository's identity. Git worktrees also have a .git file here.
+  if (!existsSync(resolve(rootDir, '.git'))) throw new Error('Source archive');
   commit = execSync('git rev-parse --short HEAD', {
     cwd: rootDir,
     stdio: ['ignore', 'pipe', 'ignore'],
