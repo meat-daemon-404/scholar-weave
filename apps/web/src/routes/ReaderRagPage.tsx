@@ -1,3 +1,4 @@
+import { checkPaper, type PaperCheck } from '../lib/inspect-paper';
 import {
   useDeferredValue,
   useEffect,
@@ -133,15 +134,20 @@ function textOrigin(paper: WorkspacePaper, page?: PdfPage) {
   return 'PDF 提取文本';
 }
 
-export function ReaderRagPage() {
+type ScanProps = { onScan?: (result: PaperCheck) => void };
+export function ReaderRagPage({ onScan }: ScanProps) {
   const { activePaper } = useLibrary();
   return (
-    <PaperReader key={activePaper.id + ':' + activePaper.hasBinary} activePaper={activePaper} />
+    <PaperReader
+      onScan={onScan}
+      key={activePaper.id + ':' + activePaper.hasBinary}
+      activePaper={activePaper}
+    />
   );
 }
 
-function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
-  const { papers, addPaper, setActivePaperId, allChunks } = useLibrary();
+function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & ScanProps) {
+  const { papers, selectedPaperIds, addPaper, setActivePaperId, allChunks } = useLibrary();
   const { activeCitationTarget, setActiveCitationTarget, openCitationInReader } = useStudioUi();
   const { llmConfig, serverLlm } = useRuntime();
   const [viewMode, setViewMode] = useState<'bilingual' | 'document'>(
@@ -841,6 +847,24 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     effectiveShowToc && (activePaper.outline.length > 0 || activePaper.captions.length > 0) ? (
       <ReaderChapters compact {...navigation} />
     ) : null;
+  const showLocation = revealing || !!currentPageObj?.ocrStatus;
+  const fullScan =
+    activePaper.hasBinary &&
+    onScan &&
+    activePaper.pages?.length &&
+    selectedPaperIds.includes(activePaper.id) ? (
+      <button
+        type="button"
+        className="reader-scan"
+        title="使用当前原件进行本地检测，扫描页只供人工核对"
+        onClick={() => {
+          const result = checkPaper(activePaper);
+          if (result) onScan(result);
+        }}
+      >
+        核对全文 · {activePaper.pageCount} 页
+      </button>
+    ) : null;
   const pageControls = (
     <div className="reader-nav flex flex-wrap items-center gap-2">
       <div className="reader-page-controls" role="group" aria-label="翻页">
@@ -891,7 +915,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
           aria-label="PDF 缩放"
           className="reader-zoom flex flex-wrap gap-1 ml-auto"
         >
-          {[1, 1.25, 1.5].map((scale) => (
+          {[1, 1.25, 1.5, 2].map((scale) => (
             <button
               key={scale}
               type="button"
@@ -1376,7 +1400,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                 >
                   <div
                     className={
-                      activePaper.hasBinary && !revealing && !currentPageObj?.ocrStatus
+                      activePaper.hasBinary && !showLocation
                         ? 'reader-location sr-only'
                         : 'reader-location'
                     }
@@ -1403,6 +1427,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                             ' 行'}
                       </span>
                     )}
+                    {showLocation && fullScan}
                   </div>
                   {currentPageObj?.ocrStatus === 'low-quality' && currentPageObj.ocrDraft && (
                     <details className="reader-ocr-draft">
@@ -1438,6 +1463,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                         <>
                           {pageControls}
                           {compactChapters}
+                          {!showLocation && fullScan}
                         </>
                       }
                     />

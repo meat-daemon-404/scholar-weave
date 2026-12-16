@@ -585,6 +585,22 @@ export function CopilotVizPage({
           </button>
         ))}
       </div>
+      {!writing && draft.trim() && (
+        <button
+          type="button"
+          className="resume-draft"
+          onClick={() => {
+            selectView('writing');
+            requestAnimationFrame(() => draftEditor.current?.focus());
+          }}
+        >
+          <FilePenLine size={16} aria-hidden />
+          继续上次草稿{' '}
+          <span>
+            {writingAudit.wordCount} 字符 · {message}
+          </span>
+        </button>
+      )}
 
       {writing ? (
         <section className="viz-writing" aria-label="学术写作蓝图自查">

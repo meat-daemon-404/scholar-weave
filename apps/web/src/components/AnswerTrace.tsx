@@ -34,6 +34,10 @@ interface Props {
 
 export function AnswerTrace({ turn, onReview, onOpenCitation }: Props) {
   const [open, setOpen] = useState(false);
+  const tasks = turn.steps.find(
+    (s) => s.phase === 'observation' && s.title.startsWith('分项检索 · '),
+  );
+  const gaps = turn.steps.find((s) => s.phase === 'reflection' && s.title.startsWith('待补证 · '));
   const tools = turn.steps.filter((s) => s.phase === 'tool_call');
   const auditLink = onReview && !turn.streaming && (
     <button type="button" className="turn-audit" onClick={() => onReview(turn.id)}>
@@ -62,6 +66,15 @@ export function AnswerTrace({ turn, onReview, onOpenCitation }: Props) {
         )}
         {(turn.isolated || turn.stopped) && auditLink}
       </div>
+      {tasks && (
+        <details className="goal-coverage" data-gap={!!gaps}>
+          <summary>
+            {tasks.title} <strong>{gaps?.title ?? '首批均有候选'}</strong>
+          </summary>
+          <p>{tasks.detail}</p>
+          {gaps && <p>{gaps.detail}</p>}
+        </details>
+      )}
       {turn.streaming && (
         <div className="trace-live" aria-live="polite" aria-atomic="true">
           <span aria-hidden="true" />

@@ -1094,3 +1094,29 @@
   border-radius: 8px;
   color: var(--accent);
 }
+
+.reader-view .reader-location .reader-scan {
+  margin-inline-start: auto;
+  padding: 4px 8px;
+}
+@container paper (width < 400px) {
+  .reader-view .pdf-info .reader-zoom button {
+    padding-inline: 4px;
+    font-size: 12px;
+  }
+  .reader-view .reader-location .reader-scan {
+    font-size: 12px;
+    min-height: 30px;
+  }
+}
+
+/* At 320px the original-page dialog still offers finer magnification. */
+@container reader (width < 354px) {
+  .reader-view .pdf-info .reader-zoom button:last-child:not([aria-pressed='true']) {
+    display: none;
+  }
+  .reader-view .pdf-info .reader-zoom button {
+    font-size: 11px;
+    padding-inline: 3px;
+  }
+}

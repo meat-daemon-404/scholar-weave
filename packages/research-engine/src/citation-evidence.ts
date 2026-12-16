@@ -428,17 +428,26 @@ export function collectGroundedDirections(
     .flatMap((item) => {
       const terms = subjectTerms(item.snippet);
       if (terms.size < 3) return [];
-      const later = findings.find((finding) => {
+      let later: (typeof findings)[number] | undefined;
+      let overlap: string[] = [];
+      for (const finding of findings) {
         if (
           workKey(finding.paper) === workKey(item.paper) ||
           !item.paper.year ||
           finding.paper.year <= item.paper.year
         )
-          return false;
+          continue;
         const common = [...terms].filter((term) => finding.terms.has(term));
-        return common.length >= 3 && common.length / terms.size >= 0.6;
-      });
-      return [{ ...item, later, terms: [...terms].slice(0, 4) }];
+        if (
+          common.length >= 3 &&
+          common.length / terms.size >= 0.6 &&
+          common.length > overlap.length
+        ) {
+          later = finding;
+          overlap = common;
+        }
+      }
+      return [{ ...item, later, overlap, termCount: terms.size, terms: [...terms].slice(0, 4) }];
     });
   // A preprint revision is another source for the same statement, not a
   // second open problem. Never collapse identical claims by unrelated papers.

@@ -132,7 +132,7 @@ function mention(metric: string) {
 
 type Place = Pick<Observation, 'page' | 'location' | 'kind' | 'paragraph'>;
 const measure =
-  /\b(?:RMSE|throughput|training (?:time|took|lasted)|parameters?(?=\s*(?:[=:]\s*\d|[.,;]|$))|BLEU|accuracy|precision|recall|F1(?:[- ]score)?|(?:ROC|PR)[- ]?AUC|AUC(?:[- ]?(?:ROC|PR))?|AU(?:ROC|PRC?)|latency|sample size|(?:final |analytic(?:al)? |final analytic(?:al)? )sample(?= (?:comprised|consisted of|included|contained|was|of)\b)|n(?=\s*=\s*\d+[,\d]*\s*\)))\b|准确率|精确率|召回率|延迟|样本量|均方根误差|吞吐量|参数量|训练耗时|(?:训练集|验证集|测试集)(?=\s*(?:包含|共有|含有)\s*\d[\d,]*\s*(?:个|条|份)?样本)/gi;
+  /\b(?:RMSE|throughput|training (?:time|took|lasted)|parameters?(?=\s*(?:[=:]\s*\d|[.,;]|$))|BLEU|accuracy|precision|recall|F1(?:[- ]score)?|(?:ROC|PR)[- ]?AUC|AUC(?:[- ]?(?:ROC|PR))?|AU(?:ROC|PRC?)|latency|sample size|(?<!sample )(?:included|enrolled|recruited|screened)(?=\s+\d[\d,]*\s+(?:(?:adult|pediatric|elderly)\s+)?(?:patients?|participants?|subjects?|individuals?|children|adults?)\b)|(?:final |analytic(?:al)? |final analytic(?:al)? )sample(?= (?:comprised|consisted of|included|contained|was|of)\b)|n(?=\s*=\s*\d+[,\d]*\s*\)))\b|(?:纳入|入组|招募|筛查|完成随访)(?=\s*(?:了|共)?\s*\d[\d,]*\s*(?:名|例|位|人)(?:患者|受试者|参与者|志愿者|儿童|成人|病人|(?=[，。；\s]|$)))|准确率|精确率|召回率|延迟|样本量|均方根误差|吞吐量|参数量|训练耗时|(?:训练集|验证集|测试集)(?=\s*(?:包含|共有|含有)\s*\d[\d,]*\s*(?:个|条|份)?样本)/gi;
 
 // Keep subjects when explicitly named. Reject multi-experiment comparisons
 // rather than merging two conditions just because they share the same unit.
@@ -166,7 +166,7 @@ const unit = String.raw`(%|％|per\s?cent\b|(?:milli|micro)?seconds?\b|(?:m|u|μ
 const following = new RegExp(
   String.raw`^\s*(?:(?:score|[得分数值]{1,2}|@\s*\d+\b|[的在]?\s*第?\s*\d{1,2}(?:\.\d+)?\s*百分位(?:数|处)?)\s*)?` +
     String.raw`(?:(?:across|over)\s+(?:\d+|two|three|four|five|ten)\s+(?:runs?|trials?)\s+)?(?:(?:of|on|for|from)\s+(?:[a-z][\w-]*\s+){1,12}?(?=(?:of|at|is|was|reaches|reached|equals|stands at|achieves|[:=])\s*\d))?` +
-    String.raw`(?:(?:of|at|is|was|reaches|reached|equals|stands at|achieves|comprised|included|contained|consisted of|包含|共有|含有|(?:最终)?(?:确定)?为|达到|可达|达|是|共|(?:缩短|延长|提高|上升|增加|降|下降|降低)\s*(?:到|至)|[:=：])\s*){0,2}` +
+    String.raw`(?:(?:of|at|is|was|reaches|reached|equals|stands at|achieves|comprised|included|contained|consisted of|了|包含|共有|含有|(?:最终)?(?:确定)?为|达到|可达|达|是|共|(?:缩短|延长|提高|上升|增加|降|下降|降低)\s*(?:到|至)|[:=：])\s*){0,2}` +
     number +
     String.raw`\s*` +
     unit,
@@ -231,6 +231,12 @@ function prose(
     const metric = mention(match[0]);
     const left = sentence.slice(0, at),
       right = sentence.slice(at + match[0].length);
+    if (
+      metric === '样本量' &&
+      /^(?:included|enrolled|recruited|screened|纳入|入组|招募|筛查|完成随访)$/i.test(match[0]) &&
+      /(?:\b(?:not|never|excluded|planned|target|aimed to)\b|未(?:曾)?$|拟$|计划|排除)/i.test(left)
+    )
+      continue;
     const post = metric === 'BLEU' && /^\s+on\b/i.test(right) ? null : right.match(following);
     const before = left.match(preceding);
     const m = post ?? before;

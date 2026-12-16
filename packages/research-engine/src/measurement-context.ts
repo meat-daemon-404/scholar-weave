@@ -69,8 +69,43 @@ function precisionModes(text: string) {
     ),
   );
 }
+
+// Compare only like-for-like observations. A missing facet is unknown,
+// never a wildcard. Shared Chinese/English keys survive bilingual abstracts.
+const cohortFacets: Record<string, Record<string, RegExp>> = {
+  人群: {
+    成人: /\badults?\b|成年人?|成人/i,
+    儿童: /\b(?:child(?:ren)?|pa?ediatric|kids?)\b|儿童|儿科|小儿/i,
+    青少年: /\b(?:adolescents?|teenagers?)\b|青少年/i,
+    老年: /\b(?:elderly|seniors?|geriatrics?)\b|老年/i,
+    新生儿: /\b(?:neonates?|newborns?)\b|新生儿/i,
+  },
+  实验阶段: {
+    微调前:
+      /\b(?:(?:prior to|before|without|pre[- ])\s*(?:task[- ]specific )?fine[- ]?tuning|not fine[- ]?tuned)\b|微调(?:之)?前|未经微调|未微调/i,
+    微调后:
+      /\b(?:following|after|post[- ])\s*(?:task[- ]specific )?fine[- ]?tuning\b|微调(?:之)?后|(?<!未)经微调的/i,
+    干预前: /\b(?:before |pre[- ])(?:the )?(?:intervention|treatment)\b|干预前|治疗前/i,
+    干预后: /\b(?:after |post[- ])(?:the )?(?:intervention|treatment)\b|干预后|治疗后/i,
+  },
+  样本阶段: {
+    筛查: /\bscreened\b|筛查(?=了|人数|共|\s*\d)|初筛/i,
+    入组: /\b(?:(?:enrolled|recruited|(?<!final sample )included)\s+[\d,]+\s+(?:patients|participants|subjects))\b|纳入(?!分析)|入组|招募/i,
+    随访: /\b(?:completed (?:the )?follow[- ]?up|at follow[- ]?up)\b|完成随访|随访结束/i,
+    分析: /\b(?:analytic(?:al)? sample|final sample|included in (?:the )?(?:final )?analysis)\b|纳入分析|最终分析/i,
+  },
+};
+function facetValues(text: string, key: string) {
+  return Object.entries(cohortFacets[key]!)
+    .filter(([, rule]) => rule.test(text))
+    .map(([value]) => value);
+}
 export function conditions(text: string) {
   const fields: Record<string, string> = {};
+  for (const key of Object.keys(cohortFacets)) {
+    const values = facetValues(text, key);
+    if (values.length === 1) fields[key] = values[0]!;
+  }
   const capture = (key: string, rule: RegExp) => {
     const match = text.match(rule);
     if (match) fields[key] = (match[1] ?? match[0]).toLowerCase().replace(/\s+/g, ' ');
@@ -277,6 +312,8 @@ function unresolved(
 ) {
   const multiple = (rule: RegExp) =>
     new Set(Array.from(text.matchAll(new RegExp(rule, 'gi')), (m) => m[0].toLowerCase())).size > 1;
+  for (const key of Object.keys(cohortFacets))
+    if (!selected[key] && facetValues(text, key).length > 1) return key;
   if (!selected['设备'] && multiple(device)) return '设备';
   if (!selected['聚合方式'] && multiple(aggregationRule)) return '聚合方式';
   if (!selected['地区'] && multiple(regionRule)) return '地区';
@@ -368,6 +405,9 @@ export function claimContext(
   if (!previous) return { fields, antecedent: '' };
   const setup = conditions(previous);
   const keys = [
+    '人群',
+    '实验阶段',
+    '样本阶段',
     '数据划分',
     '评测集',
     '聚合方式',

@@ -1,4 +1,4 @@
-import type { EvidenceNote } from '../lib/inspect-paper';
+import type { EvidenceNote, PaperCheck } from '../lib/inspect-paper';
 import {
   Activity,
   lazy,
@@ -103,12 +103,13 @@ interface ReaderOrigin {
 }
 
 interface StudioProps {
+  onScan?: (result: PaperCheck) => void;
   note?: EvidenceNote;
   attachedCsv: CsvAttachment | null;
   setAttachedCsv: (csv: CsvAttachment | null) => void;
   setInput: Dispatch<SetStateAction<string>>;
 }
-export function StudioPane({ note, attachedCsv, setAttachedCsv, setInput }: StudioProps) {
+export function StudioPane({ onScan, note, attachedCsv, setAttachedCsv, setInput }: StudioProps) {
   const { studioTab, setStudioTab, studioExpanded, setStudioExpanded } = useStudioUi();
   const { papers, activePaper } = useLibrary();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -278,7 +279,7 @@ export function StudioPane({ note, attachedCsv, setAttachedCsv, setInput }: Stud
       </VisitedTool>
       {(studioTab === 'reader' || studioTab === 'audit') && (
         <ToolBody name={studioTab} key={studioTab}>
-          {studioTab === 'reader' && <LazyReaderRagPage />}
+          {studioTab === 'reader' && <LazyReaderRagPage onScan={onScan} />}
           {studioTab === 'audit' && <LazyStudioAuditPanel />}
         </ToolBody>
       )}

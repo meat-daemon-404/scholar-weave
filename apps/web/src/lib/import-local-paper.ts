@@ -21,6 +21,7 @@ export async function importLocalPaper(
     ?.split(/\b(?:references|bibliography)\b|参考文献/i, 1)[0]
     ?.slice(0, 3000);
   const arxiv =
+    parseArxivId(parsed.marginId) ??
     parseArxivId(header?.match(/^\s*arxiv:\s*\d{4}\.\d{4,5}(?:v\d+)?/im)?.[0]) ??
     parseArxivId(file.name);
   const arxivId = arxiv
@@ -59,7 +60,9 @@ export async function importLocalPaper(
     (p) => p.ocrStatus === 'failed' || p.ocrStatus === 'empty',
   ).length;
   const summary = [
-    parsed.pages.some((p) => p.ocrStatus === 'pending') ? '正文已可阅读，低文本页在后台检查' : '',
+    parsed.pages.some((p) => p.ocrStatus === 'pending')
+      ? '原件已可阅读，其余低文本页在后台识别'
+      : '',
     parsed.pages.some((p) => p.ocrStatus === 'low-quality')
       ? '部分扫描页识别质量较低，已留作草稿，请在「扫描件 OCR」核对'
       : '',

@@ -1915,24 +1915,54 @@ export function DiscoveryGraphPage() {
               <summary className="cursor-pointer">
                 {graph.followUpEvidence.length} 条已找到相似后续结果的方向
               </summary>
-              {graph.followUpEvidence.map(({ sources, finding }, index) => (
-                <div key={index} className="mt-2 flex flex-col gap-1">
-                  {[...sources, finding].map((evidence, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      className={`${ACTION} text-left`}
-                      data-reader-return="引用图谱"
-                      onClick={() => openCitationInReader(evidence)}
-                    >
-                      {i < sources.length ? '候选方向' : '后续结果'} · 《
-                      {nodeById.get(evidence.paperId)?.title}》
-                      {nodeById.get(evidence.paperId)?.arxivId} 第 {evidence.page} 页 ·{' '}
-                      {evidence.snippet}
-                    </button>
-                  ))}
-                </div>
-              ))}
+              {graph.followUpEvidence.map(({ sources, finding, overlap, termCount }, index) => {
+                const link = graph.edges.find(
+                  (e) =>
+                    e.source === finding.paperId && sources.some((s) => s.paperId === e.target),
+                )?.evidence;
+                return (
+                  <div key={index} className="mt-2 flex flex-col gap-1">
+                    <strong>
+                      {link ? '存在直接引用 · 是否回应待核' : '主题接近 · 未匹配到直接引用'}
+                    </strong>
+                    <p className="sw-net-note">
+                      后续原句命中 {overlap.length} / {termCount} 个方向词：
+                      {overlap.slice(0, 6).join('、')}。词项重合不代表问题已解决。
+                    </p>
+                    {link && (
+                      <button
+                        type="button"
+                        className="sw-net-proof"
+                        data-reader-return="引用图谱"
+                        onClick={() =>
+                          openCitationInReader({
+                            paperId: finding.paperId,
+                            page: link.page,
+                            snippet: link.anchor,
+                            referenceLines: link.referenceLines,
+                          })
+                        }
+                      >
+                        核对引用 · {matchLabel(link)} · 第 {link.page} 页
+                      </button>
+                    )}
+                    {[...sources, finding].map((evidence, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        className={`${ACTION} text-left`}
+                        data-reader-return="引用图谱"
+                        onClick={() => openCitationInReader(evidence)}
+                      >
+                        {i < sources.length ? '候选方向' : '后续结果'} · 《
+                        {nodeById.get(evidence.paperId)?.title}》
+                        {nodeById.get(evidence.paperId)?.arxivId} 第 {evidence.page} 页 ·{' '}
+                        {evidence.snippet}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })}
             </details>
           )}
         </section>

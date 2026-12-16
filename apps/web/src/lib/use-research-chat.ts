@@ -238,6 +238,7 @@ export function useResearchChat() {
     signal: AbortSignal,
     restricted: boolean,
     callbacks: {
+      onAttempt: () => void;
       onDelta: (delta: string) => void;
       onReplace: () => void;
       onReasoning: (chunk: string) => void;
@@ -294,6 +295,7 @@ export function useResearchChat() {
     if (signal.aborted) cancel();
     let watchdog = setTimeout(cancel, enableThinking ? 45000 : 30000);
     try {
+      callbacks.onAttempt();
       const resp = await fetch('/api/research/agent/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -568,7 +570,7 @@ export function useResearchChat() {
         csvAnswer = '无法读取这份 CSV，请检查分隔符、表头及数据格式。';
       }
     }
-    const { hits: candidates, trace: coverage } = csvAnswer
+    const retrieval = csvAnswer
       ? { hits: [], trace: '' }
       : pinned
         ? {
@@ -591,6 +593,8 @@ export function useResearchChat() {
                 selectedIds.includes(hit.chunk.paperId),
               ),
             );
+    const { hits: candidates, trace: coverage } = retrieval;
+    const work = 'work' in retrieval && Array.isArray(retrieval.work) ? retrieval.work : [];
     const ragHits = candidates.slice(0, 5);
     const recalled =
       !restricted && memoryEnabled && ragHits.length
@@ -698,8 +702,19 @@ export function useResearchChat() {
       initialSteps.push({
         index: initialSteps.length + 1,
         phase: 'observation',
-        title: '补充检索与文献覆盖',
+        title: work.length
+          ? '分项检索 · ' + work.map((w) => w.name).join(' / ')
+          : '补充检索与文献覆盖',
         detail: coverage,
+      });
+    const gaps = work.filter((w) => !w.refs.length || w.missing);
+    if (gaps.length)
+      initialSteps.push({
+        index: initialSteps.length + 1,
+        phase: 'reflection',
+        title: '待补证 · ' + gaps.map((w) => w.name).join(' / '),
+        detail: '首批证据未覆盖全部目标，不能从其他论文推断。请缩小文献范围或指定页码后复查。',
+        passed: false,
       });
     if (analysis)
       initialSteps.push({
@@ -764,6 +779,9 @@ export function useResearchChat() {
       '你是智阅织程（ScholarWeave）AI4S 科研智能体，请用清晰、克制、结构化的中文回答。',
       `研究者画像：专业=${researchProfile.major}；方向=${researchProfile.direction}；核心课程=${researchProfile.courseTopics.join('、')}。`,
       immuneBlock,
+      work.length
+        ? '分项检索记录：' + coverage + ' 逐项回答。未命中时只说明证据缺口，不得跨文献替代。'
+        : '',
       conflicts
         ? '本地原文对照发现有分歧的数值。分别保留每一项来源和数值，任何一处都不能代替全文结论。'
         : '',
@@ -876,6 +894,7 @@ export function useResearchChat() {
     let modelUsed = 'deterministic-grounded';
 
     let serviceMessage: string | undefined;
+    let started: number | undefined, firstTextMs: number | undefined;
     if (hasLiveLlm) {
       const llmRes = await streamLiveLlm(
         trimmed,
@@ -885,6 +904,9 @@ export function useResearchChat() {
         controller.signal,
         restricted,
         {
+          onAttempt: () => {
+            started = nowPerfMs();
+          },
           onReplace: () => {
             delete deltaBufRef.current[turnId];
             setTurns((prev) =>
@@ -892,6 +914,8 @@ export function useResearchChat() {
             );
           },
           onDelta: (delta) => {
+            if (started !== undefined && firstTextMs === undefined && delta.trim())
+              firstTextMs = Math.round(nowPerfMs() - started);
             deltaBufRef.current[turnId] = (deltaBufRef.current[turnId] ?? '') + delta;
             scheduleBufferFlush();
           },
@@ -989,13 +1013,12 @@ export function useResearchChat() {
     const finalBlockedNumbers = postAudit?.unverifiedNumbers ?? [];
     const finalBlockedCitations = [...(postAudit?.unverifiedCitations ?? [])];
     const issues: ReviewIssue[] = [...(postAudit?.issues ?? [])];
+    const citedIds = new Set(
+      postAudit ? Array.from(finalFullText.matchAll(/\[E(\d+)\]/gi), (m) => Number(m[1])) : [],
+    );
+    const located = delivered.filter((ev) => citedIds.has(ev.evidenceId));
     if (postAudit && ragHits.length && (pinned || comparison)) {
-      const citedIds = new Set(
-        Array.from(finalFullText.matchAll(/\[E(\d+)\]/gi), (m) => Number(m[1])),
-      );
-      const citedPapers = new Set(
-        delivered.filter((ev) => citedIds.has(ev.evidenceId)).map((ev) => ev.paperId),
-      );
+      const citedPapers = new Set(located.map((ev) => ev.paperId));
       if (pinned && !citedIds.has(1)) {
         finalBlockedCitations.push('缺少本轮 [E1] 引用');
         issues.push({ sentence: 0, reason: 'citation', evidenceIds: [1] });
@@ -1186,6 +1209,19 @@ export function useResearchChat() {
       unverifiedNumbersBlocked: finalBlockedNumbers,
       unverifiedCitationsBlocked: finalBlockedCitations,
       latencyMs: Math.round(nowPerfMs() - t0),
+      delivery: !hasLiveLlm
+        ? undefined
+        : stopped
+          ? 'cancelled'
+          : started === undefined
+            ? 'cooldown'
+            : usedMode === 'llm-grounded'
+              ? 'complete'
+              : 'failed',
+      firstTextMs,
+      candidateCount: delivered.length,
+      citedSources: postAudit ? citedIds.size : undefined,
+      resolvedSources: postAudit ? located.length : undefined,
     });
   }
 

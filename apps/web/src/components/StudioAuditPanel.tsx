@@ -215,6 +215,10 @@ export function StudioAuditPanel() {
   const [modelFilter, setModelFilter] = useState('');
   const [auditFilter, setAuditFilter] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
+  const requests = auditLogs.filter(
+    (log) => log.delivery === 'failed' || log.delivery === 'complete',
+  );
+  const failed = requests.filter((log) => log.delivery === 'failed').length;
   const matchingAudits = auditLogs.filter((log) =>
     log.goal.toLowerCase().includes(auditFilter.trim().toLowerCase()),
   );
@@ -377,6 +381,18 @@ export function StudioAuditPanel() {
               `## ${i + 1}. ${rec.goal}`,
               `- 时间：${rec.timestamp} · 模式：\`${rec.mode}\` · 模型：\`${rec.modelUsed}\` · 耗时：${rec.latencyMs}ms`,
               `- 文本匹配参考值：${(rec.groundednessScore * 100).toFixed(0)}% · 拦截未证实数字：${rec.unverifiedNumbersBlocked.length ? rec.unverifiedNumbersBlocked.join(', ') : '无'} · 拦截虚假引用：${rec.unverifiedCitationsBlocked?.length ? rec.unverifiedCitationsBlocked.join(', ') : '无'}`,
+              ...(rec.candidateCount !== undefined
+                ? [
+                    '- 片段数：' +
+                      rec.candidateCount +
+                      ' · 首段正文：' +
+                      (rec.firstTextMs === undefined ? '未测得' : rec.firstTextMs + ' ms') +
+                      ' · 可定位编号：' +
+                      (rec.citedSources ? rec.resolvedSources + ' / ' + rec.citedSources : '无') +
+                      ' · 通道：' +
+                      (rec.delivery ?? 'local'),
+                  ]
+                : []),
               `- 本轮状态：${rec.evidenceStatus ?? '未记录'} · 记忆${rec.memoryEnabled === false ? '关' : '开'}`,
               `- 工具链：${rec.plannedTools.join(' → ')}`,
               ...(rec.reasoningText
@@ -570,6 +586,31 @@ export function StudioAuditPanel() {
                       · {activeAudit.latencyMs} ms
                     </span>
                   </div>
+                  {activeAudit.candidateCount !== undefined && (
+                    <details className="text-xs leading-relaxed text-ink-2">
+                      <summary className="cursor-pointer">
+                        证据与响应 · {activeAudit.candidateCount} 条候选
+                        {activeAudit.firstTextMs !== undefined
+                          ? ' · 首段正文 ' + activeAudit.firstTextMs + ' ms'
+                          : ''}
+                      </summary>
+                      <p>
+                        {activeAudit.citedSources
+                          ? '可定位引用编号 ' +
+                            activeAudit.resolvedSources +
+                            ' / ' +
+                            activeAudit.citedSources
+                          : '本轮无可统计的模型引用编号'}
+                        。可定位不代表内容已证实。
+                      </p>
+                      {!!requests.length && (
+                        <p>
+                          本机保留记录中 {requests.length} 次模型请求，{failed}{' '}
+                          次失败。取消、冷却和纯本地轮次不计。首段正文从发起请求计时，包含尚未核验的草稿。
+                        </p>
+                      )}
+                    </details>
+                  )}
                   <div className="audit-labels flex flex-wrap gap-1.5 tabular-nums">
                     <span className="rounded-full bg-card px-2.5 py-0.5 text-[11px] font-medium text-ink-2">
                       {activeAudit.mode === 'llm-grounded'

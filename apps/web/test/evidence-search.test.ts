@@ -93,3 +93,31 @@ it('retrieves introductions for model names across the selected English PDFs, wi
   expect(result.hits.map((h) => h.chunk.id)).toEqual(['a1', 'b1']);
   expect(result.trace).toContain('2 / 2');
 });
+
+it('fills missing goal/document pairs and reports actual visible evidence only', () => {
+  const first = hit('a', '1', 'Test accuracy 87%.');
+  const search = vi.fn((q: string, k: number, id?: string) => {
+    if (!id) return [first, hit('bad', 'x', 'latency accuracy')];
+    return [
+      hit('bad', 'b', 'latency 2 ms.'),
+      ...(q.includes('latency') ? [hit(id, '2', 'Latency 4 ms.')] : []),
+    ];
+  });
+  const { hits, trace } = searchWithCoverage('比较两篇的准确率和延迟', ['a', 'b'], search);
+  expect(hits).toHaveLength(3);
+  expect(hits.map((h) => h.chunk.paperId)).not.toContain('bad');
+  expect(trace).toMatch(/准确率：E\d，1 篇待补证/);
+  expect(trace).toMatch(/延迟：E\d、E\d/);
+  expect(search).toHaveBeenCalledTimes(4);
+});
+it('does not count matches in an omitted tail or exceed the local search budget', () => {
+  const s = vi.fn(() => [hit('p0', 'r', 'x'.repeat(1200) + ' accuracy latency')]);
+  const { hits, trace } = searchWithCoverage(
+    '比较准确率与延迟',
+    Array.from({ length: 20 }, (_, i) => 'p' + i),
+    s,
+  );
+  expect(hits).toEqual([]);
+  expect(trace).toContain('20 篇待补证');
+  expect(s).toHaveBeenCalledTimes(13);
+});

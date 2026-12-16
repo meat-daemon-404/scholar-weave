@@ -4,7 +4,7 @@
 
 智阅织程把摘要、表格和正文放在一起，先核对实验条件，再把原句、页码和你的复核意见带进草稿。
 
-[打开工作台](https://scholar-weave.pages.dev/) · [下载国赛版 v1.0.0](https://github.com/meat-daemon-404/scholar-weave/releases/tag/v1.0.0) · [复现实验](docs/finals-replay.md) · [技术架构](docs/architecture.md)
+[打开工作台](https://scholar-weave.pages.dev/) · [历史固定版 v1.0.0](https://github.com/meat-daemon-404/scholar-weave/releases/tag/v1.0.0) · [复现实验](docs/finals-replay.md) · [技术架构](docs/architecture.md)
 
 [![智阅织程首页：同一篇论文，该引用哪个数？英译法 BLEU 41.8 和 41.0 并列展示](docs/images/home.png)](https://scholar-weave.pages.dev/)
 
@@ -12,12 +12,14 @@
 
 ## 先试两个相反的例子
 
+以下步骤针对本分支。历史标签、在线部署与本地构建分别标识，演示前请用站点的 `/build-info.json` 核对提交号。首页 **切换案例** 可打开版本对照、分辨率反例和训练方法反例。
+
 两个例子都不需要登录或配置模型。建议用空文库打开工作台，以免与已有文献混淆。
 
 ### 01　读数不同，值得回到原文
 
 1. 首页点 **核对三处原文**，先看示例节选。点 **载入原件核对**，联网加载 [Attention Is All You Need · v7](https://arxiv.org/abs/1706.03762v7)，查看[原页高亮](docs/images/linked.png)。
-2. **返回问答 → 检查全部 15 页**。对照 WMT 2014 英译法任务，而非英译德的 28.4 BLEU。
+2. 在精读中点 **核对全文 · 15 页**，或 **返回问答 → 检查全部 15 页**。对照 WMT 2014 英译法任务，而非英译德的 28.4 BLEU。
 3. 查看实验条件与原句，选择 **保留分歧 → 引用到草稿**。核对三处来源，不必先选定一个“正确”答案。
 
 | 摘要 · 第 1 页   | 表 2 · 第 8 页 | §6.1 · 第 8 页 | 复核结论                  |

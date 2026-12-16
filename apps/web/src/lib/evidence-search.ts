@@ -77,39 +77,140 @@ function identityRank(hit: RagSearchHit) {
   );
 }
 const followUps = [
-  modelIdentity,
-  objective,
+  { ...modelIdentity, label: '模型名称' },
+  { ...objective, label: '训练目标' },
   {
+    label: '训练设备',
     ask: /硬件|显卡|训练设备|TPU|GPU/i,
     query: 'hardware training GPU GPUs TPU TPUs',
     matches: /\b(?:GPUs?|TPUs?)\b|显卡|加速卡/i,
   },
   {
+    label: '训练耗时',
     ask: /多久|训练时间|耗时|时长/i,
     query: 'training took days hours duration',
     matches: /\d\s*(?:days?|hours?|天|小时)/i,
   },
   {
+    label: '局限',
     ask: /局限|不足|未来工作|limitations/i,
     query: 'limitations future work directions',
     matches: /limitations?|future work|局限|不足|展望/i,
   },
   {
+    label: '样本量',
     ask: /样本量|样本数|受试者|sample size/i,
     query: 'sample size participants patients subjects',
     matches: /sample size|participants|subjects|patients|样本量|受试者/i,
   },
   {
-    ask: /准确率|F1|召回率|精确率|accuracy|recall|precision/i,
-    query: 'accuracy F1 recall precision',
-    matches: /accuracy|F1|recall|precision|准确率|召回率|精确率/i,
+    label: '准确率',
+    ask: /准确率|accuracy/i,
+    query: 'accuracy 准确率',
+    matches: /accuracy|准确率/i,
+  },
+  { label: '召回率', ask: /召回率|recall/i, query: 'recall 召回率', matches: /recall|召回率/i },
+  {
+    label: '精确率',
+    ask: /精确率|precision/i,
+    query: 'precision 精确率',
+    matches: /precision|精确率/i,
+  },
+  { label: 'F1', ask: /F1(?!\d)/i, query: 'F1 F1-score', matches: /F1(?!\d)/i },
+  {
+    label: '延迟',
+    ask: /延迟|latency/i,
+    query: 'inference latency 延迟',
+    matches: /latency|延迟/i,
   },
   {
+    label: '英译法',
     ask: /英译法|英法|english-to-french/i,
     query: 'English French BLEU EN-FR',
     matches: /English[-\s](?:to[-\s])?French|EN-FR|英译法/i,
   },
 ];
+
+// A goal is a retrieval target, not a verified claim. Check the text the
+// model actually receives, not a match elsewhere in a long chunk.
+function planEvidence(
+  initial: RagSearchHit[],
+  ids: string[],
+  goals: typeof followUps,
+  search: Search,
+  compare: boolean,
+) {
+  const pool = new Map<string, RagSearchHit>();
+  const take = (hit: RagSearchHit, id?: string) => {
+    if (!ids.includes(hit.chunk.paperId) || (id && id !== hit.chunk.paperId)) return;
+    pool.set(JSON.stringify([hit.chunk.paperId, hit.chunk.id]), hit);
+  };
+  for (const hit of initial) take(hit);
+  const tasks = goals.slice(0, 5);
+  const targets = compare ? ids.slice(0, 12) : [undefined];
+  const covers = (hit: RagSearchHit, goal: (typeof tasks)[number], id?: string) =>
+    (!id || hit.chunk.paperId === id) &&
+    goal.matches.test(hit.chunk.text.slice(0, 1150).replace(/\s+/g, ' '));
+  let calls = 0;
+  // Fill only empty cells. Limited CPU work; this does not issue LLM calls.
+  for (const goal of tasks) {
+    for (const id of targets) {
+      if (calls >= 12 || [...pool.values()].some((h) => covers(h, goal, id))) continue;
+      calls++;
+      for (const h of search(goal.query, 8, id)) if (covers(h, goal, id)) take(h, id);
+    }
+  }
+  const remaining = [...pool.values()];
+  const hits: RagSearchHit[] = [];
+  // Score marginal coverage, preferring previously unseen papers and goals.
+  // On ties preserve the retriever's ranking.
+  while (hits.length < 16 && remaining.length) {
+    let best = -1,
+      at = -1;
+    for (const [i, h] of remaining.entries()) {
+      const matches = tasks.filter((g) => covers(h, g));
+      if (!matches.length) continue;
+      const score =
+        Number(compare && !hits.some((x) => x.chunk.paperId === h.chunk.paperId)) * 3 +
+        matches.reduce(
+          (sum, g) =>
+            sum +
+            Number(!hits.some((x) => covers(x, g))) * 2 +
+            Number(!hits.some((x) => covers(x, g, compare ? h.chunk.paperId : undefined))),
+          0,
+        );
+      if (score > best) {
+        at = i;
+        best = score;
+      }
+    }
+    if (at < 0) break;
+    hits.push(remaining.splice(at, 1)[0]!);
+  }
+  const top = hits.slice(0, 5);
+  const work = tasks.map((g) => {
+    const refs = top.flatMap((h, i) => (covers(h, g) ? ['E' + (i + 1)] : []));
+    const missing = compare ? ids.filter((id) => !top.some((h) => covers(h, g, id))).length : 0;
+    return {
+      name: g.label,
+      refs,
+      missing,
+      description:
+        g.label +
+        '：' +
+        (refs.join('、') || '未命中') +
+        (missing ? '，' + missing + ' 篇待补证' : ''),
+    };
+  });
+  const trace =
+    '本地补查 ' +
+    calls +
+    ' 次。' +
+    work.map((w) => w.description).join('；') +
+    (goals.length > tasks.length ? '；其余目标请拆分提问' : '') +
+    '。首批只统计关键词命中，不能代替原文核验。';
+  return { hits, trace, work };
+}
 
 /** A second, local pass where the initial evidence is missing, or per
  * paper for comparisons where model names can drown out the actual topic.
@@ -119,8 +220,10 @@ export function searchWithCoverage(query: string, ids: string[], search: Search)
   if (!ids.length) return { hits: [], trace: '' };
   const initial = search(query, 16);
   const compare = isPaperComparison(query, ids) || (ids.length > 1 && /分别/.test(query));
-  const intent = followUps.find((rule) => rule.ask.test(query));
-  if (intent && (compare || intent === objective)) {
+  const goals = followUps.filter((rule) => rule.ask.test(query));
+  if (goals.length > 1) return planEvidence(initial, ids, goals, search, compare);
+  const intent = goals[0];
+  if (intent && (compare || intent.label === '训练目标')) {
     const groups = ids.slice(0, 12).map((id) => {
       const pool = new Map<string, RagSearchHit>();
       for (const hit of [...search(intent.query, 24, id), ...initial]) {
@@ -129,8 +232,8 @@ export function searchWithCoverage(query: string, ids: string[], search: Search)
         if (intent.matches.test(text)) pool.set(hit.chunk.id, hit);
       }
       const ranked = [...pool.values()];
-      if (intent === modelIdentity) ranked.sort((a, b) => identityRank(b) - identityRank(a));
-      if (intent === objective) {
+      if (intent.label === '模型名称') ranked.sort((a, b) => identityRank(b) - identityRank(a));
+      if (intent.label === '训练目标') {
         ranked.sort(
           (a, b) =>
             objectiveScore(b.chunk.text.replace(/\s+/g, ' ')) -

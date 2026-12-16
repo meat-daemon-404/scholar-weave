@@ -248,3 +248,34 @@
   place-items: center;
   color: var(--ink-3);
 }
+
+.compare-body [role='group'] {
+  flex-wrap: wrap;
+}
+.method-pair blockquote {
+  display: grid;
+  gap: 5px;
+  border-inline-start: 3px solid var(--accent);
+  margin: 12px 0;
+  padding: 12px 16px;
+  background: var(--surface-1);
+  line-height: 1.6;
+}
+.method-pair b {
+  color: var(--accent);
+  font-size: 13px;
+}
+.method-pair span {
+  font:
+    17px/1.55 Georgia,
+    serif;
+}
+@media (max-width: 420px) {
+  .compare-body header {
+    gap: 3px;
+  }
+  .compare-body header button {
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+}

@@ -67,6 +67,8 @@ export interface CitationGraphResult {
     sources?: Array<PaperStatement & { paperId: string }>;
   }>;
   followUpEvidence: Array<{
+    overlap: string[];
+    termCount: number;
     direction: PaperStatement & { paperId: string };
     finding: PaperStatement & { paperId: string };
     sources: Array<PaperStatement & { paperId: string }>;
@@ -336,16 +338,19 @@ export function buildCitationGraph(
           evidence: { paperId: paper.id, page, snippet },
           sources,
         }));
-  const followUpEvidence = directions.flatMap(({ paper, page, snippet, later, sources }) =>
-    later
-      ? [
-          {
-            direction: { paperId: paper.id, page, snippet },
-            finding: { paperId: later.paper.id, page: later.page, snippet: later.snippet },
-            sources,
-          },
-        ]
-      : [],
+  const followUpEvidence = directions.flatMap(
+    ({ paper, page, snippet, later, sources, overlap, termCount }) =>
+      later
+        ? [
+            {
+              overlap,
+              termCount,
+              direction: { paperId: paper.id, page, snippet },
+              finding: { paperId: later.paper.id, page: later.page, snippet: later.snippet },
+              sources,
+            },
+          ]
+        : [],
   );
 
   const sortedByYear = papers.filter((paper) => paper.year > 0).sort((a, b) => a.year - b.year);

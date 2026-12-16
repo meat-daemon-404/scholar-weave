@@ -615,3 +615,94 @@ it('keeps a progressing answer alive past the 25s connection deadline and closes
     globalThis.fetch = original;
   }
 });
+
+describe('managed gateway backoff', () => {
+  function run(name: string, signal?: AbortSignal) {
+    return streamPost({
+      request: new Request('https://example.test/api/research/agent/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goal: 'inspect', enableReAct: false }),
+        signal,
+      }),
+      env: { LLM_API_KEY: 'local-mock', LLM_MODEL: name },
+    });
+  }
+  it.each([502, 503, 504])(
+    'retries one rejected request (%i) before reading a stream',
+    async (status) => {
+      const previous = globalThis.fetch;
+      const fake = vi
+        .fn()
+        .mockResolvedValueOnce(new Response('sensitive', { status }))
+        .mockResolvedValueOnce(
+          makeSseResponse([
+            'data: {"choices":[{"delta":{"content":"Success"}}]}\n\n',
+            'data: [DONE]\n\n',
+          ]),
+        );
+      globalThis.fetch = fake;
+      try {
+        const text = await (await run('transient-' + status)).text();
+        expect(text).toContain('Success');
+        expect(text).not.toContain('sensitive');
+        expect(text).toContain('[DONE]');
+        expect(fake).toHaveBeenCalledTimes(2);
+        expect(fake.mock.calls[0]?.[1].body).toBe(fake.mock.calls[1]?.[1].body);
+      } finally {
+        globalThis.fetch = previous;
+      }
+    },
+  );
+  it('stops gateway backoff immediately on cancellation', async () => {
+    const previous = globalThis.fetch;
+    const controller = new AbortController();
+    const fake = vi.fn(async () => {
+      setTimeout(() => controller.abort(), 15);
+      return new Response('busy', { status: 502 });
+    });
+    globalThis.fetch = fake;
+    try {
+      const response = await run('cancelled-gateway', controller.signal);
+      expect(response.ok).toBe(false);
+      expect(fake).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
+  it('does not retry during a 503 maintenance window', async () => {
+    const previous = globalThis.fetch;
+    const fake = vi.fn(
+      async () => new Response('private', { status: 503, headers: { 'Retry-After': '21' } }),
+    );
+    globalThis.fetch = fake;
+    try {
+      for (let i = 0; i < 2; i++) {
+        const r = await run('maintenance');
+        expect(r.status).toBe(503);
+        expect(r.headers.get('Retry-After')).toBeTruthy();
+        expect(await r.text()).toContain('provider_unavailable');
+      }
+      expect(fake).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
+  it('never replays a truncated accepted response', async () => {
+    const previous = globalThis.fetch;
+    const fake = vi.fn(async () =>
+      makeSseResponse([
+        'data: {"choices":[{"delta":{"content":"partial"},"finish_reason":"length"}]}\n\n',
+      ]),
+    );
+    globalThis.fetch = fake;
+    try {
+      const text = await (await run('truncated')).text();
+      expect(text).not.toContain('[DONE]');
+      expect(text).toContain('incomplete_stream');
+      expect(fake).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
+});

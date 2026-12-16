@@ -157,12 +157,58 @@ function ResolutionSheet({ result }: { result: MeasurementGroup }) {
   );
 }
 
+function MethodSheet() {
+  const [changed, setChanged] = useState(false);
+  const excerpts = [
+    'We froze the audio decoder throughout training.',
+    changed
+      ? 'We updated the audio decoder during pretraining.'
+      : 'We updated all parameters of the audio decoder during training.',
+  ];
+  const report = scanConsistency(excerpts.map((text, i) => ({ text, num: i + 1, lines: [] })));
+  const pair = report.groups.find((g) => g.metric === '参数更新' && g.records.length === 2);
+  return (
+    <>
+      <div className="compare-kicker">合成文本 · 本地实时比对</div>
+      <h2>同一个解码器，冻结还是更新？</h2>
+      <div className="method-pair" aria-live="polite">
+        {excerpts.map((line, i) => (
+          <blockquote key={i}>
+            <b>
+              {i === 0
+                ? '方法 · 训练全程冻结'
+                : changed
+                  ? '设置 · 预训练时更新'
+                  : '设置 · 训练时更新'}
+            </b>
+            <span lang="en">{line}</span>
+          </blockquote>
+        ))}
+        <p>
+          <strong>{pair ? '相反表述，待人工核实。' : '未检出同阶段的相反表述。'}</strong>
+          {pair
+            ? '回看两处训练设置，确认是否指同一轮训练。'
+            : changed
+              ? '预训练和训练阶段不能直接等同。'
+              : '未形成可靠配对，不能据此排除问题。'}
+        </p>
+      </div>
+      <footer>
+        <button type="button" onClick={() => setChanged(!changed)}>
+          {changed ? '还原训练阶段' : '将第二处改为预训练'} <ArrowRight size={14} />
+        </button>
+        <span>不加入文库 · 不调用模型</span>
+      </footer>
+    </>
+  );
+}
+
 export function CaseComparison({ group }: { group: MeasurementGroup }) {
   const modal = useRef<HTMLDialogElement>(null);
-  const [negative, setNegative] = useState(false);
+  const [example, setExample] = useState<'version' | 'resolution' | 'method'>('version');
   const [trial, setTrial] = useState<MeasurementGroup | 'loading' | 'error'>();
   async function trySample() {
-    setNegative(true);
+    setExample('resolution');
     if (trial && trial !== 'error') return;
     setTrial('loading');
     try {
@@ -198,12 +244,12 @@ export function CaseComparison({ group }: { group: MeasurementGroup }) {
         className="case-explore"
         aria-haspopup="dialog"
         onClick={() => {
-          setNegative(false);
+          setExample('version');
           modal.current?.showModal();
         }}
       >
         <GitCompare size={15} aria-hidden />
-        版本对照
+        切换案例
         <ArrowRight size={14} aria-hidden />
       </button>
       {createPortal(
@@ -220,18 +266,31 @@ export function CaseComparison({ group }: { group: MeasurementGroup }) {
           <div className="compare-body">
             <header>
               <div role="group" aria-label="选择对照案例">
-                <button type="button" aria-pressed={!negative} onClick={() => setNegative(false)}>
+                <button
+                  type="button"
+                  aria-pressed={example === 'version'}
+                  onClick={() => setExample('version')}
+                >
                   版本对照
                 </button>
-                <button type="button" aria-pressed={negative} onClick={trySample}>
+                <button type="button" aria-pressed={example === 'resolution'} onClick={trySample}>
                   分辨率反例
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={example === 'method'}
+                  onClick={() => setExample('method')}
+                >
+                  方法反例
                 </button>
               </div>
               <button type="button" aria-label="关闭对照" onClick={() => modal.current?.close()}>
                 <X size={19} />
               </button>
             </header>
-            {!negative ? (
+            {example === 'method' ? (
+              <MethodSheet />
+            ) : example === 'version' ? (
               <VersionSheet group={group} />
             ) : (
               <>

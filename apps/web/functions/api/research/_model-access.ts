@@ -65,7 +65,9 @@ export async function requestModel(
       thinking: { type: 'disabled' },
       messages: [{ role: 'user', content: 'Reply with OK.' }],
     }),
-    signal: AbortSignal.timeout(8000),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(8000)])
+      : AbortSignal.timeout(8000),
   });
   if (await modelDenied(test)) {
     deniedUntil = Date.now() + 60000;

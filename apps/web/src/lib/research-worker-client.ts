@@ -169,11 +169,12 @@ export async function parsePdfInWorker(
       !(opts.deferSparseOcr && deferSparsePages(parsed.pages)) &&
       parsed.pages.some((page) => page.text.trim().length < 20)
     ) {
-      return parsePdfBuffer(rawBuf, {
+      const completed = await parsePdfBuffer(rawBuf, {
         ...opts,
         parsedPages: parsed.pages,
         bookmarks: parsed.bookmarks,
       });
+      return { ...completed, marginId: parsed.marginId };
     }
     return opts.retainStorageBuffer === false ? parsed : { ...parsed, storageBuf: rawBuf };
   } catch {

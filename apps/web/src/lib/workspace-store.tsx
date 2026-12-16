@@ -118,6 +118,11 @@ export interface PromptAuditRecord {
   unverifiedNumbersBlocked: string[];
   unverifiedCitationsBlocked?: string[];
   latencyMs: number;
+  delivery?: 'complete' | 'failed' | 'cancelled' | 'cooldown';
+  firstTextMs?: number;
+  candidateCount?: number;
+  citedSources?: number;
+  resolvedSources?: number;
 }
 
 const STORAGE_KEYS = {

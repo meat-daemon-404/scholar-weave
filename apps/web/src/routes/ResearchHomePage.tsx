@@ -291,6 +291,7 @@ export function ResearchHomePage({
       </section>
       {studioTab && <WorkspaceDivider />}
       <StudioPane
+        onScan={chat.streaming || upload.importing ? undefined : runScan}
         note={note}
         attachedCsv={chat.attachedCsv}
         setAttachedCsv={chat.setAttachedCsv}

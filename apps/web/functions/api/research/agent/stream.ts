@@ -340,7 +340,7 @@ function combineSignals(signals: Array<AbortSignal | undefined>): AbortSignal {
 
 // A shared provider can throttle all users. This short circuit is isolate-local;
 // always communicate the deadline to clients as well. Never cache BYOK failures.
-let paused: { endpoint: string; model: string; until: number } | undefined;
+let paused: { endpoint: string; model: string; until: number; unavailable: boolean } | undefined;
 function retrySeconds(value: string | null) {
   const ms = value && !/^\d+$/.test(value) ? Date.parse(value) - Date.now() : Number(value) * 1000;
   return Number.isFinite(ms) && ms > 0 ? Math.min(86400, Math.ceil(ms / 1000)) : 60;
@@ -361,8 +361,13 @@ function providerFailure(response: Response, shared: boolean, endpoint: string, 
     code === 'provider_limit' || (status === 503 && response.headers.has('Retry-After'))
       ? retrySeconds(response.headers.get('Retry-After'))
       : 0;
-  if (shared && code === 'provider_limit')
-    paused = { endpoint, model, until: Date.now() + retryAfter * 1000 };
+  if (shared && retryAfter)
+    paused = {
+      endpoint,
+      model,
+      until: Date.now() + retryAfter * 1000,
+      unavailable: status === 503,
+    };
   return { error: code, retryAfter };
 }
 
@@ -372,7 +377,7 @@ async function fetchStreamWithFallback(
   model: string,
   apiKey: string,
   basePayload: Record<string, unknown>,
-  opts: { enableThinking: boolean; includeTools: boolean },
+  opts: { enableThinking: boolean; includeTools: boolean; retryGateway?: boolean },
   parentSignal: AbortSignal,
 ): Promise<Response> {
   const caps = getUpstreamCapabilities(baseUrl, model);
@@ -411,16 +416,46 @@ async function fetchStreamWithFallback(
     ...(withTools ? { tools: REACT_TOOLS_SCHEMA, tool_choice: 'auto' } : {}),
   });
 
-  let resp = await send(buildPayload(tryThinking, tryTools));
+  const payload = buildPayload(tryThinking, tryTools);
+  let resp = await send(payload);
+  // Only a rejected first request on the managed channel. Never replay an
+  // accepted SSE stream, an ambiguous network failure, BYOK or a tool round.
+  if (
+    opts.retryGateway &&
+    [502, 503, 504].includes(resp.status) &&
+    !resp.headers.has('Retry-After')
+  ) {
+    void resp.body?.cancel().catch(() => undefined);
+    parentSignal.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const cancel = () => {
+        clearTimeout(timer);
+        reject(parentSignal.reason);
+      };
+      const timer = setTimeout(
+        () => {
+          parentSignal.removeEventListener('abort', cancel);
+          resolve();
+        },
+        250 + Math.floor(Math.random() * 250),
+      );
+      parentSignal.addEventListener('abort', cancel, { once: true });
+    });
+    parentSignal.throwIfAborted();
+    resp = await send(payload);
+  }
   if (resp.ok || (resp.status !== 400 && resp.status !== 422)) {
     return resp;
   }
 
   // Fallback 1: retry without `thinking` and cache capability degradation for 10 min
-  if (tryThinking) {
-    await resp.text().catch(() => '');
-    markUpstreamCapability(baseUrl, model, { supportsThinking: false });
-    resp = await send(buildPayload(false, tryTools));
+  const hadThinking = 'thinking' in payload;
+  if (hadThinking) {
+    void resp.body?.cancel().catch(() => undefined);
+    const plain = buildPayload(false, tryTools);
+    delete plain.thinking;
+    resp = await send(plain);
+    if (resp.ok && tryThinking) markUpstreamCapability(baseUrl, model, { supportsThinking: false });
     if (resp.ok || (resp.status !== 400 && resp.status !== 422)) {
       return resp;
     }
@@ -428,9 +463,11 @@ async function fetchStreamWithFallback(
 
   // Fallback 2: retry without `tools` and cache capability degradation for 10 min
   if (tryTools) {
-    await resp.text().catch(() => '');
-    markUpstreamCapability(baseUrl, model, { supportsTools: false });
-    resp = await send(buildPayload(false, false));
+    void resp.body?.cancel().catch(() => undefined);
+    const plain = buildPayload(false, false);
+    delete plain.thinking;
+    resp = await send(plain);
+    if (resp.ok) markUpstreamCapability(baseUrl, model, { supportsTools: false });
   }
 
   return resp;
@@ -663,10 +700,18 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
     paused.until > Date.now()
   ) {
     const retryAfter = Math.ceil((paused.until - Date.now()) / 1000);
-    return jsonResponse({ ok: false, error: 'provider_limit', retryAfter }, 429, {
-      'Retry-After': String(retryAfter),
-      'Cache-Control': 'no-store',
-    });
+    return jsonResponse(
+      {
+        ok: false,
+        error: paused.unavailable ? 'provider_unavailable' : 'provider_limit',
+        retryAfter,
+      },
+      paused.unavailable ? 503 : 429,
+      {
+        'Retry-After': String(retryAfter),
+        'Cache-Control': 'no-store',
+      },
+    );
   }
   const streamAbort = new AbortController();
   const reqSignal = context.request.signal;
@@ -678,13 +723,16 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
   }
 
   try {
+    let firstAttempt = usingServerKey;
     const result = await requestModel(
       baseUrl,
       apiKey,
       configuredModel,
       usingServerKey,
-      (model) =>
-        fetchStreamWithFallback(
+      (model) => {
+        const retryGateway = firstAttempt;
+        firstAttempt = false;
+        return fetchStreamWithFallback(
           endpoint,
           baseUrl,
           model,
@@ -696,9 +744,10 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
             max_tokens: MAX_TOKENS_STREAM,
             messages: baseMessages,
           },
-          { enableThinking, includeTools: enableReAct },
+          { enableThinking, includeTools: enableReAct, retryGateway },
           streamAbort.signal,
-        ),
+        );
+      },
       streamAbort.signal,
     );
     const { response: turn1Resp, model } = result;
@@ -718,7 +767,13 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
       const issue = providerFailure(turn1Resp, usingServerKey, endpoint, configuredModel);
       return jsonResponse(
         { ok: false, ...issue },
-        issue.error === 'provider_limit' ? 429 : issue.error === 'timeout' ? 504 : 502,
+        issue.error === 'provider_limit'
+          ? 429
+          : issue.error === 'timeout'
+            ? 504
+            : issue.retryAfter
+              ? 503
+              : 502,
         {
           'Cache-Control': 'no-store',
           ...(issue.retryAfter ? { 'Retry-After': String(issue.retryAfter) } : {}),

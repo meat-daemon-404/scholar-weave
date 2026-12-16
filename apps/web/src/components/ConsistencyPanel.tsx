@@ -35,6 +35,74 @@ import { ComparisonDetail, ScanCandidates } from './ComparisonDetail';
 import { ManualComparison } from './ManualComparison';
 import './consistency.css';
 
+// Plain text prevents HTML or links from untrusted PDF text becoming executable.
+function exportChecks(check: PaperCheck, reviewed: Record<number, string>) {
+  const groups = check.groups.filter((g) => g.records.length > 1);
+  const lines = [
+    '智阅织程 · 论文内部复核记录',
+    check.title,
+    check.demo
+      ? '示例摘录 · 不是原件全文检测'
+      : '原件可提取文本 · 已检查 ' + check.scanned + ' / ' + check.total + ' 页',
+    check.digest ? 'SHA-256: ' + check.digest : '',
+    '仅记录候选，不认定论文有误。空白、OCR 与未解析内容不参与自动比较。个人意见不是模型核验。',
+    check.truncated ? '部分内容未检查。' : '',
+    check.skippedPages?.length ? '跳过页：' + check.skippedPages.join('、') : '',
+  ];
+  for (const group of check.groups) {
+    const pos = groups.indexOf(group);
+    const label =
+      pos < 0
+        ? '未配对'
+        : group.status === 'conditions'
+          ? '实验条件不同'
+          : group.status === 'uncertain'
+            ? '待核'
+            : group.differs
+              ? '数值有差异'
+              : group.status === 'equal'
+                ? '数值相同'
+                : '待核';
+    lines.push(
+      '',
+      [label, group.metric, group.reason, group.attribution, group.conversion]
+        .filter(Boolean)
+        .join(' · '),
+    );
+    if (pos >= 0) lines.push('个人复核：' + (reviewed[pos] || '未标记'));
+    for (const row of group.records) {
+      lines.push(
+        [
+          check.demo ? '节选定位' : '原件',
+          '第 ' + row.page + ' 页',
+          row.location,
+          row.tablePosition,
+          row.scope,
+          row.variant,
+          row.dataset,
+          row.value + row.unit,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      );
+      if (row.conditions)
+        lines.push(
+          Object.entries(row.conditions)
+            .map(([k, v]) => k + '=' + v)
+            .join('；'),
+        );
+      lines.push('原文：' + (row.excerpt || row.anchorLine));
+    }
+  }
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(
+    new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/plain;charset=utf-8' }),
+  );
+  link.download = 'ScholarWeave-review.txt';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 export function InspectionLaunch({
   run,
   busy,
@@ -177,6 +245,15 @@ export function ConsistencyPanel({
     return prior;
   });
   const unmatched = check.groups.flatMap((g) => (g.records.length === 1 ? g.records : []));
+  const [first, second] = unmatched;
+  const differentSubjects =
+    unmatched.length === 2 &&
+    first &&
+    second &&
+    first.metric === second.metric &&
+    (['scope', 'dataset', 'variant'] as const).some(
+      (field) => first[field] && second[field] && first[field] !== second[field],
+    );
   const conflicts = comparable.filter((g) => g.differs);
   const group = comparable[index];
   const sibling = comparable.length === 2 ? comparable[1 - index] : undefined;
@@ -226,6 +303,7 @@ export function ConsistencyPanel({
     }
   }
   const backed = paper && (!check.demo || group?.records.every((o) => !!matchPoint(paper, o)));
+  const pendingPages = paper?.pages?.filter((p) => p.ocrStatus === 'pending').length ?? 0;
   const recognized = paper?.pages?.filter((p) => p.ocrStatus === 'recognized').length ?? 0;
   const saved =
     check.explicit && !check.demo && !manual && paper?.pages
@@ -351,7 +429,9 @@ export function ConsistencyPanel({
       ? '扫描件需人工复核'
       : '没有可检测的文本页'
     : !group
-      ? '自动检测未找到可配对的数值'
+      ? differentSubjects
+        ? '实验对象未对齐'
+        : '自动检测未找到可配对的数值'
       : review === '实验条件不同'
         ? '实验条件不同'
         : review === '需核对解析'
@@ -432,6 +512,13 @@ export function ConsistencyPanel({
             EM 表格记录。对带误差的准确率、FPS 和 WER
             仅列匹配线索；参数更新、数据增强、样本交集的明确相反表述需人工确认。
           </p>
+          <button
+            type="button"
+            className="cons-report"
+            onClick={() => exportChecks(check, reviewed)}
+          >
+            导出全部复核记录 · TXT
+          </button>
           {inferred && (
             <p>
               摘要未注明型号。同组正文只识别到一个型号，且同型号表格数值与摘要一致，因此暂归入同组。
@@ -440,6 +527,11 @@ export function ConsistencyPanel({
         </div>
       )}
       <div className="cons-body">
+        {!check.demo && pendingPages > 0 && (
+          <p role="status" className="cons-coverage">
+            后台识别中 · 还有 {pendingPages} 页等待结果。可先核对原件，OCR 不参与自动求差。
+          </p>
+        )}
         {!check.demo && check.skipped > 0 && !unreadable && (
           <p className="cons-coverage">
             未自动比对 {check.skipped} 页

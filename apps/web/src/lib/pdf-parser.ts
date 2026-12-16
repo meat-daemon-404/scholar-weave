@@ -12,6 +12,7 @@ import { startOcr } from './start-ocr';
 import { pdfOutline } from './pdf-outline';
 
 export interface ParsedPdfDocument {
+  marginId?: string;
   bookmarks: OutlineNode[];
   numPages: number;
   pages: PdfPage[];
@@ -129,6 +130,7 @@ export async function parsePdfBuffer(
   try {
     const maxPages = Math.min(doc.numPages, maxPagesCap);
     const parsedPages: PdfPage[] = [];
+    let marginId: string | undefined;
 
     for (let p = 1; p <= maxPages; p++) {
       const previous = (opts.retry?.previous ?? opts.parsedPages)?.[p - 1];
@@ -160,6 +162,14 @@ export async function parsePdfBuffer(
             typeof item.str === 'string' &&
             item.str.trim().length > 0,
         )
+        .filter((item) => {
+          const [a = 0, b = 0, , , x = 0] = item.transform;
+          if (!page.view || Math.abs(b) <= Math.abs(a) * 3) return true;
+          const margin = Math.min(Math.abs(x - page.view[0]!), Math.abs(page.view[2]! - x));
+          const stamp = margin < 58 && item.str.match(/arxiv\s*:\s*(\d{4}\.\d{4,5}(?:v\d+)?)/i);
+          if (stamp && p === 1) marginId = stamp[1];
+          return !stamp;
+        })
         .map((item) => ({
           str: item.str,
           x: item.transform[4] ?? 0,
@@ -193,6 +203,14 @@ export async function parsePdfBuffer(
             );
           });
 
+      // Scanned submissions should open after the first useful page.
+      // The persisted pending markers resume on reload via finishPendingOcr.
+      if (opts.deferSparseOcr && !retry && ocrTargets.length >= 6) {
+        for (const target of ocrTargets.splice(1)) {
+          const page = parsedPages[target.page - 1];
+          if (page) page.ocrStatus = 'pending';
+        }
+      }
       if (ocrTargets.length > 0) {
         let worker: Awaited<ReturnType<typeof startOcr>> | undefined;
         let completed = 0;
@@ -237,6 +255,7 @@ export async function parsePdfBuffer(
     }
 
     return {
+      marginId,
       numPages: doc.numPages,
       pages: parsedPages,
       bookmarks: opts.bookmarks ?? (await pdfOutline(doc, maxPages)),

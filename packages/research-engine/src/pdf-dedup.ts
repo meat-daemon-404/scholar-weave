@@ -501,7 +501,17 @@ export function trigramJaccard(a: string, b: string): number {
   return jaccardFromSets(characterGrams(a), characterGrams(b));
 }
 
+// A numerical table row may be adjacent to unrelated prose in the PDF
+// text stream. Isolate it before diffing, and never pair it with prose.
+function numericRowKey(row: string) {
+  const m = row
+    .trim()
+    .match(/^([^\n]{1,74}?)\s+([−+-]?\d+(?:\.\d+)?%?(?:\s+[−+-]?\d+(?:\.\d+)?%?){1,})(?=\s|$)/);
+  if (!m || !/[a-z\u3400-\u9fff]/i.test(m[1]!) || /[.?!。！？]/.test(m[1]!)) return '';
+  return m[1]!.trim().replace(/\s+/g, ' ').toLowerCase();
+}
 interface TaggedParagraph {
+  rowKey: string;
   page: number;
   section: string;
   text: string;
@@ -531,9 +541,10 @@ function splitTaggedParagraphs(text: string): TaggedParagraph[] {
       if (end <= start) return;
       const passage = lines.slice(start, end).join('\n');
       out.push({
-        section: currentSection,
+        section: numericRowKey(passage) ? '数值行 · ' + numericRowKey(passage) : currentSection,
         page,
         text: passage,
+        rowKey: numericRowKey(passage),
         // Keep signs, punctuation, case and digits when deciding if a passage is unchanged.
         norm: passage.replace(/\s+/g, ' '),
       });
@@ -541,6 +552,11 @@ function splitTaggedParagraphs(text: string): TaggedParagraph[] {
     };
     for (const [i, row] of lines.entries()) {
       const title = row.trim();
+      if (numericRowKey(title)) {
+        flush(i);
+        flush(i + 1);
+        continue;
+      }
       if (!headingLevel(title)) continue;
       flush(i);
       currentSection = title.replace(/^#+\s*/, '');
@@ -880,14 +896,25 @@ export function comparePaperVersions(paperA: PaperInput, paperB: PaperInput): Pa
   const candidates = parasB.flatMap((p, j) =>
     matchedB.has(j) ? [] : [{ j, grams: characterGrams(p.text) }],
   );
+  // Repeated row labels may refer to different tables. Preserve exact matches,
+  // but do not invent a correspondence for changed numbers.
+  const duplicates = new Set<string>();
+  for (const items of [parasA, parasB]) {
+    const seen = new Set<string>();
+    for (const { rowKey } of items)
+      if (rowKey) {
+        if (seen.has(rowKey)) duplicates.add(rowKey);
+        seen.add(rowKey);
+      }
+  }
   const hunks: VersionDiffHunk[] = [];
   for (const [i, pa] of parasA.entries()) {
     let bestIdx = exact[i];
-    if (bestIdx === undefined && candidates.length) {
+    if (bestIdx === undefined && candidates.length && !duplicates.has(pa.rowKey)) {
       const grams = characterGrams(pa.text);
       let bestSim = 0;
       for (const { j, grams: other } of candidates) {
-        if (matchedB.has(j)) continue;
+        if (matchedB.has(j) || pa.rowKey !== parasB[j]!.rowKey) continue;
         const score = jaccardFromSets(grams, other, Math.max(0.35, bestSim));
         if (score >= 0.35 && score > bestSim) {
           bestSim = score;
