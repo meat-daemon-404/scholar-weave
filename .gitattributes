@@ -1,0 +1,4 @@
+# The Pages entry checksum must not vary with a Windows checkout.
+apps/web/index.html text eol=lf
+*.pdf binary
+*.png binary
