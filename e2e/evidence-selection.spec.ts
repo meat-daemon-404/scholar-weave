@@ -52,42 +52,51 @@ test('a long evidence group requires explicit choice and restores only chosen so
   expect(posts).toEqual([]);
 });
 
-test('opposed conditions remain visible and travel with the note', async ({ page }) => {
-  await page.route('**/api/research/health', (r) =>
-    r.fulfill({ json: { defaultLlmConfigured: false } }),
-  );
-  await page.goto('/');
-  await page
-    .locator('input[type=file]')
-    .first()
-    .setInputFiles(
-      fixture('Protocol', [
-        ['Abstract', 'With post-processing, Model R achieved a test F1 of 0.819.'],
-        ['Results', 'Without post-processing, Model R achieved a test F1 of 0.714.'],
-      ]),
-    );
-  await expect(page.getByText('已入库「', { exact: false }).first()).toBeAttached();
-  await page
-    .getByRole('button', { name: /论文矛盾检测/ })
-    .first()
-    .click();
-  const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
-  await expect(panel.locator('h3')).toHaveText('实验条件不同');
-  await expect(panel.locator('.cons-excerpt').last()).toContainText('Without post-processing');
-  await expect(panel.locator('.cons-split').last()).toBeVisible();
-  const action = panel.getByRole('button', { name: '引用到草稿' });
-  await expect
-    .poll(() =>
-      action.evaluate((b) => {
-        const { x, y, width, height } = b.getBoundingClientRect();
-        return [0.1, 0.5, 0.9].every((r) =>
-          b.contains(document.elementFromPoint(x + width / 2, y + height * r)),
+for (const online of [false, true]) {
+  test(
+    'opposed conditions remain visible and travel with the note' +
+      (online ? ' with network disclosure' : ''),
+    async ({ page, isMobile }) => {
+      if (online && !isMobile) await page.setViewportSize({ width: 1280, height: 720 });
+      await page.route('**/api/research/health', (r) =>
+        r.fulfill({ json: { defaultLlmConfigured: online, defaultModel: 'controlled' } }),
+      );
+      await page.goto('/');
+      if (online)
+        await expect(page.getByText('controlled', { exact: true }).first()).toBeAttached();
+      await page
+        .locator('input[type=file]')
+        .first()
+        .setInputFiles(
+          fixture('Protocol', [
+            ['Abstract', 'With post-processing, Model R achieved a test F1 of 0.819.'],
+            ['Results', 'Without post-processing, Model R achieved a test F1 of 0.714.'],
+          ]),
         );
-      }),
-    )
-    .toBe(true);
-  await action.click();
-  await expect(page.getByLabel('学术草稿', { exact: true })).toHaveValue(
-    /后处理 已使用[\s\S]*后处理 未使用/,
+      await expect(page.getByText('已入库「', { exact: false }).first()).toBeAttached();
+      await page
+        .getByRole('button', { name: /论文矛盾检测/ })
+        .first()
+        .click();
+      const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
+      await expect(panel.locator('h3')).toHaveText('实验条件不同');
+      await expect(panel.locator('.cons-excerpt').last()).toContainText('Without post-processing');
+      await expect(panel.locator('.cons-split').last()).toBeVisible();
+      const action = panel.getByRole('button', { name: '引用到草稿' });
+      await expect
+        .poll(() =>
+          action.evaluate((b) => {
+            const { x, y, width, height } = b.getBoundingClientRect();
+            return [0.1, 0.5, 0.9].every((r) =>
+              b.contains(document.elementFromPoint(x + width / 2, y + height * r)),
+            );
+          }),
+        )
+        .toBe(true);
+      await action.click();
+      await expect(page.getByLabel('学术草稿', { exact: true })).toHaveValue(
+        /后处理 已使用[\s\S]*后处理 未使用/,
+      );
+    },
   );
-});
+}

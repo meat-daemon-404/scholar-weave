@@ -1504,3 +1504,27 @@
     grid-column: 1/-1;
   }
 }
+
+/* Keep the source and the value on one line on short presentation screens.
+   Leave room for the online disclosure below the composer. */
+@media (max-height: 800px) and (min-width: 801px) {
+  @container report (min-width: 641px) {
+    .consistency[data-conditional='true'] .cons-grid[data-count='2'] .cons-entry > button {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) fit-content(48%);
+      align-items: center;
+      padding-block: 8px;
+      gap: 4px 10px;
+    }
+    .consistency[data-conditional='true'] .cons-grid .cons-entry button .cons-split {
+      padding-block: 3px;
+      margin-top: 0;
+    }
+    .consistency[data-conditional='true'] .cons-grid {
+      margin-block: 6px;
+    }
+    .consistency[data-conditional='true'] .cons-explain {
+      margin-top: 2px;
+    }
+  }
+}
