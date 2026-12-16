@@ -1,5 +1,12 @@
-import { issueFor, explainIssue, type ServiceIssue } from './model-service';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { IncompleteStream } from '../../shared/model-stream';
+import {
+  modelDeadline,
+  agentFrames,
+  issueFor,
+  explainIssue,
+  type ServiceIssue,
+} from './model-service';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { requestedScope, scopedEvidence } from './evidence-scope';
 import {
   isPaperComparison,
@@ -217,6 +224,7 @@ export function useResearchChat() {
               ...t,
               streaming: false,
               stopped: true,
+              reasoningText: '',
               canCopy: false,
               renderedAnswer: '已停止生成。',
               status: '已停止 · 未核验',
@@ -225,6 +233,20 @@ export function useResearchChat() {
       ),
     );
   }, [flushStreamBuffers]);
+
+  const hostedModel = llmConfig.mode === 'auto' ? serverLlm.model : undefined;
+  // A response belongs to the channel that started it. Changing credentials,
+  // model or mode must not mark the new channel available or put it on cooldown.
+  useLayoutEffect(() => {
+    if (abortControllerRef.current) handleStopGeneration();
+  }, [
+    handleStopGeneration,
+    llmConfig.mode,
+    llmConfig.apiKey,
+    llmConfig.baseUrl,
+    llmConfig.model,
+    hostedModel,
+  ]);
 
   async function streamLiveLlm(
     goal: string,
@@ -291,11 +313,7 @@ export function useResearchChat() {
 
     // A stalled connection must not trap the local evidence behind a spinner.
     // Only real progress renews the idle timer; heartbeat comments do not.
-    const network = new AbortController();
-    const cancel = () => network.abort();
-    signal.addEventListener('abort', cancel, { once: true });
-    if (signal.aborted) cancel();
-    let watchdog = setTimeout(cancel, enableThinking ? 45000 : 30000);
+    const network = modelDeadline(signal, enableThinking);
     try {
       callbacks.onAttempt();
       const resp = await fetch('/api/research/agent/stream', {
@@ -333,83 +351,45 @@ export function useResearchChat() {
         };
       }
 
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = '';
-      let complete = false;
-
-      while (!complete && !issue) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const lines = buf.split('\n');
-        buf = lines.pop() ?? '';
-        for (const rawLine of lines) {
-          const line = rawLine.trim();
-          if (!line.startsWith('data:')) continue;
-          const payload = line.slice(5).trim();
-          if (payload === '[DONE]') {
-            complete = true;
-            break;
-          }
-          try {
-            const parsed = JSON.parse(payload) as {
-              error?: string;
-              retryAfter?: number;
-              delta?: string;
-              reasoning?: string;
-              replace_draft?: boolean;
-              tool_event?: {
-                name?: string;
-                status?: string;
-                args?: unknown;
-                observation?: string;
-                ids?: number[];
-              };
-              meta?: { mode?: 'llm-grounded' | 'deterministic'; model?: string };
-            };
-            if (parsed.error) {
-              issue = issueFor(502, parsed.error, parsed.retryAfter);
-              callbacks.onReplace();
-              acc = '';
-              reasoningAcc = '';
-              void reader.cancel().catch(() => undefined);
-              break;
-            }
-            if (parsed.delta || parsed.reasoning || parsed.tool_event?.name) {
-              clearTimeout(watchdog);
-              watchdog = setTimeout(cancel, enableThinking ? 45000 : 25000);
-            }
-            if (parsed.replace_draft) {
-              acc = '';
-              callbacks.onReplace();
-            }
-            if (parsed.meta?.mode) mode = parsed.meta.mode;
-            if (parsed.meta?.model) modelUsed = parsed.meta.model;
-            if (parsed.tool_event?.name) {
-              callbacks.onToolEvent({
-                name: parsed.tool_event.name,
-                status: parsed.tool_event.status ?? 'done',
-                args: parsed.tool_event.args,
-                observation: parsed.tool_event.observation,
-                ids: parsed.tool_event.ids,
-              });
-            }
-            if (parsed.reasoning) {
-              reasoningAcc += parsed.reasoning;
-              callbacks.onReasoning(parsed.reasoning);
-            }
-            if (parsed.delta) {
-              acc += parsed.delta;
-              callbacks.onDelta(parsed.delta);
-            }
-          } catch {
-            // ignore keepalive chunks
-          }
+      for await (const parsed of agentFrames(resp.body, network.signal)) {
+        network.signal.throwIfAborted();
+        if (parsed.error) {
+          issue = issueFor(502, parsed.error, parsed.retryAfter);
+          callbacks.onReplace();
+          acc = '';
+          reasoningAcc = '';
+          break;
+        }
+        if (parsed.delta || parsed.reasoning || parsed.tool_event?.name) {
+          network.progress();
+        }
+        if (parsed.replace_draft) {
+          acc = '';
+          reasoningAcc = '';
+          callbacks.onReplace();
+        }
+        if (parsed.meta?.mode) mode = parsed.meta.mode;
+        if (parsed.meta?.model) modelUsed = parsed.meta.model;
+        if (parsed.tool_event?.name) {
+          callbacks.onToolEvent({
+            name: parsed.tool_event.name,
+            status: parsed.tool_event.status ?? 'done',
+            args: parsed.tool_event.args,
+            observation: parsed.tool_event.observation,
+            ids: parsed.tool_event.ids,
+          });
+        }
+        if (parsed.reasoning) {
+          reasoningAcc += parsed.reasoning;
+          callbacks.onReasoning(parsed.reasoning);
+        }
+        if (parsed.delta) {
+          acc += parsed.delta;
+          callbacks.onDelta(parsed.delta);
         }
       }
-
-      if (!issue && complete && acc.trim().length > 0) {
+      network.signal.throwIfAborted();
+      if (!issue && acc.trim().length > 0) {
         return {
           usedLlm: mode === 'llm-grounded',
           modelUsed,
@@ -419,19 +399,22 @@ export function useResearchChat() {
         };
       }
     } catch (err) {
-      issue = issueFor(network.signal.aborted ? 504 : 0);
-      if (signal.aborted && err instanceof DOMException && err.name === 'AbortError') {
+      issue = network.signal.aborted
+        ? issueFor(504)
+        : err instanceof IncompleteStream
+          ? issueFor(502, 'incomplete_stream')
+          : issueFor(0);
+      if (signal.aborted) {
         return {
-          usedLlm: true,
+          usedLlm: false,
           modelUsed,
-          fullText: acc || '（已停止生成）',
-          reasoning: reasoningAcc,
+          fullText: '',
+          reasoning: '',
           aborted: true,
         };
       }
     } finally {
-      clearTimeout(watchdog);
-      signal.removeEventListener('abort', cancel);
+      network.dispose();
     }
     return {
       issue: issue ?? issueFor(502, 'incomplete_stream'),
@@ -952,8 +935,11 @@ export function useResearchChat() {
           },
           onReplace: () => {
             delete deltaBufRef.current[turnId];
+            delete reasoningBufRef.current[turnId];
             setTurns((prev) =>
-              prev.map((t) => (t.id === turnId ? { ...t, renderedAnswer: '' } : t)),
+              prev.map((t) =>
+                t.id === turnId ? { ...t, renderedAnswer: '', reasoningText: '' } : t,
+              ),
             );
           },
           onDelta: (delta) => {
@@ -1010,7 +996,7 @@ export function useResearchChat() {
           setDelivery({ state: 'failed', issue });
         }
       }
-      if (!llmRes.usedLlm && !llmRes.aborted) {
+      if (!llmRes.usedLlm && !llmRes.aborted && !controller.signal.aborted) {
         setTurns((prev) =>
           prev.map((t) => (t.id === turnId ? { ...t, renderedAnswer: fallbackText } : t)),
         );
@@ -1180,6 +1166,7 @@ export function useResearchChat() {
               steps: mergedSteps,
               evidenceSnippets: delivered,
               renderedAnswer: safeText,
+              reasoningText: stopped || usedMode === 'deterministic' ? '' : finalReasoning,
               excerpts:
                 !stopped &&
                 !csvAnswer &&
@@ -1244,8 +1231,9 @@ export function useResearchChat() {
             : exactSystemPrompt,
       memoryEnabled,
       evidenceStatus: status,
-      isolatedDraft: isolated || stopped ? finalFullText : undefined,
-      reasoningText: finalReasoning || undefined,
+      isolatedDraft: isolated ? finalFullText : undefined,
+      reasoningText:
+        stopped || usedMode === 'deterministic' ? undefined : finalReasoning || undefined,
       recalledAntibodies: recalled,
       plannedTools: mergedSteps.map((s) => s.title),
       toolTrace: mergedSteps.map((s) => ({

@@ -9,8 +9,14 @@ import {
 } from '@scholarweave/research-engine';
 import { CopilotVizPage } from '../src/routes/CopilotVizPage';
 
+const channel = { mode: 'deterministic' };
 vi.mock('../src/lib/workspace-store', () => ({
-  useWorkspace: () => ({ papers: [], selectedPaperIds: [], llmConfig: {}, serverLlm: false }),
+  useWorkspace: () => ({
+    papers: [],
+    selectedPaperIds: [],
+    llmConfig: { mode: channel.mode },
+    serverLlm: { ready: true, model: 'controlled' },
+  }),
 }));
 vi.mock('@scholarweave/research-engine', async (importOriginal) => {
   const engine = await importOriginal<typeof Engine>();
@@ -47,4 +53,33 @@ it('reuses CSV analysis and renders only active outputs across chart controls', 
   rerender(<CopilotVizPage attachedCsv={changed} />);
   expect(prepareVizData).toHaveBeenCalledTimes(2);
   expect(code()).toBe(runVizCopilot(changed.content).mermaid);
+});
+
+it('cancels manuscript translation on switching away from the model', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockImplementation(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(': ping\n\n'));
+          },
+        }),
+      ),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  channel.mode = 'auto';
+  try {
+    const view = render(<CopilotVizPage />);
+    fireEvent.click(screen.getByRole('button', { name: '写作自查' }));
+    fireEvent.change(screen.getByLabelText('学术草稿'), { target: { value: 'Read this paper.' } });
+    fireEvent.click(screen.getByRole('button', { name: '学术英译中' }));
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    channel.mode = 'deterministic';
+    view.rerender(<CopilotVizPage />);
+    expect(fetcher.mock.calls[0]![1]!.signal!.aborted).toBe(true);
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: '取消翻译' })).toBeNull());
+  } finally {
+    channel.mode = 'deterministic';
+    vi.unstubAllGlobals();
+  }
 });

@@ -738,10 +738,20 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setAntibodies(SEED_RESEARCH_ANTIBODIES);
   }, []);
 
-  const setLlmConfig = useCallback((cfg: LlmConfig) => {
-    setDelivery(null);
-    setLlmConfigState(cfg);
-  }, []);
+  const setLlmConfig = useCallback(
+    (cfg: LlmConfig) => {
+      // Generation preferences do not change the provider's retry deadline.
+      if (
+        cfg.mode !== llmConfig.mode ||
+        cfg.apiKey !== llmConfig.apiKey ||
+        cfg.baseUrl !== llmConfig.baseUrl ||
+        cfg.model !== llmConfig.model
+      )
+        setDelivery(null);
+      setLlmConfigState(cfg);
+    },
+    [llmConfig],
+  );
 
   const setResearchProfile = useCallback((next: ResearchProfile) => {
     setResearchProfileState(next);

@@ -1,7 +1,7 @@
 import { restorePair } from '../lib/source-pair';
 import { useWritingDraft } from '../lib/use-writing-draft';
 import { restoreAutomatic, pointTarget, type EvidenceNote } from '../lib/inspect-paper';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChartColumn,
   ChartLine,
@@ -206,7 +206,11 @@ export function CopilotVizPage({
   const csvEditor = useRef<HTMLTextAreaElement>(null);
   const xAxis = useRef<HTMLSelectElement>(null);
 
-  useEffect(() => () => translationAbort.current?.abort(), []);
+  const hostedModel = llmConfig.mode === 'auto' ? serverLlm.model : undefined;
+  useLayoutEffect(
+    () => () => translationAbort.current?.abort(),
+    [llmConfig.mode, llmConfig.baseUrl, llmConfig.apiKey, llmConfig.model, hostedModel],
+  );
 
   // A repeated download starts a fresh notice, even when the filename is unchanged.
   useEffect(() => {
@@ -378,7 +382,10 @@ export function CopilotVizPage({
     } catch {
       if (!controller.signal.aborted) setWritingStatus('翻译失败，请检查模型设置后重试。');
     } finally {
-      if (translationAbort.current === controller) setTranslating(false);
+      if (translationAbort.current === controller) {
+        translationAbort.current = null;
+        setTranslating(false);
+      }
     }
   }
 

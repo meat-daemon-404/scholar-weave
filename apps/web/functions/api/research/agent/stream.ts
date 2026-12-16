@@ -1,3 +1,4 @@
+import { IncompleteStream, modelData, retrySeconds } from '../../../../shared/model-stream';
 import { requestModel, modelDenied } from '../_model-access';
 /**
  * Cloudflare Pages Function: POST /api/research/agent/stream
@@ -309,12 +310,9 @@ function createThinkTagParser(
   };
 
   const flush = () => {
+    if (inThink) throw new IncompleteStream();
     if (!pending) return;
-    if (inThink) {
-      onReasoning(pending);
-    } else {
-      onDelta(pending);
-    }
+    onDelta(pending);
     pending = '';
   };
 
@@ -340,10 +338,12 @@ function combineSignals(signals: Array<AbortSignal | undefined>): AbortSignal {
 
 // A shared provider can throttle all users. This short circuit is isolate-local;
 // always communicate the deadline to clients as well. Never cache BYOK failures.
-let paused: { endpoint: string; model: string; until: number; unavailable: boolean } | undefined;
-function retrySeconds(value: string | null) {
-  const ms = value && !/^\d+$/.test(value) ? Date.parse(value) - Date.now() : Number(value) * 1000;
-  return Number.isFinite(ms) && ms > 0 ? Math.min(86400, Math.ceil(ms / 1000)) : 60;
+let paused:
+  { endpoint: string; model: string; until: number; error: string; status: number } | undefined;
+function failureStatus({ error, retryAfter }: { error: string; retryAfter: number }) {
+  if (error === 'provider_limit') return 429;
+  if (error === 'timeout') return 504;
+  return retryAfter ? 503 : 502;
 }
 
 function providerFailure(response: Response, shared: boolean, endpoint: string, model: string) {
@@ -357,18 +357,23 @@ function providerFailure(response: Response, shared: boolean, endpoint: string, 
         : status === 504 || status === 408
           ? 'timeout'
           : 'provider_unavailable';
+  const delay = retrySeconds(response.headers.get('Retry-After'));
   const retryAfter =
-    code === 'provider_limit' || (status === 503 && response.headers.has('Retry-After'))
-      ? retrySeconds(response.headers.get('Retry-After'))
-      : 0;
+    code === 'provider_limit'
+      ? (delay ?? 60)
+      : [408, 502, 503, 504].includes(status)
+        ? (delay ?? 0)
+        : 0;
+  const issue = { error: code, retryAfter };
   if (shared && retryAfter)
     paused = {
       endpoint,
       model,
       until: Date.now() + retryAfter * 1000,
-      unavailable: status === 503,
+      error: code,
+      status: failureStatus(issue),
     };
-  return { error: code, retryAfter };
+  return issue;
 }
 
 async function fetchStreamWithFallback(
@@ -479,17 +484,14 @@ async function pumpUpstreamSse(
   encoder: TextEncoder,
   enableThinking: boolean,
   onActivity: () => void,
-  isCancelled: () => boolean,
+  signal: AbortSignal,
 ): Promise<PumpResult> {
-  const decoder = new TextDecoder();
-  const reader = upstreamBody.getReader();
   const toolCallMap = new Map<number, ToolCallItem>();
   let fullContent = '';
   let sawDone = false;
-  let rejected = false;
 
   const safeEnqueue = (chunk: Uint8Array) => {
-    if (isCancelled()) return;
+    signal.throwIfAborted();
     controller.enqueue(chunk);
   };
 
@@ -504,89 +506,88 @@ async function pumpUpstreamSse(
   };
 
   const thinkParser = createThinkTagParser(emitReasoning, emitDelta);
-  let buf = '';
-  try {
-    while (!sawDone && !isCancelled()) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      onActivity();
-      buf += decoder.decode(value, { stream: true });
-      const lines = buf.split('\n');
-      buf = lines.pop() ?? '';
-      for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (data === '[DONE]') {
-          sawDone = true;
-          thinkParser.flush();
-          break;
-        }
-        try {
-          const parsed = JSON.parse(data) as {
-            error?: unknown;
-            choices?: Array<{
-              finish_reason?: string | null;
-              delta?: {
-                content?: string;
-                reasoning_content?: string;
-                reasoning?: string;
-                tool_calls?: StreamedToolCallDelta[];
-              };
-            }>;
-          };
-          const reason = parsed.choices?.[0]?.finish_reason;
-          if (parsed.error || (reason && reason !== 'stop' && reason !== 'tool_calls')) {
-            rejected = true;
-            sawDone = true;
-            break;
-          }
-          if (reason === 'stop' || reason === 'tool_calls') sawDone = true;
-          const d = parsed.choices?.[0]?.delta;
-          if (!d) continue;
 
-          const explicitReasoning = d.reasoning_content || d.reasoning || '';
-          if (explicitReasoning) {
-            emitReasoning(explicitReasoning);
-          }
+  for await (const data of modelData(upstreamBody, signal)) {
+    if (data === '[DONE]') {
+      sawDone = true;
+      break;
+    }
+    const parsed = JSON.parse(data) as {
+      error?: unknown;
+      choices?: Array<{
+        finish_reason?: string | null;
+        delta?: {
+          content?: string;
+          reasoning_content?: string;
+          reasoning?: string;
+          tool_calls?: StreamedToolCallDelta[];
+        };
+      }>;
+    };
 
-          if (d.content) {
-            thinkParser.push(d.content);
-          }
-
-          if (Array.isArray(d.tool_calls)) {
-            for (const tc of d.tool_calls) {
-              const idx = typeof tc.index === 'number' ? tc.index : 0;
-              const existing = toolCallMap.get(idx) ?? {
-                id: `call_${idx}`,
-                type: 'function' as const,
-                function: { name: '', arguments: '' },
-              };
-              if (tc.id) existing.id = tc.id;
-              if (tc.function?.name) existing.function.name += tc.function.name;
-              if (tc.function?.arguments) existing.function.arguments += tc.function.arguments;
-              toolCallMap.set(idx, existing);
-            }
-          }
-        } catch {
-          // A malformed data event can contain missing answer tokens. SSE comments were skipped above.
-          if (data) rejected = true;
-        }
+    if (parsed.error || !Array.isArray(parsed.choices)) throw new IncompleteStream();
+    // Usage-only trailers and role announcements are valid, but not progress.
+    if (!parsed.choices.length) continue;
+    const choice = parsed.choices[0];
+    if (!choice || typeof choice !== 'object') throw new IncompleteStream();
+    const reason = choice.finish_reason;
+    if (reason != null && reason !== 'stop' && reason !== 'tool_calls')
+      throw new IncompleteStream();
+    const d = choice.delta;
+    if (d != null) {
+      if (
+        typeof d !== 'object' ||
+        Array.isArray(d) ||
+        [d.content, d.reasoning_content, d.reasoning].some(
+          (value) => value != null && typeof value !== 'string',
+        ) ||
+        (d.tool_calls != null && !Array.isArray(d.tool_calls))
+      )
+        throw new IncompleteStream();
+      const explicitReasoning = d.reasoning_content || d.reasoning;
+      if (explicitReasoning || d.content) onActivity();
+      if (explicitReasoning) emitReasoning(explicitReasoning);
+      if (d.content) thinkParser.push(d.content);
+      for (const tc of d.tool_calls ?? []) {
+        const idx = tc.index ?? 0;
+        if (
+          !Number.isSafeInteger(idx) ||
+          idx < 0 ||
+          [tc.id, tc.function?.name, tc.function?.arguments].some(
+            (value) => value != null && typeof value !== 'string',
+          )
+        )
+          throw new IncompleteStream();
+        if (tc.id || tc.function?.name || tc.function?.arguments) onActivity();
+        const existing = toolCallMap.get(idx) ?? {
+          id: `call_${idx}`,
+          type: 'function' as const,
+          function: { name: '', arguments: '' },
+        };
+        if (tc.id) existing.id = tc.id;
+        if (tc.function?.name) existing.function.name += tc.function.name;
+        if (tc.function?.arguments) existing.function.arguments += tc.function.arguments;
+        toolCallMap.set(idx, existing);
       }
+    } else if (!reason) throw new IncompleteStream();
+    if (reason) {
+      if (reason === 'tool_calls' && !toolCallMap.size) throw new IncompleteStream();
+      sawDone = true;
+      break;
     }
-    thinkParser.flush();
-  } finally {
-    if (sawDone || isCancelled()) {
-      await reader.cancel().catch(() => undefined);
-    }
-    reader.releaseLock();
   }
-
-  if (rejected || !sawDone || isCancelled()) throw new Error('Model response incomplete');
+  signal.throwIfAborted();
+  if (!sawDone) throw new IncompleteStream();
+  thinkParser.flush();
+  // A truncated tool call is not an answer, even if it has a textual preamble.
+  for (const item of toolCallMap.values()) {
+    if (!item.function.name.trim()) throw new IncompleteStream();
+    const args: unknown = JSON.parse(item.function.arguments || '{}');
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new IncompleteStream();
+  }
   const toolCalls = Array.from(toolCallMap.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([, item]) => item)
-    .filter((item) => item.function.name.trim().length > 0)
     .slice(0, 3);
 
   return { content: fullContent, toolCalls };
@@ -703,10 +704,10 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
     return jsonResponse(
       {
         ok: false,
-        error: paused.unavailable ? 'provider_unavailable' : 'provider_limit',
+        error: paused.error,
         retryAfter,
       },
-      paused.unavailable ? 503 : 429,
+      paused.status,
       {
         'Retry-After': String(retryAfter),
         'Cache-Control': 'no-store',
@@ -765,20 +766,10 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
     if (!turn1Resp.ok || !turn1Resp.body) {
       reqSignal?.removeEventListener('abort', onClientAbort);
       const issue = providerFailure(turn1Resp, usingServerKey, endpoint, configuredModel);
-      return jsonResponse(
-        { ok: false, ...issue },
-        issue.error === 'provider_limit'
-          ? 429
-          : issue.error === 'timeout'
-            ? 504
-            : issue.retryAfter
-              ? 503
-              : 502,
-        {
-          'Cache-Control': 'no-store',
-          ...(issue.retryAfter ? { 'Retry-After': String(issue.retryAfter) } : {}),
-        },
-      );
+      return jsonResponse({ ok: false, ...issue }, failureStatus(issue), {
+        'Cache-Control': 'no-store',
+        ...(issue.retryAfter ? { 'Retry-After': String(issue.retryAfter) } : {}),
+      });
     }
 
     const encoder = new TextEncoder();
@@ -852,7 +843,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
             encoder,
             enableThinking,
             resetIdleTimer,
-            () => cancelled || streamAbort.signal.aborted,
+            streamAbort.signal,
           );
 
           const history = [...baseMessages];
@@ -958,7 +949,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                   encoder,
                   enableThinking,
                   resetIdleTimer,
-                  () => cancelled || streamAbort.signal.aborted,
+                  streamAbort.signal,
                 );
               }
             }

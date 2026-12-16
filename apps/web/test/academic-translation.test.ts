@@ -130,3 +130,56 @@ it('keeps a structural keyword inside a literal intact, even beside Chinese char
   expect(pieces.join('')).toBe(source);
   expect(pieces.some((part) => part.includes(literal))).toBe(true);
 });
+
+it('does not retain a valid JSON prefix when the provider subsequently reports an error', async () => {
+  vi.stubGlobal(
+    'fetch',
+    async () =>
+      new Response(
+        'data: {"meta":{"mode":"llm-grounded"}}\n\ndata: {"delta":"[\\"旧译文\\"]"}\n\ndata: {"error":"incomplete_stream"}\n\ndata: [DONE]\n\n',
+      ),
+  );
+  await expect(
+    translateAcademicText('A sentence.', { llmConfig: config, serverLlm }),
+  ).rejects.toThrow(/中断|提前结束/);
+});
+
+it('ends an idle translation even if the stream keeps sending comments, without automatic replay', async () => {
+  vi.useFakeTimers();
+  const stop = new AbortController();
+  let sink!: ReadableStreamDefaultController<Uint8Array>;
+  const cancel = vi.fn();
+  const fetcher = vi.fn(
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            sink = c;
+          },
+          cancel,
+        }),
+      ),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  try {
+    const outcome = translateAcademicText('Translate the paper.', {
+      llmConfig: config,
+      serverLlm,
+      signal: stop.signal,
+    }).catch((e: Error) => e.message);
+    const encoder = new TextEncoder();
+    await vi.advanceTimersByTimeAsync(12000);
+    sink.enqueue(
+      encoder.encode('data: {"meta":{"mode":"llm-grounded"}}\n\ndata: {"delta":"["}\n\n'),
+    );
+    await vi.advanceTimersByTimeAsync(20000);
+    sink.enqueue(encoder.encode(': keepalive\n\n'));
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(await outcome).toMatch(/超时/);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  } finally {
+    stop.abort();
+    vi.useRealTimers();
+  }
+});

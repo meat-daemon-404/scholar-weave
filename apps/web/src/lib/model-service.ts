@@ -1,3 +1,5 @@
+import { IncompleteStream, modelData, retrySeconds } from '../../shared/model-stream';
+
 export interface ServiceIssue {
   label: string;
   until?: number;
@@ -7,13 +9,7 @@ export function issueFor(status: number, code?: unknown, retry?: unknown): Servi
   if (code === 'model_access')
     return { label: '当前通道无此模型的使用权限，请切换已授权的模型或联系维护者' };
   const limited = status === 429 || code === 'provider_limit' || code === 'workspace_limit';
-  const seconds = Number(retry);
-  const wait =
-    Number.isFinite(seconds) && seconds > 0
-      ? Math.min(86400, Math.ceil(seconds))
-      : limited
-        ? 60
-        : 0;
+  const wait = retrySeconds(retry) ?? (limited ? 60 : 0);
   const label = limited
     ? code === 'workspace_limit'
       ? '共享通道请求过多'
@@ -37,4 +33,83 @@ export function explainIssue(issue: ServiceIssue) {
     ? new Date(issue.until).toLocaleTimeString('zh-CN', { hour12: false })
     : '';
   return issue.label + (time ? '，' + time + ' 后可手动重试' : '') + '。';
+}
+
+interface AgentFrame {
+  error?: string;
+  retryAfter?: number;
+  delta?: string;
+  reasoning?: string;
+  replace_draft?: boolean;
+  meta?: { mode: 'llm-grounded' | 'deterministic'; model?: string };
+  tool_event?: {
+    name: string;
+    status?: string;
+    args?: unknown;
+    observation?: string;
+    ids?: number[];
+  };
+}
+
+function parseFrame(data: string): AgentFrame {
+  let event: AgentFrame;
+  try {
+    event = JSON.parse(data);
+  } catch {
+    throw new IncompleteStream();
+  }
+  if (!event || typeof event !== 'object') throw new IncompleteStream();
+  const { error, delta, reasoning, replace_draft: replace, meta, tool_event: tool } = event;
+  if (
+    (error !== undefined && (typeof error !== 'string' || !error)) ||
+    (delta !== undefined && typeof delta !== 'string') ||
+    (reasoning !== undefined && typeof reasoning !== 'string') ||
+    (replace !== undefined && typeof replace !== 'boolean') ||
+    (meta !== undefined &&
+      (!meta ||
+        !['llm-grounded', 'deterministic'].includes(meta.mode) ||
+        (meta.model !== undefined && typeof meta.model !== 'string'))) ||
+    (tool !== undefined &&
+      (!tool ||
+        typeof tool.name !== 'string' ||
+        !tool.name.trim() ||
+        (tool.status !== undefined && typeof tool.status !== 'string') ||
+        (tool.observation !== undefined && typeof tool.observation !== 'string') ||
+        (tool.ids !== undefined &&
+          (!Array.isArray(tool.ids) ||
+            !tool.ids.every((id) => Number.isSafeInteger(id) && id > 0))))) ||
+    (!error && !meta && !tool && !replace && delta === undefined && reasoning === undefined)
+  )
+    throw new IncompleteStream();
+  return event;
+}
+
+export async function* agentFrames(body: ReadableStream<Uint8Array>, signal?: AbortSignal) {
+  for await (const data of modelData(body, signal)) {
+    if (data === '[DONE]') return;
+    yield parseFrame(data);
+  }
+  throw new IncompleteStream();
+}
+
+// A new deadline for each request, restarted only by a substantive event.
+// The caller's controller remains reusable for subsequent translation batches.
+export function modelDeadline(parent?: AbortSignal, thinking = false) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(parent?.reason);
+  parent?.addEventListener('abort', cancel, { once: true });
+  if (parent?.aborted) cancel();
+  const timeout = () => controller.abort(new Error('模型响应超时，请稍后重试。'));
+  let timer = setTimeout(timeout, thinking ? 45000 : 30000);
+  return {
+    signal: controller.signal,
+    progress() {
+      clearTimeout(timer);
+      timer = setTimeout(timeout, thinking ? 45000 : 25000);
+    },
+    dispose() {
+      clearTimeout(timer);
+      parent?.removeEventListener('abort', cancel);
+    },
+  };
 }

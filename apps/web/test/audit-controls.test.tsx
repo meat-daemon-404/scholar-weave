@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SEED_RESEARCH_ANTIBODIES } from '@scholarweave/research-engine';
 import { StudioAuditPanel } from '../src/components/StudioAuditPanel';
-import { WorkspaceProvider, type PromptAuditRecord } from '../src/lib/workspace-store';
+import { useRuntime, WorkspaceProvider, type PromptAuditRecord } from '../src/lib/workspace-store';
 
 const button = (name: string | RegExp) => screen.getByRole('button', { name });
 const open = () =>
@@ -159,4 +159,28 @@ it('distinguishes built-in, paper-scoped and unscoped records without guessing f
   expect(screen.getByText('限关联文献 · 评分 88')).toBeVisible();
   expect(screen.getByText('未关联文献 · 不参与问答')).toBeVisible();
   expect(JSON.parse(localStorage.getItem(key)!)).toEqual(records);
+});
+
+it('keeps an active cooldown across preference changes but not a channel change', async () => {
+  const { result } = renderHook(() => useRuntime(), { wrapper: WorkspaceProvider });
+  const until = Date.now() + 90000;
+  await act(async () =>
+    result.current.setDelivery({ state: 'failed', issue: { until, label: 'limited' } }),
+  );
+  act(() =>
+    result.current.setLlmConfig({
+      ...result.current.llmConfig,
+      temperature: 0.6,
+      enableReAct: false,
+    }),
+  );
+  expect(result.current.delivery?.issue?.until).toBe(until);
+  act(() =>
+    result.current.setLlmConfig({
+      ...result.current.llmConfig,
+      model: 'other-model',
+      mode: 'byok',
+    }),
+  );
+  expect(result.current.delivery).toBeNull();
 });

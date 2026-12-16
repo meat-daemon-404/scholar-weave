@@ -603,6 +603,14 @@ it('keeps a progressing answer alive past the 25s connection deadline and closes
     live.sink.enqueue(encoder.encode('data: [DONE]\n\n'));
     live.sink.close();
     expect(await live.answer).toContain('[DONE]');
+    const heartbeat = await open();
+    for (const line of [': ping\n\n', 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n']) {
+      await vi.advanceTimersByTimeAsync(10000);
+      heartbeat.sink.enqueue(encoder.encode(line));
+    }
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(heartbeat.signal.aborted).toBe(true);
+    expect(await heartbeat.answer).toContain('"error":"timeout"');
     const idle = await open();
     await vi.advanceTimersByTimeAsync(26000);
     expect(idle.signal.aborted).toBe(true);
@@ -686,6 +694,73 @@ describe('managed gateway backoff', () => {
       expect(fake).toHaveBeenCalledTimes(1);
     } finally {
       globalThis.fetch = previous;
+    }
+  });
+
+  it.each([
+    ['empty tool finish', { delta: {}, finish_reason: 'tool_calls' }],
+    ['invalid content', { delta: { content: { text: 'not' } } }],
+    ['anonymous tool', { delta: { tool_calls: [{ index: 0, function: { arguments: '{}' } }] } }],
+    ['unclosed thinking', { delta: { content: '<think>not a final answer' } }],
+    ['invalid delta', { delta: 'not' }],
+  ])('rejects an ambiguous provider event: %s', async (label, choice) => {
+    const original = globalThis.fetch;
+    const fake = vi.fn(async () =>
+      makeSseResponse([
+        'data: {"choices":[{"delta":{"content":"Prefix"}}]}\n\n',
+        'data: ' + JSON.stringify({ choices: [choice] }) + '\n\ndata: [DONE]\n\n',
+      ]),
+    );
+    globalThis.fetch = fake;
+    try {
+      const text = await (await run('bad-' + label)).text();
+      expect(text).toContain('incomplete_stream');
+      expect(text).not.toContain('[DONE]');
+      expect(fake).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+  it.each([502, 504])('honors a Retry-After on %i for the same managed model', async (status) => {
+    const original = globalThis.fetch;
+    const fake = vi.fn(
+      async () => new Response('busy', { status, headers: { 'Retry-After': '34' } }),
+    );
+    globalThis.fetch = fake;
+    try {
+      const a = await run('window-' + status),
+        b = await run('window-' + status);
+      expect(a.headers.get('Retry-After')).toBe('34');
+      expect(b.status).toBe(a.status);
+      expect(await b.json()).toMatchObject({
+        error: status === 504 ? 'timeout' : 'provider_unavailable',
+      });
+      expect(fake).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it('accepts CRLF, a split content frame and an explicit stop without waiting for EOF', async () => {
+    const original = globalThis.fetch;
+    const fake = vi.fn(async () =>
+      makeSseResponse(
+        [
+          ': ping\r\nevent: message\r\ndata: {"choices":[{"del',
+          'ta":{"content":"文献"},"finish_reason":null}]}\r',
+          '\n\r\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\r\n\r\n',
+        ],
+        true,
+      ),
+    );
+    globalThis.fetch = fake;
+    try {
+      const text = await (await run('explicit-stop')).text();
+      expect(text).toContain('文献');
+      expect(text).toContain('[DONE]');
+      expect(fake).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = original;
     }
   });
   it('never replays a truncated accepted response', async () => {

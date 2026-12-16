@@ -15,6 +15,8 @@ const state = vi.hoisted(() => ({
   papers: [] as WorkspacePaper[],
   selected: [] as string[],
   audit: vi.fn(),
+  delivery: vi.fn(),
+  mode: 'auto',
 }));
 vi.mock('../src/lib/workspace-store', () => ({
   useLibrary: () => {
@@ -32,11 +34,11 @@ vi.mock('../src/lib/workspace-store', () => ({
   },
   useRuntime: () => ({
     delivery: null,
-    setDelivery: vi.fn(),
+    setDelivery: state.delivery,
     antibodies: [],
     addAntibody: vi.fn(),
     serverLlm: { ready: true, model: 'test' },
-    llmConfig: { mode: 'auto' },
+    llmConfig: { mode: state.mode },
     researchProfile: { major: '', direction: '', courseTopics: [] },
     appendAuditLog: state.audit,
   }),
@@ -76,6 +78,7 @@ const requests: {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  state.mode = 'auto';
   state.papers = [
     paper('first', ['Transformer model architecture.', first]),
     paper('second', ['BERT ablation without the masked language model.', second]),
@@ -228,4 +231,133 @@ it.each([
   expect(turn.mode).toBe('deterministic');
   expect(turn.scopeLabel).toContain('离线');
   expect(turn.evidenceSnippets[0]?.paperId).toBe('a');
+});
+
+const streamQuestion = 'Transformer model architecture';
+const partial =
+  'data: {"delta":"Transformer model architecture [E1].","reasoning":"discarded trace"}\n\n';
+const done = 'data: [DONE]\n\n';
+it.each([
+  ['explicit SSE error', 'event: error\n' + done],
+  ['malformed frame', 'data: {"delta":\n\n' + done],
+  ['bad payload type', 'data: {"delta":42}\n\n' + done],
+  ['wrong protocol', 'data: {"choices":[]}\n\n' + done],
+  ['broken field', 'dta: {"delta":"not"}\n\n' + done],
+  ['broken tool ids', 'data: {"tool_event":{"name":"search","ids":"2"}}\n\n' + done],
+  ['explicit failure', 'data: {"error":"incomplete_stream","replace_draft":true}\n\n' + done],
+  ['disconnect', ''],
+])('discards the draft and reasoning on %s but keeps the local evidence', async (_label, tail) => {
+  const fetcher = vi.fn(async () => new Response(partial + tail));
+  vi.stubGlobal('fetch', fetcher);
+  const { result } = renderHook(() => useResearchChat());
+  await act(() => result.current.sendGoal(streamQuestion, 'composer'));
+  const turn = result.current.turns[0]!;
+  expect(turn.serviceMessage).toContain('模型输出中断');
+  expect(turn.mode).toBe('deterministic');
+  expect(turn.reasoningText).toBe('');
+  expect(turn.excerpts?.length).toBeGreaterThan(0);
+  expect(state.audit.mock.calls[0]?.[0]).toMatchObject({
+    delivery: 'failed',
+    reasoningText: undefined,
+    isolatedDraft: undefined,
+  });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it('keeps only the new draft after a tool round, releases a stream still open after DONE', async () => {
+  const cancel = vi.fn();
+  const body =
+    partial +
+    ': keepalive\r\n\r\ndata: {"replace_draft":true}\r\n\r\ndata: {"reasoning":"final trace","delta":"Transformer model architecture [E1]."}\r\n\r\n' +
+    done;
+  vi.stubGlobal(
+    'fetch',
+    async () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode(body));
+          },
+          cancel,
+        }),
+      ),
+  );
+  const { result } = renderHook(() => useResearchChat());
+  await act(() => result.current.sendGoal(streamQuestion, 'composer'));
+  expect(result.current.turns[0]?.reasoningText).toBe('final trace');
+  expect(state.audit.mock.calls[0]?.[0]).toMatchObject({
+    delivery: 'complete',
+    reasoningText: 'final trace',
+  });
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it.each(['stop', 'switch'])(
+  'ignores a late response after %s, even when fetch ignores AbortSignal',
+  async (action) => {
+    let finish!: (res: Response) => void;
+    let signal!: AbortSignal;
+    const old = new Promise<Response>((r) => {
+      finish = r;
+    });
+    const fetcher = vi.fn((_url: string, init: RequestInit) => {
+      signal = init.signal!;
+      return old;
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const { result, rerender } = renderHook(() => useResearchChat());
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.sendGoal(streamQuestion, 'composer');
+    });
+    if (action === 'switch') {
+      state.mode = 'deterministic';
+      rerender();
+    } else act(() => result.current.stop());
+    const cancelled = signal.aborted;
+    await act(async () => {
+      finish(new Response(partial + done));
+      await pending;
+    });
+    expect(cancelled).toBe(true);
+    expect(result.current.turns[0]).toMatchObject({
+      stopped: true,
+      canCopy: false,
+      reasoningText: '',
+    });
+    expect(state.delivery).not.toHaveBeenCalled();
+    expect(state.audit.mock.calls[0]?.[0]).toMatchObject({
+      delivery: 'cancelled',
+      reasoningText: undefined,
+      isolatedDraft: undefined,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('respects an HTTP-date retry deadline on a gateway failure', async () => {
+  const until = new Date(Date.now() + 95000).toUTCString();
+  vi.stubGlobal(
+    'fetch',
+    async () => new Response('private', { status: 503, headers: { 'Retry-After': until } }),
+  );
+  const { result } = renderHook(() => useResearchChat());
+  await act(() => result.current.sendGoal(streamQuestion, 'composer'));
+  const deadline = state.delivery.mock.calls[0]?.[0].issue.until;
+  expect(deadline).toBeGreaterThanOrEqual(Date.parse(until));
+  expect(deadline).toBeLessThanOrEqual(Date.parse(until) + 1000);
+});
+
+it('fails closed if invalid UTF-8 would silently change the answer even with a final marker', async () => {
+  const encode = (s: string) => new TextEncoder().encode(s);
+  const damaged = Uint8Array.from([
+    ...encode('data: {"delta":"Transformer '),
+    0xff,
+    ...encode('model [E1]."}\n\n' + done),
+  ]);
+  vi.stubGlobal('fetch', async () => new Response(damaged));
+  const { result } = renderHook(() => useResearchChat());
+  await act(() => result.current.sendGoal(streamQuestion, 'composer'));
+  expect(result.current.turns[0]?.serviceMessage).toContain('模型输出中断');
+  expect(state.audit.mock.calls[0]?.[0].delivery).toBe('failed');
 });

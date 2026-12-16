@@ -430,12 +430,22 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
     return () => document.removeEventListener('selectionchange', onSelect);
   }, []);
 
-  useEffect(
+  // Changing provider or going offline must stop the previous sequential
+  // batch, not just discard its checkpoint and let it send more paragraphs.
+  const hostedModel = llmConfig.mode === 'auto' ? serverLlm.model : undefined;
+  useLayoutEffect(
     () => () => {
       documentController.current?.abort();
       selectionController.current?.abort();
     },
-    [],
+    [
+      llmConfig.mode,
+      llmConfig.baseUrl,
+      llmConfig.apiKey,
+      llmConfig.model,
+      hostedModel,
+      activePaper.text,
+    ],
   );
 
   // Hotkeys must be ready in the same commit that focuses the source line.
@@ -631,6 +641,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
     setSelection({ text: requested });
     try {
       const translation = await resume.selection(requested, { signal: controller.signal });
+      controller.signal.throwIfAborted();
       setSelection((previous) =>
         previous?.text === requested ? { text: requested, translation } : previous,
       );
@@ -643,7 +654,10 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
         );
       }
     } finally {
-      if (!controller.signal.aborted) setSelectionBusy(false);
+      if (selectionController.current === controller) {
+        selectionController.current = null;
+        setSelectionBusy(false);
+      }
     }
   }
 

@@ -89,3 +89,32 @@ it.each(['same', 'paper', 'source', 'credential'])(
     expect(fetcher).toHaveBeenCalledTimes(change === 'same' ? 3 : 4);
   },
 );
+
+it('switching to offline interrupts the current part before any later part is sent', async () => {
+  let release!: (response: Response) => void;
+  const delayed = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValue(stream('参阅 ⟦SW0⟧。'))
+    .mockImplementationOnce(() => delayed);
+  vi.stubGlobal('fetch', fetcher);
+  const previous = config;
+  try {
+    const view = render(<ReaderRagPage />);
+    start();
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    config = { ...config, mode: 'deterministic' };
+    view.rerender(<ReaderRagPage />);
+    const cancelled = fetcher.mock.calls[0]![1]!.signal!.aborted;
+    release(stream('先前通道'));
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: '停止翻译' })).toBeNull());
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(cancelled).toBe(true);
+    expect(screen.queryByText(/先前通道/)).toBeNull();
+    expect(await screen.findByText(/已停止/)).toBeVisible();
+  } finally {
+    config = previous;
+  }
+});
