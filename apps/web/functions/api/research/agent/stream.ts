@@ -1,3 +1,4 @@
+import { requestModel, modelDenied } from '../_model-access';
 /**
  * Cloudflare Pages Function: POST /api/research/agent/stream
  * 统一流式 ReAct 工具调用 + 3 格式 Reasoning 解析 + 边界精确数值核验
@@ -570,7 +571,9 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
   const baseUrl = usingServerKey
     ? serverBaseUrl
     : (body.llmConfig?.baseUrl || 'https://api.deepseek.com/v1').trim().replace(/\/+$/, '');
-  const model = usingServerKey ? serverModel : (body.llmConfig?.model || 'deepseek-flash').trim();
+  const configuredModel = usingServerKey
+    ? serverModel
+    : (body.llmConfig?.model || 'deepseek-flash').trim();
 
   const rawTemp =
     typeof body.temperature === 'number' && Number.isFinite(body.temperature)
@@ -640,7 +643,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
 
   if (
     usingServerKey &&
-    paused?.model === model &&
+    paused?.model === configuredModel &&
     paused.endpoint === endpoint &&
     paused.until > Date.now()
   ) {
@@ -660,25 +663,44 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
   }
 
   try {
-    const turn1Resp = await fetchStreamWithFallback(
-      endpoint,
+    const result = await requestModel(
       baseUrl,
-      model,
       apiKey,
-      {
-        model,
-        stream: true,
-        temperature,
-        max_tokens: MAX_TOKENS_STREAM,
-        messages: baseMessages,
-      },
-      { enableThinking, includeTools: enableReAct },
+      configuredModel,
+      usingServerKey,
+      (model) =>
+        fetchStreamWithFallback(
+          endpoint,
+          baseUrl,
+          model,
+          apiKey,
+          {
+            model,
+            stream: true,
+            temperature,
+            max_tokens: MAX_TOKENS_STREAM,
+            messages: baseMessages,
+          },
+          { enableThinking, includeTools: enableReAct },
+          streamAbort.signal,
+        ),
       streamAbort.signal,
     );
+    const { response: turn1Resp, model } = result;
+    if (!turn1Resp) {
+      reqSignal?.removeEventListener('abort', onClientAbort);
+      return jsonResponse(
+        {
+          ok: false,
+          error: result.denial === 'empty_probe' ? 'provider_unavailable' : 'model_access',
+        },
+        503,
+      );
+    }
 
     if (!turn1Resp.ok || !turn1Resp.body) {
       reqSignal?.removeEventListener('abort', onClientAbort);
-      const issue = providerFailure(turn1Resp, usingServerKey, endpoint, model);
+      const issue = providerFailure(turn1Resp, usingServerKey, endpoint, configuredModel);
       return jsonResponse(
         { ok: false, ...issue },
         issue.error === 'provider_limit' ? 429 : issue.error === 'timeout' ? 504 : 502,
@@ -854,7 +876,9 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
               );
 
               if (!turn2Resp.ok || !turn2Resp.body) {
-                failure = providerFailure(turn2Resp, usingServerKey, endpoint, model);
+                failure = (await modelDenied(turn2Resp))
+                  ? { error: 'model_access', retryAfter: 0 }
+                  : providerFailure(turn2Resp, usingServerKey, endpoint, configuredModel);
                 throw new Error('Model synthesis failed');
               } else {
                 controller.enqueue(encoder.encode('data: {"replace_draft":true}\n\n'));

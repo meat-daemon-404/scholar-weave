@@ -93,10 +93,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         : '生成失败'
       : service?.state === 'available'
         ? '可重试'
-        : configured;
+        : service?.model || configured;
   const stateLabel =
     service?.state === 'complete'
-      ? '上次生成已完成'
+      ? '上次生成已完成 · ' + model
       : (service?.issue?.label ?? (cloud || byok ? '已配置，尚未验证本次生成' : '仅本地检索'));
 
   useEffect(() => {

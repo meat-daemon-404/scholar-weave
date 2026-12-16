@@ -1,3 +1,4 @@
+import { requestModel } from '../_model-access';
 /**
  * Cloudflare Pages Function: POST /api/research/models/probe
  * Live connectivity test (latency in ms) and server-side `/models` discovery
@@ -170,21 +171,53 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
   }
 
   try {
-    const resp = await safeFetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        stream: false,
-        temperature: 0,
-        max_tokens: 8,
-        messages: [{ role: 'user', content: 'Reply with OK.' }],
+    const result = await requestModel(baseUrl, apiKey, model, usingServerKey, (selected) =>
+      safeFetch(baseUrl + '/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: selected,
+          stream: false,
+          temperature: 0,
+          max_tokens: 128,
+          messages: [{ role: 'user', content: 'Reply with OK.' }],
+        }),
+        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
       }),
-      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-    });
+    );
+    const resp = result.response;
+    if (!resp && result.denial === 'empty_probe')
+      return jsonResponse({ ok: false, error: '备用模型未返回有效内容，无法确认连通性。' }, 502);
+    if (!resp)
+      return jsonResponse(
+        {
+          ok: false,
+          model,
+          latencyMs: Date.now() - startedAt,
+          code: 'model_access',
+          detail: result.denial,
+          error: '当前账号未获该模型的使用权限，请检查模型授权或切换已授权的通道。',
+        },
+        503,
+      );
+    if (resp.status === 429) {
+      const retryAfter = resp.headers.get('Retry-After') || '60';
+      void resp.body?.cancel().catch(() => undefined);
+      return jsonResponse(
+        {
+          ok: false,
+          model,
+          latencyMs: Date.now() - startedAt,
+          code: 'provider_limit',
+          error: '模型服务正在限流，请稍后重试。',
+        },
+        429,
+        { 'Retry-After': retryAfter },
+      );
+    }
     const latencyMs = Date.now() - startedAt;
 
     if (!resp.ok) {
@@ -206,10 +239,14 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
       choices?: Array<{ message?: { content?: string } }>;
     };
     const resolvedModel =
-      typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : model;
-    const replyPreview = String(parsed.choices?.[0]?.message?.content ?? 'OK')
-      .trim()
-      .slice(0, 32);
+      typeof parsed?.model === 'string' && parsed.model.trim() ? parsed.model.trim() : result.model;
+    const content = parsed?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content.trim())
+      return jsonResponse(
+        { ok: false, latencyMs, error: '模型未返回有效内容，无法确认连通性。' },
+        502,
+      );
+    const replyPreview = content.trim().slice(0, 32);
 
     return jsonResponse({
       ok: true,

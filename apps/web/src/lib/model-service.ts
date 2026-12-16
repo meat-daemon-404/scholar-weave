@@ -4,6 +4,8 @@ export interface ServiceIssue {
 }
 
 export function issueFor(status: number, code?: unknown, retry?: unknown): ServiceIssue {
+  if (code === 'model_access')
+    return { label: '当前通道无此模型的使用权限，请切换已授权的模型或联系维护者' };
   const limited = status === 429 || code === 'provider_limit' || code === 'workspace_limit';
   const seconds = Number(retry);
   const wait =

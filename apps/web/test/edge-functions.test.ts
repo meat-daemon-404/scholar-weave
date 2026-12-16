@@ -490,3 +490,65 @@ it('honors a shared model cooldown without echoing upstream bodies or retrying t
     globalThis.fetch = original;
   }
 });
+
+describe('permission errors from model gateways', () => {
+  const original = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = original;
+  });
+  const denied = () =>
+    Response.json(
+      { error: { code: 429, message: 'user has no access to this model' } },
+      { status: 429 },
+    );
+  function request() {
+    return new Request('https://example.test/api/research/agent/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goal: 'Summarize', llmConfig: { model: 'other' } }),
+    });
+  }
+  it('distinguishes access denial from throttling and never tries other gateway models', async () => {
+    const env = { LLM_API_KEY: 'fixture-local', LLM_MODEL: 'fixed-one' };
+    const upstream = vi.fn(async () => denied());
+    globalThis.fetch = upstream;
+    const result = await streamPost({ request: request(), env });
+    expect(result.status).toBe(503);
+    expect(await result.json()).toEqual({ ok: false, error: 'model_access' });
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+  it('only resends the prompt after an explicit shared-provider permission error and a successful GLM check', async () => {
+    const requests: { model: string; messages: { content: string }[] }[] = [];
+    globalThis.fetch = async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      requests.push(body);
+      if (requests.length === 1) return denied();
+      if (!body.stream) return Response.json({ choices: [{ message: { content: 'OK' } }] });
+      return new Response('data: {"choices":[{"delta":{"content":"Done"}}]}\n\ndata: [DONE]\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      });
+    };
+    const result = await streamPost({
+      request: request(),
+      env: {
+        LLM_API_KEY: 'fixture-local',
+        LLM_MODEL: 'Deepseek-v4-flash',
+        LLM_BASE_URL: 'https://chatapi.weixin.qq.com/openai/v1',
+      },
+    });
+    const text = await result.text();
+    expect(text).toContain('GLM-5.2');
+    expect(text).toContain('[DONE]');
+    expect(requests.map((r) => r.model)).toEqual(['Deepseek-v4-flash', 'GLM-5.2', 'GLM-5.2']);
+    expect(requests[1]?.messages).toEqual([{ role: 'user', content: 'Reply with OK.' }]);
+    expect(requests[0]?.messages).toEqual(requests[2]?.messages);
+  });
+  it('rejects an empty 200 and does not report a fabricated OK', async () => {
+    globalThis.fetch = async () => Response.json({ choices: [] });
+    const result = await probePost({
+      request: request(),
+      env: { LLM_API_KEY: 'fixture-local', LLM_MODEL: 'empty' },
+    });
+    expect(result.status).toBe(502);
+  });
+});

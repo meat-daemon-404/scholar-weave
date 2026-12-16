@@ -77,7 +77,11 @@ export interface ResearchProfile {
   courseTopics: string[];
 }
 
-type Delivery = { state: 'complete' | 'failed' | 'available'; issue?: ServiceIssue };
+type Delivery = {
+  model?: string;
+  state: 'complete' | 'failed' | 'available';
+  issue?: ServiceIssue;
+};
 export interface ServerLlmStatus {
   ready: boolean;
   model: string;

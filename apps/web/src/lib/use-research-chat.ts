@@ -936,7 +936,7 @@ export function useResearchChat() {
       usedMode = llmRes.usedLlm ? 'llm-grounded' : 'deterministic';
       modelUsed = llmRes.modelUsed;
       if (!controller.signal.aborted && !llmRes.aborted) {
-        if (llmRes.usedLlm) setDelivery({ state: 'complete' });
+        if (llmRes.usedLlm) setDelivery({ state: 'complete', model: llmRes.modelUsed });
         else {
           const issue = llmRes.issue ?? issueFor(502);
           serviceMessage = explainIssue(issue);
