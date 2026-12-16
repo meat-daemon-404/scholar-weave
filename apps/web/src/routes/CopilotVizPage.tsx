@@ -130,12 +130,14 @@ export function CopilotVizPage({
   attachedCsv?: AttachedCsv | null;
   onCsvChange?: (csv: AttachedCsv | null) => void;
 } = {}) {
-  const { papers, selectedPaperIds, llmConfig, serverLlm, openCitationInReader } = useWorkspace();
+  const { papers, selectedPaperIds, llmConfig, serverLlm, setStudioTab, openCitationInReader } =
+    useWorkspace();
   const library = useMemo(
     () => papers.filter((paper) => paper.source !== 'demo' && selectedPaperIds.includes(paper.id)),
     [papers, selectedPaperIds],
   );
 
+  const [point, setPoint] = useState<{ svg: string; index: number }>();
   const [mode, setMode] = useState<'chart' | 'mermaid'>('chart');
   const [consumed, setConsumed] = useState<typeof note>();
   const [writing, setWriting] = useState(false);
@@ -244,6 +246,16 @@ export function CopilotVizPage({
         : renderMermaidFlowchartSvg(mermaidFlow, theme),
     [mode, viz, theme, mermaidFlow, compactFigure],
   );
+  const inspectBars = mode === 'chart' && chartKind === 'bar' && viz.chartAvailable;
+  const index = point?.svg === activeSvg ? point.index : 0;
+  const inspected = viz.dataset.rows[index];
+  function inspectBar(event: React.SyntheticEvent<HTMLDivElement>) {
+    if (!inspectBars || !(event.target instanceof SVGRectElement)) return;
+    const bars = event.currentTarget.querySelectorAll('rect[rx="2"]');
+    if (bars.length !== viz.dataset.rows.length) return;
+    const i = Array.from(bars).indexOf(event.target);
+    if (i >= 0 && i !== index) setPoint({ svg: activeSvg, index: i });
+  }
   // Only TikZ uses the palette; the summary checkbox affects just booktabs.
   const codeTheme = codeTab === 'tikz' ? theme : undefined;
   const includeSummaryRow = codeTab === 'table' ? summaryRow : undefined;
@@ -430,6 +442,36 @@ export function CopilotVizPage({
     } catch {
       setExportStatus({ kind: 'error', message: '无法读取 CSV 文件。' });
     }
+  }
+
+  function repairReference(number: number, paper: WorkspacePaper) {
+    const { bibliography, entries } = splitWritingReferences(draft);
+    const matches = entries.filter((e) => e.number === number);
+    if (number <= 0 || !Number.isSafeInteger(number) || matches.length > 1) {
+      setWritingStatus('编号无效或重复，请先在草稿中手动整理编号。');
+      draftEditor.current?.focus();
+      return;
+    }
+    const entry = '[' + number + '] ' + citationEntry(paper).replace(/\s+/g, ' ');
+    const lines = bibliography.split('\n');
+    const rows = lines.flatMap((line, i) => {
+      const match = line.match(/^[ \t]*(?:[-*][ \t]+)?\[(\d+)\](?:[ \t]|$)/);
+      return match && Number(match[1]) === number ? [i] : [];
+    });
+    if (rows.length !== matches.length || rows.length > 1) {
+      setWritingStatus('条目跨行或重复，请在草稿中手动修订。');
+      draftEditor.current?.focus();
+      return;
+    }
+    let next: string;
+    if (rows.length) {
+      lines[rows[0]!] = entry;
+      next = draft.slice(0, draft.length - bibliography.length) + lines.join('\n');
+    } else next = draft.trimEnd() + (bibliography ? '\n' : '\n\n## 参考文献\n') + entry;
+    setPriorDraft(draft);
+    setRevision(undefined);
+    setDraft(next);
+    setWritingStatus('已更新参考文献 [' + number + ']，正文未改。请核实引文是否支持论述。');
   }
 
   function insertCitationFromLibrary(paper: WorkspacePaper) {
@@ -803,6 +845,42 @@ export function CopilotVizPage({
             started={!!draft.trim()}
             unfinished={draft.match(/【待补】/g)?.length ?? 0}
             audit={writingAudit}
+            repair={
+              library.length ? (
+                <div className="writing-repair">
+                  {writingAudit.unresolvedCitations.slice(0, 5).map((n) => (
+                    <label key={n}>
+                      修订 [{n}]
+                      <select
+                        disabled={translating}
+                        aria-label={'为 [' + n + '] 回选文献'}
+                        value=""
+                        onChange={(e) => {
+                          const source = library.find((p) => p.id === e.target.value);
+                          if (source) repairReference(n, source);
+                        }}
+                      >
+                        <option value="">选择要关联的原文</option>
+                        {library.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.title}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                  <small>只更新相应编号的参考文献，可撤销。匹配条目不代表论述已核验。</small>
+                </div>
+              ) : (
+                <button
+                  className="writing-pick"
+                  type="button"
+                  onClick={() => setStudioTab('dedup')}
+                >
+                  去文献与版本导入原文
+                </button>
+              )
+            }
             onAppend={appendSection}
           />
         </section>
@@ -1023,6 +1101,9 @@ export function CopilotVizPage({
               <figure>
                 <div
                   ref={preview}
+                  onPointerOver={inspectBar}
+                  onPointerDown={inspectBar}
+                  data-bars={inspectBars}
                   className="viz-preview"
                   role="img"
                   aria-label={isChart ? '图表预览' : 'Mermaid 方法流程图'}
@@ -1031,6 +1112,29 @@ export function CopilotVizPage({
                   tabIndex={zoomed ? 0 : -1}
                   dangerouslySetInnerHTML={{ __html: activeSvg }}
                 />
+                {inspectBars && inspected && csvSource && viz.yColumn && (
+                  <div className="viz-readout">
+                    <select
+                      aria-label="查看柱形图数据点"
+                      value={index}
+                      onChange={(event) =>
+                        setPoint({ svg: activeSvg, index: Number(event.target.value) })
+                      }
+                    >
+                      {viz.dataset.rows.map((r, i) => (
+                        <option key={i} value={i}>
+                          [{i + 1}] {r[viz.dataset.labelColumn]}
+                        </option>
+                      ))}
+                    </select>
+                    <output aria-live="polite">
+                      <span>{inspected[viz.dataset.labelColumn]}</span>{' '}
+                      <b>
+                        {title || viz.yColumn} · {inspected[viz.yColumn]}
+                      </b>
+                    </output>
+                  </div>
+                )}
                 {isChart && (
                   <figcaption id="viz-caption">
                     <p lang={english ? 'en' : 'zh-CN'}>

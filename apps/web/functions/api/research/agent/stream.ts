@@ -337,6 +337,34 @@ function combineSignals(signals: Array<AbortSignal | undefined>): AbortSignal {
   return ac.signal;
 }
 
+// A shared provider can throttle all users. This short circuit is isolate-local;
+// always communicate the deadline to clients as well. Never cache BYOK failures.
+let paused: { endpoint: string; model: string; until: number } | undefined;
+function retrySeconds(value: string | null) {
+  const ms = value && !/^\d+$/.test(value) ? Date.parse(value) - Date.now() : Number(value) * 1000;
+  return Number.isFinite(ms) && ms > 0 ? Math.min(86400, Math.ceil(ms / 1000)) : 60;
+}
+
+function providerFailure(response: Response, shared: boolean, endpoint: string, model: string) {
+  const status = response.status;
+  void response.body?.cancel().catch(() => undefined);
+  const code =
+    status === 429
+      ? 'provider_limit'
+      : status === 401 || status === 403
+        ? 'configuration'
+        : status === 504 || status === 408
+          ? 'timeout'
+          : 'provider_unavailable';
+  const retryAfter =
+    code === 'provider_limit' || (status === 503 && response.headers.has('Retry-After'))
+      ? retrySeconds(response.headers.get('Retry-After'))
+      : 0;
+  if (shared && code === 'provider_limit')
+    paused = { endpoint, model, until: Date.now() + retryAfter * 1000 };
+  return { error: code, retryAfter };
+}
+
 async function fetchStreamWithFallback(
   endpoint: string,
   baseUrl: string,
@@ -568,8 +596,8 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
       return jsonResponse(
         {
           ok: false,
-          error:
-            'Rate limit exceeded (25 requests / 10 min on shared channel). Configure BYOK API key for unlimited access.',
+          error: 'workspace_limit',
+          retryAfter: rate.retryAfterSec,
         },
         429,
         { 'Retry-After': String(rate.retryAfterSec) },
@@ -610,6 +638,18 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
       : undefined;
   const fragments = prepareEvidence(body.evidence);
 
+  if (
+    usingServerKey &&
+    paused?.model === model &&
+    paused.endpoint === endpoint &&
+    paused.until > Date.now()
+  ) {
+    const retryAfter = Math.ceil((paused.until - Date.now()) / 1000);
+    return jsonResponse({ ok: false, error: 'provider_limit', retryAfter }, 429, {
+      'Retry-After': String(retryAfter),
+      'Cache-Control': 'no-store',
+    });
+  }
   const streamAbort = new AbortController();
   const reqSignal = context.request.signal;
   const onClientAbort = () => streamAbort.abort('client_aborted');
@@ -638,11 +678,14 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
 
     if (!turn1Resp.ok || !turn1Resp.body) {
       reqSignal?.removeEventListener('abort', onClientAbort);
-      const errTxt = await turn1Resp.text().catch(() => '');
-      const safeDetail = redactSecrets(errTxt, apiKey).slice(0, 180);
+      const issue = providerFailure(turn1Resp, usingServerKey, endpoint, model);
       return jsonResponse(
-        { ok: false, error: `LLM upstream HTTP ${turn1Resp.status}: ${safeDetail}` },
-        502,
+        { ok: false, ...issue },
+        issue.error === 'provider_limit' ? 429 : issue.error === 'timeout' ? 504 : 502,
+        {
+          'Cache-Control': 'no-store',
+          ...(issue.retryAfter ? { 'Retry-After': String(issue.retryAfter) } : {}),
+        },
       );
     }
 
@@ -675,6 +718,10 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
       async start(controller) {
         let closed = false;
         let completed = false;
+        let failure: { error: string; retryAfter: number } = {
+          error: 'incomplete_stream',
+          retryAfter: 0,
+        };
         const finish = () => {
           cleanupTimers();
           if (closed || cancelled) return;
@@ -683,7 +730,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
             encoder.encode(
               completed
                 ? 'data: [DONE]\n\n'
-                : 'data: {"error":"incomplete_stream","replace_draft":true}\n\n',
+                : 'data: ' + JSON.stringify({ ...failure, replace_draft: true }) + '\n\n',
             ),
           );
           controller.close();
@@ -807,7 +854,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
               );
 
               if (!turn2Resp.ok || !turn2Resp.body) {
-                await turn2Resp.body?.cancel().catch(() => undefined);
+                failure = providerFailure(turn2Resp, usingServerKey, endpoint, model);
                 throw new Error('Model synthesis failed');
               } else {
                 controller.enqueue(encoder.encode('data: {"replace_draft":true}\n\n'));

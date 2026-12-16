@@ -298,9 +298,11 @@ export function ResearchComposer({
       </div>
       <p className="composer-note">
         <LockKeyhole size={13} />
-        {chat.online
-          ? '联网时会发送问题、研究方向和所选文献的相关片段。'
-          : '当前在本地检索，提问不会发送给模型。'}
+        {chat.cooling
+          ? chat.cooling + ' 等待期间仅检索本地证据。'
+          : chat.online
+            ? '联网时会发送问题、研究方向和所选文献的相关片段。'
+            : '当前在本地检索，提问不会发送给模型。'}
       </p>
     </form>
   );

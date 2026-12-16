@@ -123,12 +123,16 @@ function mention(metric: string) {
   if (/延迟|latency/i.test(metric)) return '延迟';
   if (/F1/i.test(metric)) return 'F1';
   if (/AUC|AU(?:ROC|PRC?)/i.test(metric)) return 'AUC';
+  if (/rmse|均方根误差/i.test(metric)) return 'RMSE';
+  if (/throughput|吞吐量/i.test(metric)) return '吞吐量';
+  if (/parameters?|参数量/i.test(metric)) return '参数量';
+  if (/training (?:time|took|lasted)|训练耗时/i.test(metric)) return '训练耗时';
   return '样本量';
 }
 
 type Place = Pick<Observation, 'page' | 'location' | 'kind' | 'paragraph'>;
 const measure =
-  /\b(?:BLEU|accuracy|precision|recall|F1(?:[- ]score)?|(?:ROC|PR)[- ]?AUC|AUC(?:[- ]?(?:ROC|PR))?|AU(?:ROC|PRC?)|latency|sample size|(?:final |analytic(?:al)? |final analytic(?:al)? )sample(?= (?:comprised|consisted of|included|contained|was|of)\b)|n(?=\s*=\s*\d+[,\d]*\s*\)))\b|准确率|精确率|召回率|延迟|样本量/gi;
+  /\b(?:RMSE|throughput|training (?:time|took|lasted)|parameters?(?=\s*(?:[=:]\s*\d|[.,;]|$))|BLEU|accuracy|precision|recall|F1(?:[- ]score)?|(?:ROC|PR)[- ]?AUC|AUC(?:[- ]?(?:ROC|PR))?|AU(?:ROC|PRC?)|latency|sample size|(?:final |analytic(?:al)? |final analytic(?:al)? )sample(?= (?:comprised|consisted of|included|contained|was|of)\b)|n(?=\s*=\s*\d+[,\d]*\s*\)))\b|准确率|精确率|召回率|延迟|样本量|均方根误差|吞吐量|参数量|训练耗时|(?:训练集|验证集|测试集)(?=\s*(?:包含|共有|含有)\s*\d[\d,]*\s*(?:个|条|份)?样本)/gi;
 
 // Keep subjects when explicitly named. Reject multi-experiment comparisons
 // rather than merging two conditions just because they share the same unit.
@@ -158,11 +162,11 @@ function subject(text: string) {
 }
 
 const number = String.raw`((?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?:[eE][+-]?\d{1,3})?)(?![eE][+-]?\d)`;
-const unit = String.raw`(%|％|per\s?cent\b|(?:milli|micro)?seconds?\b|(?:m|u|μ|µ)?s(?:ecs?)?\b|minutes?\b|毫秒|微秒|秒钟?|分钟)?`;
+const unit = String.raw`(%|％|per\s?cent\b|(?:milli|micro)?seconds?\b|(?:m|u|μ|µ)?s(?:ecs?)?\b|minutes?\b|hours?\b|hrs?\b|小时|samples?\s*(?:\/s\b|per second\b)|(?:images?|tokens?)\/s\b|样本\/秒|(?:million|billion|[mb])(?=\s*(?:parameters?\b|$))|百万|十亿|亿|万|毫秒|微秒|秒钟?|分钟)?`;
 const following = new RegExp(
   String.raw`^\s*(?:(?:score|[得分数值]{1,2}|@\s*\d+\b|[的在]?\s*第?\s*\d{1,2}(?:\.\d+)?\s*百分位(?:数|处)?)\s*)?` +
     String.raw`(?:(?:across|over)\s+(?:\d+|two|three|four|five|ten)\s+(?:runs?|trials?)\s+)?(?:(?:of|on|for|from)\s+(?:[a-z][\w-]*\s+){1,12}?(?=(?:of|at|is|was|reaches|reached|equals|stands at|achieves|[:=])\s*\d))?` +
-    String.raw`(?:(?:of|at|is|was|reaches|reached|equals|stands at|achieves|comprised|included|contained|consisted of|(?:最终)?(?:确定)?为|达到|可达|达|是|共|(?:缩短|延长|提高|上升|增加|降|下降|降低)\s*(?:到|至)|[:=：])\s*){0,2}` +
+    String.raw`(?:(?:of|at|is|was|reaches|reached|equals|stands at|achieves|comprised|included|contained|consisted of|包含|共有|含有|(?:最终)?(?:确定)?为|达到|可达|达|是|共|(?:缩短|延长|提高|上升|增加|降|下降|降低)\s*(?:到|至)|[:=：])\s*){0,2}` +
     number +
     String.raw`\s*` +
     unit,
@@ -187,6 +191,14 @@ function prose(
   if (!/\d/.test(sentence)) return;
   const metrics = Array.from(sentence.matchAll(measure));
   if (!metrics.length) return;
+  // A change measured in points is not a score. Reject both word orders,
+  // including a split across PDF lines (e.g. "0.2 accuracy points").
+  if (
+    /\b(?:accuracy|precision|recall|F1|percentage)\s+points?\b|(?:提高|提升|降低|增长|下降|增加|减少|领先|落后)(?:了)?\s*\d+(?:\.\d+)?\s*个?百分点|\b(?:advantage|edge|gain|increase|reduction)\s+of\b/i.test(
+      sentence,
+    )
+  )
+    return;
   if (
     /(?:improved? by|between\s+\d|大约|高于|低于|超过|约为|compared (?:with|to)|\bvs\.?\s|respectively|置信区间|分别|相比|对比|区间|下降|降低|提升了|±|[<>≈≥≤])/i.test(
       sentence,
@@ -237,6 +249,24 @@ function prose(
       unit = m[2] ?? '';
     if (!Number.isFinite(numericValue(value)) || (/[eE]/.test(value) && numericValue(value) === 0))
       continue;
+    if (
+      metric === '吞吐量' &&
+      !/^(?:(?:samples?|images?|tokens?)(?:\/s| per second)|样本\/秒)$/i.test(unit)
+    )
+      continue;
+    if (metric === '训练耗时' && !unit) continue;
+    if (
+      metric === '参数量' &&
+      ((!unit && !Number.isSafeInteger(numericValue(value))) ||
+        (unit && !/^(?:million|billion|M|B|百万|十亿|亿|万)$/.test(unit)))
+    )
+      continue;
+    if (
+      metric === '样本量' &&
+      /^(?:训练集|验证集|测试集)$/.test(match[0]) &&
+      numericValue(value) < 1
+    )
+      continue;
     const originals = anchorAt(numberAt, value.length);
     const anchorLine = originals[0]!;
     if (!originals.join('').includes(value)) continue;
@@ -255,7 +285,7 @@ function prose(
     )
       continue;
     if (
-      (/BLEU|率|F1|AUC/.test(metric) && numericValue(value) > 100) ||
+      (/^(?:BLEU|准确率|精确率|召回率|F1|AUC)$/.test(metric) && numericValue(value) > 100) ||
       (metric === '延迟' && !unit) ||
       (metric === '样本量' && (unit || !Number.isSafeInteger(numericValue(value))))
     )
@@ -288,7 +318,10 @@ function prose(
           )[0]!;
     const model = variantOf(claim);
     const dataset = datasetOf(claim);
-    const target = subject(claim);
+    const target =
+      metric === '训练耗时'
+        ? subject(claim.replace(/\d+(?:\.\d+)?\s*(?:hours?|minutes?|小时|分钟)/gi, ''))
+        : subject(claim);
     const changes = (a: string, b: string) => a && b && a !== b;
     const changedExperiment =
       changes(model, variantOf(previous)) ||
@@ -301,6 +334,8 @@ function prose(
       Boolean(model || target),
       Boolean(dataset),
     );
+    if (metric === '样本量' && /^(?:训练集|验证集|测试集)$/.test(match[0]))
+      context.fields['数据划分'] = match[0];
     const prior = context.antecedent;
     const scope =
       metric === 'BLEU'

@@ -13,10 +13,25 @@ export function ComparisonDetail({ group }: { group: Group }) {
     key,
     values: group.records.map((r) => r.conditions?.[key] || '未注明'),
   }));
+  rows.unshift(
+    ...[
+      {
+        key: '对象',
+        values: group.records.map((r) =>
+          r.ambiguity
+            ? '归属待确认'
+            : r.variant || r.scope || group.variant || group.scope || '未注明',
+        ),
+      },
+      { key: '数据集', values: group.records.map((r) => r.dataset || group.dataset || '未注明') },
+      { key: '指标', values: group.records.map((r) => r.metric + (r.unit ? ' · ' + r.unit : '')) },
+    ].filter((field) => !conditions.includes(field.key)),
+  );
   const disagree = rows.filter((row) => new Set(row.values).size > 1);
   const ordered = [...disagree, ...rows.filter((row) => !disagree.includes(row))];
-  const summary = disagree.length
-    ? '核对' + disagree.map((row) => row.key).join('、')
+  const changed = disagree.filter((r) => conditions.includes(r.key));
+  const summary = changed.length
+    ? '核对' + changed.map((row) => row.key).join('、')
     : '查看实验条件与原句';
   return (
     <details className="comparison-detail">
@@ -28,26 +43,42 @@ export function ComparisonDetail({ group }: { group: Group }) {
       {group.attribution && group.reason && (
         <p className="comparison-account">{group.attribution}</p>
       )}
-      <div className="comparison-values">
-        {group.records.map((r, n) => (
-          <div key={n}>
-            <strong>
-              {r.location} · 第 {r.page} 页{' · '}
-              {r.value}
-              {r.unit}
-            </strong>
-            {r.tablePosition && <p>{r.tablePosition}</p>}
-            <p>{r.excerpt || r.anchorLine}</p>
-            <dl>
-              {ordered.map((row) => (
-                <div key={row.key} data-flag={disagree.includes(row)}>
-                  <dt>{row.key}</dt>
-                  <dd>{row.values[n]}</dd>
-                </div>
+      <div className="comparison-sheet" tabIndex={0} role="region" aria-label="实验条件逐项对照">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">比较依据</th>
+              {group.records.map((r, n) => (
+                <th key={n} scope="col">
+                  {r.location} · 第 {r.page} 页{' '}
+                  <b>
+                    {r.value}
+                    {r.unit}
+                  </b>
+                </th>
               ))}
-            </dl>
-          </div>
-        ))}
+            </tr>
+          </thead>
+          <tbody>
+            {ordered.map((row) => (
+              <tr key={row.key} data-flag={disagree.includes(row)}>
+                <th scope="row">{row.key}</th>
+                {row.values.map((value, n) => (
+                  <td key={n}>{value}</td>
+                ))}
+              </tr>
+            ))}
+            <tr>
+              <th scope="row">原句</th>
+              {group.records.map((r, n) => (
+                <td key={n}>
+                  {r.tablePosition && <b>{r.tablePosition}</b>}
+                  <q>{r.excerpt || r.anchorLine}</q>
+                </td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
       </div>
       <small>仅列出原文中识别到的条件。没有注明的条件仍需自行核对。</small>
     </details>

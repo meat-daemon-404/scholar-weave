@@ -778,14 +778,14 @@ export function StudioAuditPanel() {
                     <div className="flex items-center gap-2">
                       <span
                         aria-hidden="true"
-                        className={`h-2 w-2 rounded-full ${serverLlm.ready ? 'bg-ok-ink' : 'bg-ink-3'}`}
+                        className={`h-2 w-2 rounded-full ${serverLlm.ready && probeFeedback.state === 'ok' ? 'bg-ok-ink' : 'bg-ink-3'}`}
                       />
                       <strong className="text-sm text-ink">
                         {serverLlm.ready ? serverLlm.model : '云端通道未配置'}
                       </strong>
                       {serverLlm.ready && (
-                        <span className="rounded-full bg-ok-wash px-2 py-0.5 text-[10px] font-medium text-ok-ink">
-                          免填 Key · 已就绪
+                        <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-2">
+                          已配置 · 免填 Key
                         </span>
                       )}
                     </div>

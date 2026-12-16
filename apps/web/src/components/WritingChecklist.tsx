@@ -6,7 +6,9 @@ export function WritingChecklist({
   started,
   unfinished,
   onAppend,
+  repair,
 }: {
+  repair?: React.ReactNode;
   audit: WritingAuditResult;
   started: boolean;
   unfinished: number;
@@ -67,6 +69,7 @@ export function WritingChecklist({
           未匹配文献库条目 · {audit.unresolvedCitations.map((n) => `[${n}]`).join('、')}
         </p>
       )}
+      {audit.unresolvedCitations.length > 0 && repair}
     </aside>
   );
 }

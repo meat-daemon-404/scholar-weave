@@ -1,3 +1,4 @@
+import { namedModel, corpusName } from './measurement-context';
 import type { BenchmarkPage } from './benchmark-records';
 import type { MeasurementGroup, Observation } from './consistency';
 
@@ -24,7 +25,7 @@ export function protocolLinks(pages: BenchmarkPage[]): MeasurementGroup[] {
       metric: '训练增强',
       scope: '训练集 · 数据增强',
       reason: '训练时是否使用数据增强的陈述不一致，请核实增强范围、模型和阶段',
-      no: /\bno (?:data |image )?augmentation (?:was |is )?(?:used|applied)\b|(?:未采用|未使用|不进行)数据增强/i,
+      no: /\bno (?:data |image )?augmentation (?:was |is )?(?:used|applied)\b|\bwithout (?:data |image )?augmentation\b|(?:未采用|未使用|不进行|未进行|不使用)\s*数据增强/i,
       yes: /\bwe (?:apply|applied|use|used) (?:random (?:crops?|cropping|flips?|rotations?)|horizontal flips?|data augmentation)\b|(?:采用|使用|进行)(?:了)?(?:随机裁剪|随机翻转|数据增强)/i,
     },
     {
@@ -43,7 +44,7 @@ export function protocolLinks(pages: BenchmarkPage[]): MeasurementGroup[] {
       for (const line of lines) {
         if (
           line.length > 300 ||
-          !/\btrain(?:ing)?\b|训练/i.test(line) ||
+          !/\btrain(?:ed|ing|s)?\b|训练/i.test(line) ||
           /\b(?:not|never|if|before|after|then|only|except|baseline|prior|might|may|could|should|would|pre[- ]?training|fine[- ]?tuning|ablation)\b|基线|预训练|微调|消融|仅|可能|如果|先前|随后|未使用随机/i.test(
             line,
           )
@@ -52,12 +53,36 @@ export function protocolLinks(pages: BenchmarkPage[]): MeasurementGroup[] {
         if (rule.metric === '数据划分' && !/\btest\b|测试/i.test(line)) continue;
         const no = line.match(rule.no),
           yes = line.match(rule.yes);
-        if (!!no === !!yes || (yes && /未采用|未使用|没有|不进行|未进行|不使用|\bno\b/i.test(line)))
+        if (
+          (!no && !yes) ||
+          (no && yes && !no[0].includes(yes[0])) ||
+          (!no && yes && /未采用|未使用|没有|不进行|未进行|不使用|\bno\b/i.test(line))
+        )
           continue;
         const value = (no ?? yes)![0];
         (no ? negative : positive).push({ page: num, line, value, label: '方法陈述' });
       }
     if (negative.length !== 1 || positive.length !== 1) continue;
+    // Different (or missing on just one side) owners are not an opposed pair.
+    const owners = [negative[0]!, positive[0]!].map(({ line }) => {
+      const explicit = Array.from(
+        line.matchAll(/\b[Mm]odel\s+([A-Z0-9][\w-]*)\b|模型\s*([甲乙丙丁戊己庚辛A-Z0-9][\w-]*)/g),
+        (m) => m[1] ?? m[2],
+      );
+      const keys = [
+        ...explicit,
+        ...(line.match(namedModel) ?? []),
+        ...(line.match(corpusName) ?? []),
+      ];
+      return [...new Set(keys.map((k) => k!.toLowerCase()))].sort().join('|');
+    });
+    if (
+      owners[0] !== owners[1] ||
+      [negative[0]!, positive[0]!].some((h) =>
+        /\bmodels\b|(?:and|与|和)\s*(?:[Mm]odel|模型)/.test(h.line),
+      )
+    )
+      continue;
     const labels = rule.metric === '训练增强' ? ['未使用', '使用增强'] : ['无交集', '可能重叠'];
     const records = [negative[0]!, positive[0]!].map((h, i) => ({
       ...row(rule.metric, rule.scope, h, false),
@@ -81,6 +106,59 @@ export function protocolLinks(pages: BenchmarkPage[]): MeasurementGroup[] {
 // experiment, normalization and evaluation settings are identical.
 export function layoutLinks(pages: BenchmarkPage[]): MeasurementGroup[] {
   const pairs: MeasurementGroup[] = [];
+  // A numbered cross-reference and a unique matching cell are a navigation aid,
+  // not proof that prose and table have the same subject.
+  const refs = new Map<string, Hit[]>();
+  for (const { num, lines } of pages)
+    for (const line of lines) {
+      const claim = line.match(
+        /\b(\d+(?:\.\d+)?)%\s+top[- ](\d+) error on the test set\s*\(Table\s+(\d+)\)/i,
+      );
+      if (!claim) continue;
+      const key = claim[3] + '-' + claim[2];
+      const hits = refs.get(key) ?? [];
+      hits.push({ page: num, line, value: claim[1]!, label: '正文', unit: '%' });
+      refs.set(key, hits);
+    }
+  if (refs.size)
+    for (const { num, lines } of pages)
+      lines.forEach((caption, i) => {
+        const match = caption.match(
+          /^Table (\d+)\.\s+Error rates? \(%\) of ensembles\.\s+The top[- ](\d+) error/i,
+        );
+        if (!match || !/test set/i.test(caption + ' ' + (lines[i + 1] ?? ''))) return;
+        const hits = refs.get(match[1] + '-' + match[2]);
+        if (hits?.length !== 1) return;
+        const prose = hits[0]!;
+        const rows: string[] = [];
+        for (let j = i - 1; j >= Math.max(0, i - 16); j--) {
+          const line = lines[j]!;
+          const cell = line.match(/^[A-Za-z][^.;:]{0,75}\s+(\d+(?:\.\d+)?)%?$/);
+          if (!cell) break;
+          if (cell[1] === prose.value) rows.push(line);
+        }
+        if (rows.length !== 1) return;
+        const metric = 'Top-' + match[2] + ' 错误率',
+          scope = '集成模型 · 测试集';
+        pairs.push({
+          metric,
+          scope,
+          dataset: '',
+          variant: '',
+          differs: false,
+          status: 'uncertain',
+          reason: '正文引用表 ' + match[1] + '，表内有唯一同值行，仍需确认集成模型归属',
+          records: [
+            row(metric, scope, prose, false),
+            row(
+              metric,
+              scope,
+              { page: num, line: rows[0]!, label: '表 ' + match[1], value: prose.value, unit: '%' },
+              true,
+            ),
+          ],
+        });
+      });
   const statements = new Map<string, Hit[]>(),
     cells = new Map<string, Hit[]>();
   const add = (map: Map<string, Hit[]>, key: string, hit: Hit) => {

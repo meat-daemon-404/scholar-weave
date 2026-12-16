@@ -762,7 +762,7 @@ function CitationCanvas({
                 <strong title={detail.title}>{detail.title}</strong>
                 <span>
                   {hop ? '本跳到达 · ' : ''}
-                  {detail.year || '年份未知'} · {detail.communityLabel} · 全网入度 {detail.inDegree}{' '}
+                  {detail.year || '年份未知'} · {detail.communityLabel} · 库内入度 {detail.inDegree}{' '}
                   · 出度 {detail.outDegree}
                 </span>
               </div>
@@ -1872,7 +1872,7 @@ export function DiscoveryGraphPage() {
           <h2>{showDemo ? '示例主题联想' : '作者提出的候选方向'}</h2>
           {!showDemo && (
             <p className="m-0 text-ink-3">
-              从现有文献提取明示的后续问题，和库内有年份的后续实证陈述做术语比对。完整研究进展仍需查证。
+              从现有文献提取明示的后续问题，和库内有年份的后续实证陈述做术语比对。库内未见后续证据，不等于该问题仍未解决。
             </p>
           )}
           {graph.futureWorkBridges.length === 0 && (

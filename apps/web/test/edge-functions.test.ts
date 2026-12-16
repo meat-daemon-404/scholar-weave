@@ -460,3 +460,33 @@ describe('Production Edge Functions (apps/web/functions/api/research/*)', () => 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+it('honors a shared model cooldown without echoing upstream bodies or retrying the provider', async () => {
+  const original = globalThis.fetch;
+  const upstream = vi.fn(
+    async () =>
+      new Response('private provider message', { status: 429, headers: { 'Retry-After': '24' } }),
+  );
+  globalThis.fetch = upstream;
+  try {
+    for (let i = 0; i < 2; i++) {
+      const request = new Request('https://example.test/api/research/agent/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ goal: 'Summarize' }),
+      });
+      const res = await streamPost({
+        request,
+        env: { LLM_API_KEY: 'fixture-local', LLM_MODEL: 'cooldown-fixture' },
+      });
+      expect(res.status).toBe(429);
+      const retryAfter = Number(res.headers.get('Retry-After'));
+      expect(retryAfter).toBeGreaterThan(0);
+      expect(retryAfter).toBeLessThanOrEqual(24);
+      expect(await res.json()).toEqual({ ok: false, error: 'provider_limit', retryAfter });
+    }
+    expect(upstream).toHaveBeenCalledTimes(1);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

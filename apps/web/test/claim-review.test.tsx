@@ -31,6 +31,8 @@ vi.mock('../src/lib/workspace-store', () => ({
     };
   },
   useRuntime: () => ({
+    delivery: null,
+    setDelivery: vi.fn(),
     antibodies: [],
     addAntibody: vi.fn(),
     serverLlm: { ready: true, model: 'test' },

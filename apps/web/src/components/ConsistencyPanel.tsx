@@ -257,9 +257,11 @@ export function ConsistencyPanel({
         : '';
   const protocol = !!group?.records[0]?.conditions?.陈述;
   const method = protocol || group?.metric === '参数更新';
+  const unaligned =
+    !!group?.records.some((r) => r.ambiguity) || !!group?.reason?.includes('未能对齐实验对象');
   const multiple = !!group && group.records.length > 3;
   const choice = group
-    ? (selection[index] ?? (multiple ? [] : group.records.map((_, i) => i)))
+    ? (selection[index] ?? (multiple || unaligned ? [] : group.records.map((_, i) => i)))
     : [];
   const included = group?.records.filter((_, i) => choice.includes(i)) ?? [];
   const subset = !!group && included.length !== group.records.length;
@@ -304,7 +306,14 @@ export function ConsistencyPanel({
             ...Array.from(new Set([...Object.keys(o.conditions ?? {}), ...differences])).map(
               (k) => k + ' ' + (o.conditions?.[k] ?? '未注明'),
             ),
-            ...(method ? [o.anchorLine] : []),
+            ...(!method
+              ? [
+                  o.variant || o.scope || group.variant || group.scope,
+                  o.dataset || group.dataset,
+                  o.tablePosition,
+                ].filter(Boolean)
+              : []),
+            '原文：' + (o.excerpt || o.anchorLine),
             ...(o.wrappedLines ? ['跨行读数，需核对原页'] : []),
           ].join(' · '),
         ),
@@ -335,13 +344,15 @@ export function ConsistencyPanel({
           ? '需核对解析'
           : method
             ? '训练方法描述待核'
-            : limitation ||
-              (group.differs
-                ? difference
-                : group.attribution && group.records.some((o) => o.kind === 'table')
-                  ? (group.records.some((o) => o.kind === 'abstract') ? '摘要' : '正文') +
-                    '和表格出现相同数值'
-                  : '所列位置的数值相同');
+            : unaligned
+              ? '实验对象未对齐'
+              : limitation ||
+                (group.differs
+                  ? difference
+                  : group.attribution && group.records.some((o) => o.kind === 'table')
+                    ? (group.records.some((o) => o.kind === 'abstract') ? '摘要' : '正文') +
+                      '和表格出现相同数值'
+                    : '所列位置的数值相同');
   const sourcePages = Array.from(new Set(group?.records.map((r) => r.page))).sort((a, b) => a - b);
   const slots = Math.min(42, check.total);
   const scope = check.demo
@@ -403,7 +414,7 @@ export function ConsistencyPanel({
           </p>
           <p>
             支持带方向的
-            BLEU、准确率、精确率、召回率、F1、AUC、样本量和延迟。表格需有明确的指标列与实验对象。分组依赖相邻文字，可能遗漏记录或混入不同实验。可辅助定位同一验证集的
+            BLEU、准确率、精确率、召回率、F1、AUC、RMSE、样本量、参数量、训练耗时、吞吐量和延迟。表格需有明确的指标列与实验对象。分组依赖相邻文字，可能遗漏记录或混入不同实验。可辅助定位同一验证集的
             EM 表格记录。对带误差的准确率、FPS 和 WER
             仅列匹配线索；参数更新、数据增强、样本交集的明确相反表述需人工确认。
           </p>
@@ -502,6 +513,7 @@ export function ConsistencyPanel({
           <>
             <div className="cons-meta">
               <p className="cons-caption">
+                <span className="cons-hint">下滑复核 ↓</span>
                 {subject} <span>{check.title}</span>
               </p>
               {!check.demo && sourcePages.length > 1 && slots >= 4 && (
@@ -546,9 +558,10 @@ export function ConsistencyPanel({
                   : '统一单位后比较 · ' + group.conversion}
               </p>
             )}
-            {multiple && (
+            {(multiple || unaligned) && (
               <p className="cons-selection" role="status">
-                共 {group.records.length} 处 · 已选 {included.length} 处 · 勾选要引用的原文
+                共 {group.records.length} 处 · 已选 {included.length} 处 ·{' '}
+                {unaligned ? '核实对象后再勾选' : '勾选要引用的原文'}
               </p>
             )}
             <div
@@ -572,6 +585,7 @@ export function ConsistencyPanel({
                     data-selected={picked === i}
                     data-fetch-target={i === fetchIndex ? true : undefined}
                     data-secondary={
+                      check.demo &&
                       group.differs &&
                       review !== '实验条件不同' &&
                       review !== '需核对解析' &&
@@ -590,7 +604,7 @@ export function ConsistencyPanel({
                       {protocol ? o.conditions?.陈述 : o.value}
                       <small>
                         {protocol
-                          ? group.metric
+                          ? null
                           : method
                             ? /冻结|froze|freeze/i.test(o.value)
                               ? '冻结'
@@ -672,13 +686,15 @@ export function ConsistencyPanel({
             <p className="cons-explain">
               {unreadable
                 ? recognized
-                  ? '扫描页没有可供自动比对的原生文本。请对照原始图像确认数字、单位和表头。'
+                  ? '原生文本 0 页 · OCR 候选 ' +
+                    recognized +
+                    ' 页。请对照原始图像确认数字、单位和表头。'
                   : '本次未能检查数值。请导入可选中文字的 PDF，或打开原件手动核对。'
                 : (check.measurements
                     ? '识别到 ' +
                       check.measurements +
                       ' 处指标，未能在不同位置匹配同一指标和实验对象。'
-                    : '未识别到支持的数值指标。') +
+                    : '未识别到可配对的数值或明确相反的方法陈述。') +
                   (check.unmatchedTables ? '有候选表格未能对齐，请核对表头和数据行。' : '') +
                   '无法判断是否一致，请打开原文核对。'}
             </p>

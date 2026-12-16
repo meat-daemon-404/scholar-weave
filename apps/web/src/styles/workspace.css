@@ -845,3 +845,21 @@
     display: none;
   }
 }
+
+.model-select i[data-failed='true'] {
+  background: var(--gold);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--gold) 12%, transparent);
+}
+.turn-recover strong {
+  display: block;
+  color: var(--ink);
+  font-weight: 650;
+  margin-bottom: 2px;
+}
+.turn-recover {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.turn-recover > span {
+  flex: 1 1 230px;
+}

@@ -285,6 +285,11 @@ function VersionMeasures({
               同表数值变化 · {a.table.replace(/^Table\s*/i, '表 ')} · {a.column}
             </span>
             <h3>{a.row}</h3>
+            <p className="version-impact">
+              若引用了 {a.column} 的 {a.value}，请按版本核实；{label(paperB, 'B')} 同行记录为{' '}
+              {b.value}。
+              {mentions.length ? '正文还保留另一处读数。' : '仅凭表格变化无法判断结论是否改变。'}
+            </p>
           </header>
           <div className="version-values">
             {value(a, paperA, 'A')}

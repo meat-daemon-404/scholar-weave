@@ -367,7 +367,12 @@ export const ResearchTurn = memo(function ResearchTurn({
 
           {turn.modelUsed === 'deterministic-fallback' && !turn.stopped && (
             <div className="excerpt-warn turn-recover" role="status">
-              <span>模型没有返回完整回答。本轮保留了本地检索结果。</span>
+              <span>
+                <strong>{turn.serviceMessage ?? '模型没有返回完整回答。'}</strong>
+                {turn.excerpts?.length
+                  ? '本轮只展示本地证据，可继续核对原文。'
+                  : '本轮未生成回答，请核对文献范围。'}
+              </span>
               {onRestore && (
                 <button type="button" onClick={onRestore}>
                   填回问题

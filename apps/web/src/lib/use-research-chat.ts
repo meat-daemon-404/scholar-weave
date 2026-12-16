@@ -1,3 +1,4 @@
+import { issueFor, explainIssue, type ServiceIssue } from './model-service';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { requestedScope, scopedEvidence } from './evidence-scope';
 import {
@@ -93,6 +94,8 @@ export interface ChatTurn {
   streaming: boolean;
   mode: 'llm-grounded' | 'deterministic';
   modelUsed: string;
+  serviceMessage?: string;
+  restorable?: boolean;
   status?: string;
   isolated?: boolean;
   stopped?: boolean;
@@ -132,8 +135,16 @@ function copySourceNote(source?: EvidenceRef): string {
 export function useResearchChat() {
   const { papers, selectedPaperIds, selectedChunks, searchSelectedChunks } = useLibrary();
   const selectEvidence = useMemo(() => createEvidenceSelector(selectedChunks), [selectedChunks]);
-  const { antibodies, addAntibody, llmConfig, serverLlm, researchProfile, appendAuditLog } =
-    useRuntime();
+  const {
+    antibodies,
+    addAntibody,
+    llmConfig,
+    serverLlm,
+    delivery,
+    setDelivery,
+    researchProfile,
+    appendAuditLog,
+  } = useRuntime();
 
   const [input, setInput] = useState('');
   const [memoryEnabled, setMemoryEnabled] = useState(true);
@@ -239,6 +250,7 @@ export function useResearchChat() {
       }) => void;
     },
   ): Promise<{
+    issue?: ServiceIssue;
     usedLlm: boolean;
     modelUsed: string;
     fullText: string;
@@ -257,6 +269,18 @@ export function useResearchChat() {
       };
     }
 
+    const cooldown = delivery?.issue;
+    if (cooldown?.until && cooldown.until > Date.now()) {
+      return {
+        issue: cooldown,
+        usedLlm: false,
+        modelUsed: 'deterministic-fallback',
+        fullText: fallbackText,
+        reasoning: '',
+        aborted: false,
+      };
+    }
+    let issue: ServiceIssue | undefined;
     let acc = '';
     let reasoningAcc = '';
     let mode: 'llm-grounded' | 'deterministic' = 'llm-grounded';
@@ -286,7 +310,17 @@ export function useResearchChat() {
       });
 
       if (!resp.ok || !resp.body) {
+        const structured = resp.headers.get('content-type')?.includes('application/json');
+        const detail: { error?: string; retryAfter?: number } = structured
+          ? await resp.json().catch(() => ({}))
+          : {};
+        if (!structured) void resp.body?.cancel().catch(() => {});
         return {
+          issue: issueFor(
+            resp.status,
+            detail?.error,
+            resp.headers.get('retry-after') ?? detail?.retryAfter,
+          ),
           usedLlm: false,
           modelUsed: 'deterministic-fallback',
           fullText: fallbackText,
@@ -300,7 +334,7 @@ export function useResearchChat() {
       let buf = '';
       let complete = false;
 
-      while (!complete) {
+      while (!complete && !issue) {
         const { done, value } = await reader.read();
         if (done) break;
         buf += decoder.decode(value, { stream: true });
@@ -316,6 +350,8 @@ export function useResearchChat() {
           }
           try {
             const parsed = JSON.parse(payload) as {
+              error?: string;
+              retryAfter?: number;
               delta?: string;
               reasoning?: string;
               replace_draft?: boolean;
@@ -328,6 +364,14 @@ export function useResearchChat() {
               };
               meta?: { mode?: 'llm-grounded' | 'deterministic'; model?: string };
             };
+            if (parsed.error) {
+              issue = issueFor(502, parsed.error, parsed.retryAfter);
+              callbacks.onReplace();
+              acc = '';
+              reasoningAcc = '';
+              void reader.cancel().catch(() => undefined);
+              break;
+            }
             if (parsed.delta || parsed.reasoning || parsed.tool_event?.name) {
               clearTimeout(watchdog);
               watchdog = setTimeout(cancel, enableThinking ? 45000 : 25000);
@@ -361,7 +405,7 @@ export function useResearchChat() {
         }
       }
 
-      if (complete && acc.trim().length > 0) {
+      if (!issue && complete && acc.trim().length > 0) {
         return {
           usedLlm: mode === 'llm-grounded',
           modelUsed,
@@ -371,6 +415,7 @@ export function useResearchChat() {
         };
       }
     } catch (err) {
+      issue = issueFor(network.signal.aborted ? 504 : 0);
       if (signal.aborted && err instanceof DOMException && err.name === 'AbortError') {
         return {
           usedLlm: true,
@@ -385,6 +430,7 @@ export function useResearchChat() {
       signal.removeEventListener('abort', cancel);
     }
     return {
+      issue: issue ?? issueFor(502, 'incomplete_stream'),
       usedLlm: false,
       modelUsed: 'deterministic-fallback',
       fullText: fallbackText,
@@ -798,6 +844,7 @@ export function useResearchChat() {
       {
         id: turnId,
         goal: followUp?.label ?? trimmed,
+        restorable: !followUp,
         scopeLabel,
         comparison: comparison
           ? { total: selectedIds.length, count: passages.length, passages }
@@ -828,6 +875,7 @@ export function useResearchChat() {
     let usedMode: 'llm-grounded' | 'deterministic' = 'deterministic';
     let modelUsed = 'deterministic-grounded';
 
+    let serviceMessage: string | undefined;
     if (hasLiveLlm) {
       const llmRes = await streamLiveLlm(
         trimmed,
@@ -887,6 +935,14 @@ export function useResearchChat() {
       finalReasoning = llmRes.reasoning;
       usedMode = llmRes.usedLlm ? 'llm-grounded' : 'deterministic';
       modelUsed = llmRes.modelUsed;
+      if (!controller.signal.aborted && !llmRes.aborted) {
+        if (llmRes.usedLlm) setDelivery({ state: 'complete' });
+        else {
+          const issue = llmRes.issue ?? issueFor(502);
+          serviceMessage = explainIssue(issue);
+          setDelivery({ state: 'failed', issue });
+        }
+      }
       if (!llmRes.usedLlm && !llmRes.aborted) {
         setTurns((prev) =>
           prev.map((t) => (t.id === turnId ? { ...t, renderedAnswer: fallbackText } : t)),
@@ -1098,6 +1154,7 @@ export function useResearchChat() {
               status,
               canCopy: !stopped && !isolated && (!!csvAnswer || !!ragHits.length),
               mode: usedMode,
+              serviceMessage,
               modelUsed,
               blockedNumbers: finalBlockedNumbers,
               blockedCitations: finalBlockedCitations,
@@ -1160,6 +1217,7 @@ export function useResearchChat() {
     stop: handleStopGeneration,
     reset,
     online,
+    cooling: delivery?.issue?.until ? explainIssue(delivery.issue) : undefined,
   };
 }
 export type ResearchChat = ReturnType<typeof useResearchChat>;

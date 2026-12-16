@@ -901,44 +901,6 @@
 .comparison-detail[open] summary svg:last-child {
   transform: rotate(180deg);
 }
-.comparison-values {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr));
-  gap: 18px;
-  margin: 6px 0 10px;
-}
-.comparison-values > div {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.comparison-values strong {
-  display: block;
-  color: var(--ink);
-}
-.comparison-values p {
-  margin: 5px 0;
-  font:
-    15px/1.5 Georgia,
-    var(--font-serif);
-}
-.comparison-values dl > div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 15px;
-  border-bottom: 1px solid var(--line);
-  padding: 5px 0;
-}
-.comparison-values dl > div[data-flag='true'] {
-  color: var(--gold);
-  font-weight: 600;
-}
-.comparison-values dd {
-  text-align: right;
-}
-.comparison-values dt {
-  flex-shrink: 0;
-}
 .comparison-detail small {
   font-size: 12px;
 }
@@ -1010,10 +972,6 @@
   }
 }
 @container report (max-width:540px) {
-  .comparison-values {
-    grid-template-columns: 1fr;
-    gap: 10px;
-  }
   .consistency[data-explicit='true'] .cons-head {
     min-height: 42px;
     padding: 8px 11px;
@@ -1526,5 +1484,92 @@
     .consistency[data-conditional='true'] .cons-explain {
       margin-top: 2px;
     }
+  }
+}
+
+/* Align conditions across sources, with headers visible during long reviews. */
+.comparison-sheet {
+  overflow: auto;
+  max-height: min(54vh, 490px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overscroll-behavior-x: contain;
+}
+.comparison-sheet table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  line-height: 1.55;
+  text-align: left;
+  font-size: 14px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.comparison-sheet :is(th, td) {
+  padding: 9px 12px;
+  min-width: 9em;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+.comparison-sheet thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+  z-index: 1;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.comparison-sheet tr > :first-child {
+  position: sticky;
+  left: 0;
+  background: var(--card);
+  min-width: 6.1em;
+  font-size: 13px;
+  color: var(--ink-2);
+  border-right: 1px solid var(--line);
+}
+.comparison-sheet thead tr > :first-child {
+  z-index: 2;
+}
+.comparison-sheet b {
+  display: block;
+  color: var(--accent);
+  font-size: 16px;
+}
+.comparison-sheet tr[data-flag='true'] > * {
+  background: color-mix(in srgb, var(--accent) 6%, var(--card));
+  color: var(--accent);
+  font-weight: 650;
+}
+.comparison-sheet q {
+  font:
+    15px/1.6 Georgia,
+    var(--font-serif);
+}
+.comparison-sheet tbody tr:last-child > * {
+  border-bottom: 0;
+}
+.consistency .cons-caption .cons-hint {
+  display: none;
+}
+@media (max-width: 360px) and (max-height: 710px) {
+  .consistency .cons-caption .cons-hint {
+    display: inline;
+    float: right;
+    color: var(--accent);
+    font-size: 12px;
+  }
+}
+@media (max-width: 550px) {
+  .comparison-sheet :is(th, td) {
+    padding: 8px;
+    min-width: 6.75em;
+    font-size: 13px;
+  }
+  .comparison-sheet tr > :first-child {
+    padding-inline: 5px;
+    min-width: 5.1em;
   }
 }

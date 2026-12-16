@@ -1,3 +1,4 @@
+import type { ServiceIssue } from './model-service';
 import {
   createContext,
   useCallback,
@@ -76,6 +77,7 @@ export interface ResearchProfile {
   courseTopics: string[];
 }
 
+type Delivery = { state: 'complete' | 'failed' | 'available'; issue?: ServiceIssue };
 export interface ServerLlmStatus {
   ready: boolean;
   model: string;
@@ -315,6 +317,8 @@ export interface RuntimeContextValue {
   llmConfig: LlmConfig;
   setLlmConfig: (cfg: LlmConfig) => void;
   serverLlm: ServerLlmStatus;
+  delivery: Delivery | null;
+  setDelivery: (value: Delivery) => void;
   researchProfile: ResearchProfile;
   setResearchProfile: (next: ResearchProfile) => void;
   auditLogs: PromptAuditRecord[];
@@ -377,6 +381,16 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     return Array.isArray(saved) ? saved : SEED_RESEARCH_ANTIBODIES;
   });
   const [llmConfig, setLlmConfigState] = useState<LlmConfig>(loadInitialLlmConfig);
+  const [delivery, setDelivery] = useState<Delivery | null>(null);
+  useEffect(() => {
+    const until = delivery?.issue?.until;
+    if (!until) return;
+    const timer = window.setTimeout(
+      () => setDelivery((current) => (current === delivery ? { state: 'available' } : current)),
+      Math.max(0, until - Date.now()),
+    );
+    return () => window.clearTimeout(timer);
+  }, [delivery]);
   const [serverLlm, setServerLlm] = useState<ServerLlmStatus>({
     ready: false,
     model: 'Deepseek-v4-flash',
@@ -716,6 +730,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setLlmConfig = useCallback((cfg: LlmConfig) => {
+    setDelivery(null);
     setLlmConfigState(cfg);
   }, []);
 
@@ -811,6 +826,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       llmConfig,
       setLlmConfig,
       serverLlm,
+      delivery,
+      setDelivery,
       researchProfile,
       setResearchProfile,
       auditLogs,
@@ -825,6 +842,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       llmConfig,
       setLlmConfig,
       serverLlm,
+      delivery,
+      setDelivery,
       researchProfile,
       setResearchProfile,
       auditLogs,

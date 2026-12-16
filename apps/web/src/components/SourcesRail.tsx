@@ -287,8 +287,8 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
         )}
         <div className="selection-row">
           <span>
-            {query ? '匹配 ' + visible.length + ' 篇 · ' : showScope ? '示例核对 v7 · ' : ''}
-            {demo ? '问答已选' : '已选'} {selectedPaperIds.length} 篇
+            {query ? '匹配 ' + visible.length + ' 篇 · ' : showScope ? '核对 1 篇 · ' : ''}
+            {demo ? '问答范围' : '已选'} {selectedPaperIds.length} 篇
           </span>
           {visible.length > 0 && (
             <button

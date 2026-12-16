@@ -264,7 +264,7 @@ export function ResearchHomePage({
                     onReview={openAudit}
                     onSources={chooseSources}
                     onRestore={
-                      chat.input || chat.streaming || chat.attachedCsv || turn.scopeLabel
+                      chat.input || chat.streaming || chat.attachedCsv || !turn.restorable
                         ? undefined
                         : () => {
                             chat.setInput(turn.goal);

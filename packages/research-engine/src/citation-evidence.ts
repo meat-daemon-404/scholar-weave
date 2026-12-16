@@ -353,7 +353,9 @@ export function collectContextNotes(bodyById: Map<string, PaperStatement[]>) {
   const seen = new Set<string>();
   for (const [paperId, pages] of bodyById)
     for (const { page, snippet } of pages) {
-      for (const raw of snippet.split(/(?<=[.!?])\s+(?=[A-Z“"]|\d+\s)|(?<=[。！？])\s*/u)) {
+      for (const raw of snippet.split(
+        /(?<=[.!?])\s+(?=[A-Z“"]|\d+(?:\.\d+)*\s)|(?<=[。！？])\s*/u,
+      )) {
         const line = raw.trim();
         if (line.length < 14 || line.length > 800) continue;
         const kind = RESOURCE.test(line) ? '资源发布' : LIMIT.test(line) ? '研究局限' : undefined;
@@ -373,8 +375,28 @@ export function collectGroundedDirections(
   const statements = papers.flatMap((paper) =>
     (bodyById.get(paper.id) ?? []).flatMap((page) =>
       page.snippet
-        .split(/(?<=[.!?])\s+(?=[A-Z“"]|\d+\s)|(?<=[。！？])\s*/u)
-        .map((snippet) => ({ paper, page: page.page, snippet: snippet.trim() }))
+        .split(/(?<=[.!?])\s+(?=[A-Z“"]|\d+(?:\.\d+)*\s)|(?<=[。！？])\s*/u)
+        .map((snippet, i, parts) => {
+          // A footnote can interrupt a running sentence in a two-column PDF.
+          const previous = (parts[i - 1]?.trim() ?? '').replace(
+            /^.*?\s\d+\s+(?=It is possible that\b)/,
+            '',
+          );
+          const needsContext =
+            /^we leave (?:this|that|it)(?: (?:exploration|question|problem|direction|investigation|analysis))? (?:to|for) future work/i.test(
+              snippet.trim(),
+            );
+          const source =
+            needsContext &&
+            previous.length >= 24 &&
+            previous.length <= 480 &&
+            !RESOURCE.test(previous)
+              ? previous + ' ' + snippet.trim()
+              : needsContext
+                ? ''
+                : snippet.trim();
+          return { paper, page: page.page, snippet: source };
+        })
         .filter(({ snippet }) => snippet.length >= 32 && snippet.length <= 800),
     ),
   );

@@ -226,3 +226,60 @@ it('keeps WER subcolumns and FPS models distinct', () => {
   );
   expect(fps?.records[1]?.anchorLine).toBe('Nova 2030 32.0 48');
 });
+
+function contrast(a: string, b: string) {
+  return scanConsistency([page(1, 'Abstract\n' + a), page(2, 'Results\n' + b)]).groups.filter(
+    (g) => g.records.length > 1,
+  );
+}
+it.each([
+  [
+    'At 224x224 resolution, Model V achieved a test accuracy of 81.2%.',
+    'At 384x384 resolution, Model V achieved a test accuracy of 84.5%.',
+    'conditions',
+  ],
+  [
+    'At 224x224 resolution, Model V achieved a test accuracy of 81.2%.',
+    'Model V achieved a test accuracy of 84.5%.',
+    'uncertain',
+  ],
+  [
+    'At temperature 0.2, Model G achieved a test accuracy of 79.2%.',
+    'At temperature 0.9, Model G achieved a test accuracy of 69.1%.',
+    'conditions',
+  ],
+  ['Model L has 125 million parameters.', 'Model L has 0.125 billion parameters.', 'equal'],
+  [
+    'On one A100, Model K achieved a throughput of 380 samples per second.',
+    'On one A100, Model K achieved a throughput of 308 samples per second.',
+    'difference',
+  ],
+  [
+    'We trained Model K without data augmentation.',
+    'We applied random crops during training of Model K.',
+    'uncertain',
+  ],
+  ['模型甲训练时未使用数据增强。', '模型甲训练时采用了随机裁剪。', 'uncertain'],
+])('checks the experiment before comparing %s', (a, b, expected) => {
+  const groups = contrast(a, b);
+  expect(groups.map((g) => g.status)).toEqual([expected]);
+  expect(groups[0]?.differs).toBe(expected === 'difference');
+});
+it('does not compare relative gains with scores or protocols across models', () => {
+  expect(
+    contrast('Our model achieved accuracy of 83.1%.', 'EMA provides 0.1 accuracy points.'),
+  ).toEqual([]);
+  expect(contrast('模型甲训练时未使用数据增强。', '模型乙训练时采用了随机裁剪。')).toEqual([]);
+  expect(
+    contrast(
+      'No data augmentation was applied during training of Model A.',
+      'We applied random crops during training of Model B.',
+    ),
+  ).toEqual([]);
+});
+it('requires an unambiguous row and a numbered reference for ensemble errors', () => {
+  const claim = 'This leads to 2.47% top-5 error on the test set (Table 9).';
+  const caption = 'Table 9. Error rates (%) of ensembles. The top-5 error is on the test set.';
+  expect(contrast(claim, 'NetA 2.47\n' + caption)[0]?.status).toBe('uncertain');
+  expect(contrast(claim, 'NetB 2.47\nNetA 2.47\n' + caption)).toEqual([]);
+});

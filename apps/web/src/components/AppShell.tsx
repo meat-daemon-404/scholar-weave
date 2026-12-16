@@ -52,7 +52,7 @@ function useFitsShelf(split: boolean) {
 export function AppShell({ children }: { children: ReactNode }) {
   const { studioTab, studioExpanded, setStudioTab, setStudioExpanded, openModelSettings } =
     useStudioUi();
-  const { llmConfig, serverLlm } = useRuntime();
+  const { llmConfig, serverLlm, delivery } = useRuntime();
   const { papers, activePaper } = useLibrary();
   const [collapsed, setCollapsed] = useState(false);
   const [overlay, setOverlay] = useState(false);
@@ -78,13 +78,26 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const byok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
   const cloud = llmConfig.mode === 'auto' && serverLlm.ready;
-  const model = byok
+  const configured = byok
     ? llmConfig.model
     : cloud
       ? serverLlm.model
       : llmConfig.mode === 'byok'
         ? '待填 API Key'
         : '本地模式';
+  const service = cloud || byok ? delivery : null;
+  const model =
+    service?.state === 'failed'
+      ? service.issue?.until
+        ? '服务受限'
+        : '生成失败'
+      : service?.state === 'available'
+        ? '可重试'
+        : configured;
+  const stateLabel =
+    service?.state === 'complete'
+      ? '上次生成已完成'
+      : (service?.issue?.label ?? (cloud || byok ? '已配置，尚未验证本次生成' : '仅本地检索'));
 
   useEffect(() => {
     if (!fits || !overlay) return;
@@ -185,9 +198,13 @@ export function AppShell({ children }: { children: ReactNode }) {
               className="model-select"
               onClick={openModelSettings}
               aria-label={`模型设置与连接测试：${model}`}
-              title={model + ' · 模型设置与连接测试'}
+              title={configured + ' · ' + stateLabel + ' · 模型设置与连接测试'}
             >
-              <i aria-hidden="true" data-online={byok || cloud} />
+              <i
+                aria-hidden="true"
+                data-online={service?.state === 'complete'}
+                data-failed={service?.state === 'failed'}
+              />
               <span className="model-name" data-long={model.length > 11}>
                 {model}
               </span>

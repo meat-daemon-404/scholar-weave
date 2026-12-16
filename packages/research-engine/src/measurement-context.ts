@@ -3,7 +3,7 @@ import type { Observation, MeasurementGroup } from './consistency';
 export const corpusName =
   /\b(?:ag[- ]?news|yelp|sst[- ]?2|imdb|cifar[- ]?\d+|imagenet(?:[- ]?\d+)?|mnist|squad(?:\s*v?\d\.\d)?|glue|coco(?:\s*20\d\d)?)\b/gi;
 export const namedModel =
-  /\b(?:ResNet|BERT|RoBERTa|GPT|ViT|T5|LSTM|CNN)(?:[- ]?(?:base|large|\d+))?\b/gi;
+  /\b(?:(?:ConvNeXt|DeiT|EfficientNet|Swin|ViT)(?:[- ](?:tiny|small|base|large|XL|XXL|[BSTLH]\d?))?|(?:ResNet|BERT|RoBERTa|GPT|T5|LSTM|CNN)(?:[- ]?(?:base|large|\d+))?)\b/gi;
 
 const device =
   /\b(?:cpus?|gpus?|tpus?|(?:NVIDIA (?:[A-Z]\d{2,4}|RTX\s*\d+)|[AHV]\d00|T4|L4|RTX\s*\d+)(?: GPUs?)?|(?:smart)?phones?|tablets?|laptops?|desktops?|workstations?)\b|手机|平板(?:电脑)?|笔记本(?:电脑)?|台式机|工作站/i;
@@ -89,6 +89,25 @@ export function conditions(text: string) {
   // An unqualified AUC carries no evidence of the curve family.
   if (/\b(?:ROC[- ]?AUC|AUC[- ]?ROC|AUROC)\b/i.test(text)) fields['曲线类型'] = 'ROC';
   else if (/\b(?:PR[- ]?AUC|AUC[- ]?PR|AUPRC?)\b/i.test(text)) fields['曲线类型'] = 'PR';
+  // Image dimensions and decoding settings change the experiment, not its score.
+  const resolution = text.match(/(?:^|[^\d.])(\d{2,5})\s*[x×✕*]\s*(\d{2,5})(?!\d)/i);
+  if (
+    resolution &&
+    /(?:resolution|pixels?|image|input|resize|crop|分辨率|像素|图像|输入|尺寸|裁剪)/i.test(text)
+  )
+    fields['分辨率'] = resolution[1] + ' × ' + resolution[2];
+  const temp = text.match(
+    /(?:\b(?:sampling |decoding )?temperature|(?:采样|解码)?温度)\s*(?:of|is|was|为|设为|=|:|：)?\s*(\d+(?:\.\d+)?|\.\d+)(?![\d%])/i,
+  );
+  if (temp) fields['温度'] = String(Number(temp[1]));
+  capture('解码束宽', /(?:\bbeam (?:width|size)|束宽)\s*(?:of|is|was|为|=|:|：)?\s*(\d+)/i);
+  capture('交叉验证折次', /(?:\bfold\s*(\d+)\b|第\s*\d+\s*折)/i);
+  if (/\b(?:fine[- ]?tuned|pre[- ]?trained) on\b|预训练数据/i.test(text))
+    fields['训练阶段'] = /fine[- ]?tuned/i.test(text) ? '微调' : '预训练';
+  if (/\b(?:without|no) (?:external|additional) (?:training )?data|无额外数据/i.test(text))
+    fields['额外数据'] = '未使用';
+  else if (/\b(?:with|using) (?:external|additional) (?:training )?data|使用额外数据/i.test(text))
+    fields['额外数据'] = '使用';
   capture('设备', device);
   capture('地区', regionRule);
   capture(
@@ -236,7 +255,11 @@ export function conditions(text: string) {
       : /test|测试/i.test(split)
         ? '测试集'
         : '验证集';
-  if (/\b(?:without|no|w\/o)\s+(?:data )?augmentation|未使用增强|不使用数据增强/i.test(text))
+  if (
+    /\b(?:without|no|w\/o)\s+(?:data )?augmentation|未使用增强|(?:未采用|未使用|不使用)数据增强/i.test(
+      text,
+    )
+  )
     fields['数据增强'] = '关闭';
   else if (/\bwith\s+(?:data )?augmentation|使用数据增强/i.test(text)) fields['数据增强'] = '开启';
   if (/\bensemble\b|集成模型/i.test(text)) fields['推理方式'] = '集成';
@@ -362,8 +385,13 @@ export function claimContext(
     '后处理',
     '训练轮数',
     '计算精度',
+    '分辨率',
+    '温度',
+    '解码束宽',
+    '交叉验证折次',
+    '额外数据',
   ];
-  if (metric === '延迟' && !/\btrain(?:ing|ed)?\b|训练/i.test(previous))
+  if (['延迟', '吞吐量'].includes(metric) && !/\btrain(?:ing|ed)?\b|训练/i.test(previous))
     keys.push('设备', '批大小', '缓存', '执行位置');
   const referencesSetup =
     /\b(?:evaluat\w*|assess\w*|tested|measured|deploy\w*|benchmark\w*|set|using|used|ran|configured|validation|test|split)\b|评估|评测|验证|测试|采用|部署|设为|测量|运行|使用/i.test(
@@ -390,7 +418,29 @@ function timeInMs(unit: string) {
   if (/^(?:s(?:ecs?)?|seconds?|秒钟?)$/i.test(unit)) return 1000;
   if (/^(?:[uμµ]s(?:ecs?)?|microseconds?|微秒)$/i.test(unit)) return 0.001;
   if (/^(?:minutes?|分钟)$/i.test(unit)) return 60000;
+  if (/^(?:hours?|hrs?|h|小时)$/i.test(unit)) return 3600000;
   return undefined;
+}
+
+function multiplier(unit: string) {
+  switch (unit.trim().toLowerCase()) {
+    case 'm':
+    case 'million':
+    case '百万':
+      return 1e6;
+    case 'b':
+    case 'billion':
+    case '十亿':
+      return 1e9;
+    case '亿':
+      return 1e8;
+    case '万':
+      return 1e4;
+    case '':
+      return 1;
+    default:
+      return undefined;
+  }
 }
 
 function decide(group: MeasurementGroup) {
@@ -417,6 +467,21 @@ function decide(group: MeasurementGroup) {
     group.reason = [...differences, ...unknown].join('、');
     return;
   }
+  // A shared label across sections is insufficient when neither experiment
+  // has an identifiable owner. Preserve evidence but withhold the arithmetic.
+  if (
+    !group.scope &&
+    !group.variant &&
+    !group.dataset &&
+    records.every((r) => r.kind === 'body') &&
+    records.some((r) => r.location.startsWith('§')) &&
+    new Set(records.map((r) => r.location)).size > 1 &&
+    /^(?:准确率|F1|精确率|召回率|RMSE|AUC)$/.test(metric)
+  ) {
+    group.status = 'uncertain';
+    group.reason = '跨章节记录未能对齐实验对象';
+    return;
+  }
   const percent = /^(?:%|％|per\s?cent)$/i;
   const rate = /^(?:准确率|召回率|精确率|F1|AUC)$/.test(metric);
   const units = new Set(records.map((r) => r.unit));
@@ -424,7 +489,7 @@ function decide(group: MeasurementGroup) {
   let values = records.map((r) => numericValue(r.value));
   let unit = records[0]!.unit;
   if (
-    (metric === '延迟' && records.some((r) => !timeInMs(r.unit))) ||
+    (['延迟', '训练耗时'].includes(metric) && records.some((r) => !timeInMs(r.unit))) ||
     (rate &&
       (records.some((r) => r.unit && !percent.test(r.unit)) ||
         (records.some((r, i) => !r.unit && values[i]! > 0 && values[i]! < 1) &&
@@ -435,9 +500,20 @@ function decide(group: MeasurementGroup) {
     return;
   }
   if (mixed) {
-    if (metric === '延迟') {
-      unit = 'ms';
-      values = values.map((v, i) => Number((v * timeInMs(records[i]!.unit)!).toPrecision(14)));
+    if (metric === '参数量' && records.every((r) => multiplier(r.unit))) {
+      unit = 'M';
+      values = values.map((v, i) =>
+        Number(((v * multiplier(records[i]!.unit)!) / 1e6).toPrecision(14)),
+      );
+    } else if (metric === '吞吐量' && records.every((r) => /^(?:samples?|样本)/i.test(r.unit))) {
+      unit = 'samples/s';
+    } else if (['延迟', '训练耗时'].includes(metric)) {
+      unit = metric === '延迟' ? 'ms' : 'min';
+      values = values.map((v, i) =>
+        Number(
+          ((v * timeInMs(records[i]!.unit)!) / (metric === '训练耗时' ? 60000 : 1)).toPrecision(14),
+        ),
+      );
     } else if (
       rate &&
       records.every((r, i) => percent.test(r.unit) || (!r.unit && values[i]! > 0 && values[i]! < 1))
