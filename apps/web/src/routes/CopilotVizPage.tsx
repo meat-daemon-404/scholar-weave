@@ -1,3 +1,4 @@
+import { restorePair } from '../lib/source-pair';
 import { useWritingDraft } from '../lib/use-writing-draft';
 import type { EvidenceNote } from '../lib/inspect-paper';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -129,7 +130,7 @@ export function CopilotVizPage({
   attachedCsv?: AttachedCsv | null;
   onCsvChange?: (csv: AttachedCsv | null) => void;
 } = {}) {
-  const { papers, selectedPaperIds, llmConfig, serverLlm } = useWorkspace();
+  const { papers, selectedPaperIds, llmConfig, serverLlm, openCitationInReader } = useWorkspace();
   const library = useMemo(
     () => papers.filter((paper) => paper.source !== 'demo' && selectedPaperIds.includes(paper.id)),
     [papers, selectedPaperIds],
@@ -619,6 +620,40 @@ export function CopilotVizPage({
                 </div>
               </section>
             )}
+            {Object.entries(notes).map(([key, block]) => {
+              if (!key.startsWith('sw-pair:') || !draft.includes(block)) return null;
+              const source = library.find((p) => p.sha256 === key.split(':')[1]);
+              const anchors =
+                source?.pages && source.sha256 ? restorePair(source.pages, source.sha256, key) : [];
+              return (
+                <div className="draft-pair" key={key}>
+                  {source && anchors.length === 2 ? (
+                    <>
+                      <span title={source.title}>手选对照 · {source.arxivId || source.title}</span>
+                      {anchors.map((r) => (
+                        <button
+                          key={r.page + ':' + r.line}
+                          data-reader-return="草稿"
+                          type="button"
+                          onClick={() =>
+                            openCitationInReader({
+                              paperId: source.id,
+                              page: r.page,
+                              snippet: r.snippet,
+                              anchorLine: r.anchorLine,
+                            })
+                          }
+                        >
+                          {r.ocr ? 'OCR · ' : ''}第 {r.page} 页 · {r.snippet} ↗
+                        </button>
+                      ))}
+                    </>
+                  ) : (
+                    <span>重新勾选同一份 PDF 可回查手选对照。</span>
+                  )}
+                </div>
+              );
+            })}
             <div className="writing-outline">
               <input
                 value={idea}

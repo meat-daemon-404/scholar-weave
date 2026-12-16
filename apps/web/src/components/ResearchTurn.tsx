@@ -11,7 +11,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import type { CitationTarget } from '../lib/workspace-store';
-import type { ChatTurn } from '../lib/use-research-chat';
+import { issueLabels, type ChatTurn, type ResearchChat } from '../lib/use-research-chat';
 import { AnswerView, type EvidenceRef } from './AnswerView';
 import { AnswerTrace } from './AnswerTrace';
 import { focusTerms, excerptRanges } from '../lib/excerpt-focus';
@@ -19,6 +19,7 @@ import { ConsistencyPanel, QuickReadout } from './ConsistencyPanel';
 import type { PaperImports } from '../lib/use-paper-imports';
 import type { EvidenceNote, PaperCheck } from '../lib/inspect-paper';
 import '../styles/evidence.css';
+import '../styles/claim-review.css';
 
 // A match in the source is not a verdict on the model's interpretation.
 function answerState(turn: ChatTurn) {
@@ -102,9 +103,87 @@ interface TurnCardProps {
   onNote?: (n: EvidenceNote) => void;
   onScan?: (result: PaperCheck) => void;
   onReview?: (id: string) => void;
+  onRecheck?: ResearchChat['recheck'];
   onSources?: () => void;
   onOpenCitation: (target: CitationTarget) => void;
 }
+
+function ReviewActions({
+  turn,
+  onOpenCitation,
+  onRecheck,
+  onSources,
+}: Pick<TurnCardProps, 'turn' | 'onOpenCitation' | 'onRecheck' | 'onSources'>) {
+  const [index, setIndex] = useState(0);
+  const [choice, setChoice] = useState<number>();
+  const plan = turn.review;
+  const issue = plan?.items[index];
+  if (!plan || !issue) return null;
+  const evidence =
+    plan.sources.find((s) => s.source.evidenceId === (choice ?? issue.evidenceIds[0])) ??
+    plan.sources[0];
+  if (!evidence) return null;
+  const { source } = evidence;
+  return (
+    <details className="claim-review">
+      <summary>
+        <ListChecks size={16} aria-hidden />
+        逐项核对与追问 · {plan.items.length} 项
+        <ChevronDown size={15} aria-hidden />
+      </summary>
+      <div className="review-fields">
+        <label>
+          待核项
+          <select
+            value={index}
+            onChange={(e) => {
+              setIndex(Number(e.target.value));
+              setChoice(undefined);
+            }}
+          >
+            {plan.items.map((item, i) => (
+              <option key={i} value={i}>
+                {i + 1}. {item.sentence ? '草稿第 ' + item.sentence + ' 句 · ' : ''}
+                {issueLabels[item.reason]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          对照原文
+          <select value={source.evidenceId} onChange={(e) => setChoice(Number(e.target.value))}>
+            {plan.sources.map(({ source: s }) => (
+              <option key={s.evidenceId} value={s.evidenceId}>
+                E{s.evidenceId} · {s.label} · {sourcePosition(s)}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <button className="repair-source" type="button" onClick={() => onOpenCitation(source)}>
+        <b className="evidence-index">E{source.evidenceId}</b>
+        <span>{source.snippet || source.label}</span>
+        <ArrowUpRight size={15} aria-hidden />
+      </button>
+      <div className="review-tools">
+        <small>仅用所选片段重新提问，原草稿保持隔离。</small>
+        {onSources && (
+          <button type="button" onClick={onSources}>
+            补充来源
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={!onRecheck}
+          onClick={() => void onRecheck?.(turn, issue, source.evidenceId)}
+        >
+          仅据 E{source.evidenceId} 追问
+        </button>
+      </div>
+    </details>
+  );
+}
+
 export const ResearchTurn = memo(function ResearchTurn({
   turn,
   upload,
@@ -112,6 +191,7 @@ export const ResearchTurn = memo(function ResearchTurn({
   onScan,
   onOpenCitation,
   onReview,
+  onRecheck,
   onSources,
 }: TurnCardProps) {
   const [copied, setCopied] = useState('');
@@ -136,8 +216,52 @@ export const ResearchTurn = memo(function ResearchTurn({
       )}
       {!turn.check?.explicit && (
         <>
-          {turn.scopeLabel && (
-            <p className="excerpt-warn">检索范围 · {turn.scopeLabel} · 仅限已选原件</p>
+          {turn.scopeLabel && !turn.comparison && (
+            <p className="excerpt-warn">检索范围 · {turn.scopeLabel}</p>
+          )}
+          {turn.comparison && (
+            <section className="paper-coverage" aria-label="逐篇原文">
+              <p>
+                {turn.scopeLabel && turn.scopeLabel + ' · '}
+                首批原文覆盖 {turn.comparison.count} / {turn.comparison.total} 篇
+                {turn.comparison.count < turn.comparison.total && ' · 其余文献尚缺直接证据'}
+              </p>
+              {turn.comparison.passages.length <= 2 && (
+                <div>
+                  {turn.comparison.passages.map(({ source, title, text }) => (
+                    <button
+                      className="repair-source"
+                      key={source.paperId}
+                      type="button"
+                      title={title + ' · ' + source.label}
+                      aria-label={
+                        '对照 E' +
+                        source.evidenceId +
+                        ' · ' +
+                        title +
+                        ' · ' +
+                        source.label +
+                        ' · ' +
+                        sourcePosition(source)
+                      }
+                      onClick={() => onOpenCitation(source)}
+                    >
+                      <strong>
+                        <b className="evidence-index">E{source.evidenceId}</b>
+                        <span>{title}</span>
+                        <small>
+                          {[source.label.match(/v\d+$/i)?.[0], sourcePosition(source)]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </small>
+                        <ArrowUpRight size={14} aria-hidden />
+                      </strong>
+                      <span>{text}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
           )}
           {turn.readout && !turn.stopped && (
             <QuickReadout
@@ -162,6 +286,12 @@ export const ResearchTurn = memo(function ResearchTurn({
                   查看本轮审计 <ArrowUpRight size={14} />
                 </button>
               )}
+              <ReviewActions
+                turn={turn}
+                onOpenCitation={onOpenCitation}
+                onRecheck={onRecheck}
+                onSources={onSources}
+              />
             </div>
           ) : (
             <div className="answer-head">
@@ -174,24 +304,27 @@ export const ResearchTurn = memo(function ResearchTurn({
             </div>
           )}
 
-          {!turn.isolated && !turn.stopped && turn.reasoningText.trim().length > 0 && (
-            <div className="turn-reasoning rounded-2xl bg-surface-1 px-3.5 py-2 text-xs">
-              <button
-                type="button"
-                aria-expanded={reasoningOpen}
-                onClick={() => setReasoningOpen((v) => !v)}
-                className="flex w-full items-center justify-between bg-transparent p-0 text-left text-ink-2 hover:text-ink"
-              >
-                <span className="font-medium">深度思考过程</span>
-                <ChevronDown size={14} aria-hidden />
-              </button>
-              {reasoningOpen && (
-                <div className="mt-2 max-h-52 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-ink-2">
-                  {turn.reasoningText}
-                </div>
-              )}
-            </div>
-          )}
+          {!turn.streaming &&
+            !turn.isolated &&
+            !turn.stopped &&
+            turn.reasoningText.trim().length > 0 && (
+              <div className="turn-reasoning rounded-2xl bg-surface-1 px-3.5 py-2 text-xs">
+                <button
+                  type="button"
+                  aria-expanded={reasoningOpen}
+                  onClick={() => setReasoningOpen((v) => !v)}
+                  className="flex w-full items-center justify-between bg-transparent p-0 text-left text-ink-2 hover:text-ink"
+                >
+                  <span className="font-medium">深度思考过程</span>
+                  <ChevronDown size={14} aria-hidden />
+                </button>
+                {reasoningOpen && (
+                  <div className="mt-2 max-h-52 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-ink-2">
+                    {turn.reasoningText}
+                  </div>
+                )}
+              </div>
+            )}
 
           {turn.modelUsed === 'deterministic-fallback' && !turn.stopped && (
             <p className="excerpt-warn">模型没有返回完整回答。本轮保留了本地检索结果。</p>
@@ -280,12 +413,14 @@ export const ResearchTurn = memo(function ResearchTurn({
             </div>
           ) : (
             <>
-              <AnswerView
-                text={turn.renderedAnswer}
-                streaming={turn.streaming}
-                evidence={turn.evidenceSnippets}
-                openEvidence={onOpenCitation}
-              />
+              {!turn.streaming && (
+                <AnswerView
+                  text={turn.renderedAnswer}
+                  streaming={turn.streaming}
+                  evidence={turn.evidenceSnippets}
+                  openEvidence={onOpenCitation}
+                />
+              )}
               {turn.evidenceSnippets.length > 0 && (
                 <div className="answer-refs">
                   <span>来源</span>

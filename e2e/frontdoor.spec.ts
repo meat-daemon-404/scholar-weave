@@ -91,18 +91,39 @@ test('compact evidence controls identify the active metric without shifting the 
   const pager = page.getByRole('group', { name: '切换示例证据' });
   const initial = await source.boundingBox();
   for (const [name, value] of [
-    ['英译德', '28.4 BLEU'],
     ['英译法', '41.8 BLEU'],
+    ['英译德', '28.4 BLEU'],
     ['训练时长', '3.5 days'],
   ] as const) {
     await expect(pager.getByText(name, { exact: true })).toBeInViewport({ ratio: 1 });
     await expect(page.locator('blockquote mark')).toHaveText(value);
     await expect(next).toBeInViewport({ ratio: 1 });
+    if (isMobile) {
+      const targets = await page
+        .locator('.proof-switch, .cover-quote-link, .proof-read, .cover-original')
+        .evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const { left, top, bottom, right } = node.getBoundingClientRect();
+            return { left, top, bottom, right };
+          }),
+        );
+      expect(targets).toHaveLength(4);
+      for (const [index, box] of targets.entries()) {
+        for (const other of targets.slice(index + 1)) {
+          expect(
+            box.bottom <= other.top ||
+              other.bottom <= box.top ||
+              box.right <= other.left ||
+              other.right <= box.left,
+          ).toBe(true);
+        }
+      }
+    }
     const box = (await next.boundingBox())!;
     expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(40);
     expect(Math.abs((await source.boundingBox())!.y - initial!.y)).toBeLessThan(1);
     if (!isMobile) await expect(page.locator('[aria-current=location] mark')).toContainText(value);
     await next.click();
   }
-  await expect(page.locator('blockquote mark')).toHaveText('28.4 BLEU');
+  await expect(page.locator('blockquote mark')).toHaveText('41.8 BLEU');
 });

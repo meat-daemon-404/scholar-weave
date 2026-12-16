@@ -53,7 +53,7 @@ import {
   translationTarget,
 } from '../lib/academic-translation';
 import { loadPaperPages } from '../lib/pdf-idb';
-import { literalSpan, originalLine } from '../lib/pdf-focus';
+import { literalSpan, originalLines, referenceHit } from '../lib/pdf-focus';
 import { PdfOriginal } from '../components/PdfOriginal';
 import { usePdfDocument } from '../lib/use-pdf-document';
 import {
@@ -303,8 +303,12 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
         anchorLine && literalSpan(anchorLine, snippet)
           ? locateLine(activePages, anchorLine, page)
           : null;
-      const candidate =
-        contextual?.matchType === 'exact' && contextual.lineText.includes(anchorLine!)
+      const candidate = activeCitationTarget.referenceLines
+        ? referenceHit(
+            activePages.find((p) => p.num === page),
+            activeCitationTarget,
+          )
+        : contextual?.matchType === 'exact' && contextual.lineText.includes(anchorLine!)
           ? contextual
           : locateLine(activePages, snippet, page);
       const hit =
@@ -380,10 +384,14 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
       const anchor =
         hit.offsetHeight > lines.clientHeight ? (hit.querySelector('mark') ?? hit) : hit;
       const rect = anchor.getBoundingClientRect();
+      const last = lines
+        .querySelector<HTMLElement>('[data-reference-end]')
+        ?.getBoundingClientRect();
+      const extent = last ? last.bottom - rect.top : rect.height;
       lines.scrollTop +=
         rect.top -
         lines.getBoundingClientRect().top -
-        Math.max(0, (lines.clientHeight - rect.height) / 2);
+        Math.max(0, (lines.clientHeight - extent) / 2);
     };
     centreLine();
     (hit ?? region).focus({ preventScroll: true });
@@ -800,10 +808,11 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
     highlightedLine &&
     (highlightedLine.matchType === 'lcs' ||
       !literalSpan(highlightedLine.lineText, evidence.target.snippet));
-  const sourceLine =
+  const referenceCount = (highlightedLine && evidence?.target.referenceLines?.length) || 0;
+  const sourceLines =
     evidence && activePaper.hasBinary
-      ? originalLine(currentPageObj, evidence.line, evidence.target)
-      : null;
+      ? originalLines(currentPageObj, evidence.line, evidence.target)
+      : [];
   const busy = translating.length > 0 || wholeDocument;
   const parallel = canTranslate || hasSamples || completed > 0;
   const readingLabel = (page: number) =>
@@ -1385,7 +1394,13 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                     {evidence && (
                       <span className="reader-position">
                         {readingLabel(currentPage)}
-                        {highlightedLine && ' · 第 ' + (highlightedLine.lineIdx + 1) + ' 行'}
+                        {highlightedLine &&
+                          ' · 第 ' +
+                            (highlightedLine.lineIdx + 1) +
+                            (referenceCount > 1
+                              ? '–' + (highlightedLine.lineIdx + referenceCount)
+                              : '') +
+                            ' 行'}
                       </span>
                     )}
                   </div>
@@ -1416,7 +1431,7 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                       source={pdfSource}
                       page={currentPage}
                       title={activePaper.title}
-                      line={sourceLine}
+                      lines={sourceLines}
                       scale={pdfScale}
                       fullPage={!evidence}
                       controls={
@@ -1438,12 +1453,21 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                         const hit =
                           highlightedLine?.page === currentPage &&
                           highlightedLine.lineIdx === index;
+                        const inEntry =
+                          highlightedLine?.page === currentPage &&
+                          index >= highlightedLine.lineIdx &&
+                          index < highlightedLine.lineIdx + referenceCount;
                         return (
                           <div
                             key={index}
                             tabIndex={-1}
                             id={domId + '-line-' + currentPage + '-' + index}
                             aria-current={hit ? 'location' : undefined}
+                            data-reference-end={
+                              inEntry && index === highlightedLine.lineIdx + referenceCount - 1
+                                ? true
+                                : undefined
+                            }
                             aria-describedby={hit ? domId + '-source' : undefined}
                             className="reader-line"
                           >
@@ -1467,9 +1491,13 @@ function PaperReader({ activePaper }: { activePaper: WorkspacePaper }) {
                               )}
                             </span>
                             <span>
-                              {hit && evidence && !approximate
-                                ? markExcerpt(line.str, evidence.target.snippet)
-                                : line.str}
+                              {inEntry ? (
+                                <mark>{line.str}</mark>
+                              ) : hit && evidence && !approximate ? (
+                                markExcerpt(line.str, evidence.target.snippet)
+                              ) : (
+                                line.str
+                              )}
                             </span>
                           </div>
                         );

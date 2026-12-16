@@ -38,14 +38,14 @@ function trainingExamples(paper?: WorkspacePaper) {
   if (!paper || !pages) return [];
   const metrics = [
     {
-      label: 'WMT 2014 · 英译德',
-      short: '英译德',
-      re: /(Our big Transformer model achieves )(\d+(?:\.\d+)?) (BLEU)( on WMT 2014 English-to-German)\b/,
-    },
-    {
       label: 'WMT 2014 · 英译法',
       short: '英译法',
       re: /(and )(\d+(?:\.\d+)?) (BLEU)( on WMT 2014 English-to-French)\b/,
+    },
+    {
+      label: 'WMT 2014 · 英译德',
+      short: '英译德',
+      re: /(Our big Transformer model achieves )(\d+(?:\.\d+)?) (BLEU)( on WMT 2014 English-to-German)\b/,
     },
     {
       label: '训练时长 · 8 张 P100',
@@ -118,8 +118,8 @@ export function Welcome({
   // The cover reads from the published abstract. The offline teaching
   // example is a separate paraphrase and retains its own reader anchor.
   function viewOriginal() {
-    if (!example || upload.importing) return;
-    const needle = current === 0 ? '28.4 BLEU' : current === 1 ? '41.8' : '3.5 days';
+    if (!example || !example.score || upload.importing) return;
+    const needle = example.short === '英译法' ? example.score : example.score + ' ' + example.unit;
     void upload.handleQuickArxiv(
       '1706.03762v7',
       'Attention Is All You Need (1706.03762v7)',
@@ -133,6 +133,7 @@ export function Welcome({
       },
     );
   }
+  const showSources = !studioTab && example && example.short === '英译法' && discrepancy;
   const paper = selected.find((p) => p.id === activePaper.id) ?? selected[0];
   function selectExample(next: number) {
     const position = (next + examples.length) % examples.length;
@@ -214,7 +215,7 @@ export function Welcome({
                   </h1>
                   <p className="case-context">
                     {discrepancy.dataset} · {discrepancy.scope} {discrepancy.metric} ·
-                    摘要与正文对照
+                    摘要、表格与正文
                   </p>
                 </div>
                 <div className="case-spread">
@@ -252,7 +253,7 @@ export function Welcome({
             )}
             <figcaption className="proof-strip">
               {studioTab && <cite>{example.title}</cite>}
-              {!studioTab && <span className="proof-label">其他指标</span>}
+              {!studioTab && <span className="proof-label">切换指标</span>}
               <div className="proof-switch" role="group" aria-label="切换示例证据">
                 <button
                   type="button"
@@ -290,9 +291,14 @@ export function Welcome({
                   <ChevronRight size={17} />
                 </button>
               </div>
-              <blockquote lang="en">
+              <blockquote
+                lang={showSources ? 'zh-CN' : 'en'}
+                className={showSources ? 'proof-locations' : undefined}
+              >
                 <span>
-                  {['… achieves ', 'English-to-French · ', '…after training for '][current]}
+                  {showSources
+                    ? '摘要'
+                    : ['English-to-French · ', '… achieves ', '…after training for '][current]}
                 </span>
                 <button
                   type="button"
@@ -304,18 +310,28 @@ export function Welcome({
                     {example.score} {example.unit}
                   </mark>
                 </button>
-                <span>{[' on WMT 2014…', '', ' on eight GPUs…'][current]}</span>
+                {showSources ? (
+                  showSources.records
+                    .filter((record) => record.kind !== 'abstract')
+                    .map((record) => (
+                      <span key={record.location}>
+                        {record.kind === 'body' ? '正文' : record.location} <b>{record.value}</b>
+                      </span>
+                    ))
+                ) : (
+                  <span>{['', ' on WMT 2014…', ' on eight GPUs…'][current]}</span>
+                )}
               </blockquote>
               <div className="proof-actions">
                 <button
                   type="button"
                   className="proof-read"
                   aria-label="查看示例原文"
-                  title="查看示例原文"
+                  title="读节选 · 查看示例原文"
                   onClick={() => openCitationInReader(example.target)}
                 >
                   <BookOpen size={16} />
-                  <span>查看示例原文</span>
+                  <span>读节选</span>
                 </button>
                 {!studioTab && (
                   <button
@@ -323,10 +339,10 @@ export function Welcome({
                     className="cover-original"
                     onClick={viewOriginal}
                     disabled={upload.importing}
-                    aria-label="看原页，载入 v7 原件并定位摘要"
+                    aria-label="打开 PDF，载入 v7 原件并定位摘要"
                     title="从 arXiv 载入 v7 原件，定位第 1 页"
                   >
-                    {upload.importing ? '载入中' : '看原页'} <ArrowUpRight size={14} />
+                    {upload.importing ? '载入中' : '打开 PDF'} <ArrowUpRight size={14} />
                   </button>
                 )}
               </div>

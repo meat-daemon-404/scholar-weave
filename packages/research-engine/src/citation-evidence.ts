@@ -1,9 +1,6 @@
 import { tokenizeForSearch } from './rag-verify';
 
-export interface CitationEvidence {
-  page: number;
-  snippet: string;
-  anchor: string;
+export interface CitationEvidence extends BibliographyEntry {
   method: 'doi' | 'arxiv' | 'title' | 'manual';
   corroborated?: boolean;
 }
@@ -84,6 +81,8 @@ function normalize(text: string): string {
 
 export interface BibliographyEntry extends PaperStatement {
   anchor: string;
+  /** Literal lines of a wrapped entry on its anchor page only. */
+  referenceLines?: string[];
 }
 
 function splitPaper(text: string): { entries: BibliographyEntry[]; body: PaperStatement[] } {
@@ -121,8 +120,16 @@ function splitPaper(text: string): { entries: BibliographyEntry[]; body: PaperSt
 
       const marker = NUMBERED_ENTRY.test(line);
       if (marker) numbered = true;
+      // A byline can break between a given name and its surname. In that
+      // case "Surname, Next Author" is a continuation, not a fresh entry.
+      const wrapsName =
+        entry &&
+        !/\b(?:18|19|20)\d{2}\b/.test(entry.snippet) &&
+        /(?:,\s+|\band\s+)\p{Lu}[\p{L}’'-]+$/u.test(entry.snippet) &&
+        /^\p{Lu}[\p{L}’'-]+[,，]/u.test(line);
       const beginsEntry =
-        marker || (!numbered && !entry?.snippet.endsWith(',') && AUTHOR_ENTRY.test(line));
+        marker ||
+        (!numbered && !wrapsName && !entry?.snippet.endsWith(',') && AUTHOR_ENTRY.test(line));
       if (beginsEntry || (!entry && /\b(?:18|19|20)\d{2}\b/.test(line))) {
         flushEntry();
         entry = { page, snippet: line, anchor: line };
@@ -130,7 +137,7 @@ function splitPaper(text: string): { entries: BibliographyEntry[]; body: PaperSt
         // PDF line breaks may split a word across a hyphen.
         const hyphenated = /\p{L}-$/u.test(entry.snippet) && /^\p{Ll}/u.test(line);
         entry.snippet = hyphenated ? entry.snippet + line : `${entry.snippet} ${line}`;
-        if (entry.page === page && entry.anchor.length < 24) entry.anchor += ` ${line}`;
+        if (entry.page === page) (entry.referenceLines ??= [entry.anchor]).push(line);
       }
     }
     if (bodyLines.length) body.push({ page, snippet: bodyLines.join(' ') });

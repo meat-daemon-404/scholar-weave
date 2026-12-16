@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { requestedScope, scopedEvidence } from './evidence-scope';
-import { searchWithCoverage } from './evidence-search';
+import {
+  isPaperComparison,
+  objectiveAnchor,
+  searchWithCoverage,
+  sentenceAround,
+} from './evidence-search';
 import { focusTerms, focusLine, excerptWindow } from './excerpt-focus';
 import { useLibrary, useRuntime } from './workspace-store';
 import type { CsvAttachment } from './use-paper-imports';
@@ -14,6 +19,8 @@ import {
   recallImmuneMemory,
   verifyClaimAgainstSources,
   type ResearchAntibody,
+  type RagSearchHit,
+  type VerificationIssue,
 } from '@scholarweave/research-engine';
 
 import {
@@ -31,6 +38,28 @@ interface TraceStep {
   passed?: boolean;
   tool?: string;
   evidenceIds?: number[];
+}
+
+export const issueLabels = {
+  number: '所引片段未匹配该数值',
+  assignment: '数值出现过，需核对对象和单位',
+  calculation: '差值需根据两处原文另行计算',
+  locator: '图表、章节或数据集版本未匹配',
+  page: '页码超出引用范围',
+  citation: '引文编号与来源未匹配',
+  comparison: '缺少逐篇对应的引文',
+  conditions: '需要分别核对实验条件',
+} as const;
+export type ReviewIssue = Omit<VerificationIssue, 'reason'> & { reason: keyof typeof issueLabels };
+interface ReviewSource {
+  source: EvidenceRef;
+  hit: RagSearchHit;
+  digest?: string;
+}
+interface ReviewPlan {
+  question: string;
+  items: ReviewIssue[];
+  sources: ReviewSource[];
 }
 
 export interface ChatTurn {
@@ -51,6 +80,12 @@ export interface ChatTurn {
   excerpts?: { source: EvidenceRef; text: string }[];
   notice?: string;
   scopeLabel?: string;
+  review?: ReviewPlan;
+  comparison?: {
+    total: number;
+    count: number;
+    passages: { source: EvidenceRef; title: string; text: string }[];
+  };
   check?: PaperCheck;
   readout?: DirectReadout;
   blockedNumbers: string[];
@@ -170,6 +205,7 @@ export function useResearchChat() {
       original: boolean;
     }>,
     signal: AbortSignal,
+    restricted: boolean,
     callbacks: {
       onDelta: (delta: string) => void;
       onReplace: () => void;
@@ -216,7 +252,7 @@ export function useResearchChat() {
           systemPrompt,
           fallbackText,
           evidence,
-          enableReAct: requestedScope(goal) ? false : (llmConfig.enableReAct ?? true),
+          enableReAct: restricted ? false : (llmConfig.enableReAct ?? true),
           enableThinking,
           llmConfig: hasByok ? llmConfig : undefined,
         }),
@@ -352,7 +388,24 @@ export function useResearchChat() {
     ]);
   }
 
-  async function sendGoal(rawGoal: string, source: 'composer' | 'starter') {
+  function recheck(turn: ChatTurn, issue: ReviewIssue, evidenceId: number) {
+    const plan = turn.review;
+    const pinned = plan?.sources.find((s) => s.source.evidenceId === evidenceId);
+    if (!turn.isolated || !plan || !pinned || !plan.items.includes(issue)) return;
+    const question = plan.question;
+    const prompt = [
+      '原问题「' + question + '」',
+      '单独复核 · ' + issueLabels[issue.reason] + '。',
+      '只根据本轮 [E1] 摘录能直接回答的原句并标注 [E1]。不要补全缺失的数值或跨篇推断。',
+    ].join('\n');
+    return sendGoal(prompt, 'starter', { question, pinned });
+  }
+
+  async function sendGoal(
+    rawGoal: string,
+    source: 'composer' | 'starter',
+    followUp?: { question: string; pinned: ReviewSource },
+  ) {
     const trimmed = rawGoal.trim();
     if (!trimmed || abortControllerRef.current) return;
     const t0 = nowPerfMs();
@@ -361,9 +414,35 @@ export function useResearchChat() {
     abortControllerRef.current = controller;
 
     // Compute attachment statistics locally and restrict evidence to selected documents.
-    const scope = requestedScope(trimmed);
+    const question = followUp?.question ?? trimmed;
+    const scope = followUp ? undefined : requestedScope(question);
+    const originalsOnly =
+      !!scope ||
+      /(?:仅|只|限于)[^。！？\n]{0,18}(?:原文|原件|已选论文)|only (?:the )?(?:original|selected) papers/i.test(
+        question,
+      );
+    const selected = papers.filter((p) => selectedPaperIds.includes(p.id) && !p.archived);
+    const selectedIds = originalsOnly
+      ? selected.filter((p) => p.hasBinary).map((p) => p.id)
+      : selectedPaperIds;
+    const pinned = followUp?.pinned;
+    const restricted = !!pinned || originalsOnly;
+    const comparison = !pinned && isPaperComparison(question, selectedIds);
+    const scopeLabel = pinned
+      ? '仅限上轮 E' +
+        pinned.source.evidenceId +
+        ' · ' +
+        pinned.source.label +
+        (pinned.source.original
+          ? ' · 第 ' + pinned.source.page + ' 页'
+          : copySourceNote(pinned.source))
+      : scope
+        ? scope.label + ' · 仅限已选原件'
+        : originalsOnly
+          ? '仅限已选原件'
+          : undefined;
     const csvQuery =
-      !scope &&
+      !restricted &&
       attachedCsv &&
       /csv|均值|平均|方差|标准差|延迟|统计|制图|绘图|数据表|mean|average|latency/i.test(trimmed);
     let csvAnswer = '';
@@ -403,16 +482,30 @@ export function useResearchChat() {
     }
     const { hits: candidates, trace: coverage } = csvAnswer
       ? { hits: [], trace: '' }
-      : scope
-        ? scopedEvidence(
-            scope,
-            trimmed,
-            papers.filter((p) => selectedPaperIds.includes(p.id)),
-          )
-        : searchWithCoverage(trimmed, selectedPaperIds, searchSelectedChunks);
+      : pinned
+        ? {
+            // Replay the exact authorized text, even when a page contains many
+            // other chunks. Never send a removed, deselected or replaced source.
+            hits: selected.some(
+              (p) =>
+                p.id === pinned.source.paperId &&
+                p.sha256 === pinned.digest &&
+                p.hasBinary === pinned.source.original,
+            )
+              ? [pinned.hit]
+              : [],
+            trace: '限定单条原文复核，不读取其他片段、历史回答或外部资料。',
+          }
+        : scope
+          ? scopedEvidence(scope, question, selected)
+          : searchWithCoverage(question, selectedIds, (query, limit, id) =>
+              searchSelectedChunks(query, limit, id).filter((hit) =>
+                selectedIds.includes(hit.chunk.paperId),
+              ),
+            );
     const ragHits = candidates.slice(0, 5);
     const recalled =
-      !scope && memoryEnabled && ragHits.length
+      !restricted && memoryEnabled && ragHits.length
         ? recallImmuneMemory(
             trimmed,
             antibodies.filter(
@@ -422,7 +515,7 @@ export function useResearchChat() {
             ),
           )
         : [];
-    const evidenceChunks = scope
+    const evidenceChunks = restricted
       ? ragHits.map((h) => h.chunk)
       : selectEvidence(ragHits, candidates);
     const evidence = evidenceChunks.map((c) => ({
@@ -433,7 +526,7 @@ export function useResearchChat() {
       original: papers.some((p) => p.id === c.paperId && p.hasBinary),
     }));
     const shown = new Set(ragHits.map((_, i) => i + 1));
-    const terms = focusTerms(trimmed);
+    const terms = focusTerms(question);
     const allSnippets: EvidenceRef[] = evidenceChunks.map((chunk, i) => {
       const paper = papers.find((p) => p.id === chunk.paperId);
       return {
@@ -444,28 +537,52 @@ export function useResearchChat() {
         label: paper?.arxivId || paper?.title.slice(0, 28) || chunk.paperId,
         original: !!evidence[i]?.original,
         origin: paper?.source,
-        snippet: focusLine(chunk.text, terms),
+        snippet:
+          pinned?.source.snippet ??
+          objectiveAnchor(question, chunk.text.slice(0, 1150)) ??
+          focusLine(chunk.text, terms),
       };
     });
 
     const evidenceSnippets = allSnippets.slice(0, ragHits.length);
-    const premiseClaim = extractPremiseClaims(trimmed);
+    const passages = comparison
+      ? evidenceSnippets.flatMap((source, i) =>
+          evidenceSnippets.findIndex((s) => s.paperId === source.paperId) === i
+            ? [
+                {
+                  source,
+                  title: selected.find((p) => p.id === source.paperId)?.title || source.label,
+                  text: sentenceAround(evidence[i]!.text, source.snippet),
+                },
+              ]
+            : [],
+        )
+      : [];
+    const premiseClaim = !pinned && extractPremiseClaims(question);
     const premiseAudit =
       premiseClaim && ragHits.length > 0 ? verifyClaimAgainstSources(premiseClaim, ragHits) : null;
 
+    const candidatePaper = selected.find(
+      (p) =>
+        p.id ===
+        (ragHits[0]?.chunk.paperId ?? (selectedIds.length === 1 ? selectedIds[0] : undefined)),
+    );
+    // Never scan the full document for a page-limited question. Exclude
+    // abstract-only scopes, where even the rest of the same page is private.
     const analysis =
-      csvAnswer || scope
+      csvAnswer || pinned || scope?.abstract || comparison || (scope && !ragHits.length)
         ? undefined
         : checkForQuestion(
-            papers.find(
-              (p) =>
-                p.id ===
-                (ragHits[0]?.chunk.paperId ??
-                  (selectedPaperIds.length === 1 ? selectedPaperIds[0] : undefined)),
-            ),
-            trimmed,
+            scope && candidatePaper
+              ? {
+                  ...candidatePaper,
+                  pages: candidatePaper.pages?.filter((page) => scope.pages.has(page.num)),
+                }
+              : candidatePaper,
+            question,
           );
     const conflicts = analysis?.groups.filter((g) => g.differs).length ?? 0;
+    const uncertain = analysis?.groups.some((g) => g.status === 'uncertain');
     const initialSteps: TraceStep[] = [];
     if (recalled.length > 0) {
       initialSteps.push({
@@ -479,7 +596,9 @@ export function useResearchChat() {
     initialSteps.push({
       index: initialSteps.length + 1,
       phase: 'plan',
-      title: `检索已勾选文献源（${selectedPaperIds.length} 篇 / ${selectedChunks.length} 切片）`,
+      title: restricted
+        ? '限定检索 · ' + scopeLabel
+        : `检索已勾选文献源（${selectedPaperIds.length} 篇 / ${selectedChunks.length} 切片）`,
       detail:
         ragHits.length > 0
           ? `命中 ${ragHits.length} 条原文证据（首条 ${evidence[0]?.original ? 'P.' : '片段 #'}${ragHits[0]?.chunk.pageStart ?? 1} · ${ragHits[0]?.chunk.section ?? ''}）`
@@ -562,9 +681,13 @@ export function useResearchChat() {
         : '',
       '=== 已勾选文献原文证据 ===',
       evidenceBlock,
-      scope
+      uncertain ? '原文缺少可比条件。仅分别引用原句，明确说明缺失的条件，不能断言结论矛盾。' : '',
+      comparison
+        ? '每篇论文分别写一句，每句引用该论文的 [E编号]。只回答所问主题，不抄写无关的编号、训练参数和成绩。若某篇缺少直接证据，明确说明缺口。'
+        : '',
+      restricted
         ? '回答范围仅限于' +
-          scope.label +
+          scopeLabel +
           '所列证据。若证据不足，说明缺口，不得使用外部信息或其他章节。'
         : '',
       /一句话/.test(trimmed) ? '只回答一句话，句末给出证据编号。' : '',
@@ -583,7 +706,7 @@ export function useResearchChat() {
         .replaceAll('|', '／');
     const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
     const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
-    const hasLiveLlm = !csvAnswer && (!scope || ragHits.length > 0) && (hasByok || hasCloud);
+    const hasLiveLlm = !csvAnswer && (!restricted || ragHits.length > 0) && (hasByok || hasCloud);
     // Keep local provenance in the exported answer, not in the model request.
     const evidenceTable = (target: 'request' | 'copy') =>
       [
@@ -604,11 +727,13 @@ export function useResearchChat() {
       csvAnswer ||
       (ragHits.length > 0
         ? evidenceTable(hasLiveLlm ? 'request' : 'copy')
-        : scope
-          ? '在所选原件的「' +
-            scope.label +
-            '」内未找到可用文本。请核对页码、摘要标题或导入原件。本次没有扩大检索范围，也没有请求模型。'
-          : '文献检索：已勾选的本地文献中未找到直接匹配该问题的原文证据，请在右上角切换云端模型或补充上传相关 PDF。');
+        : pinned
+          ? '原证据已取消勾选、移除或发生变化。请重新选择来源后提问。本次没有请求模型。'
+          : restricted
+            ? '在所选原件的「' +
+              (scope?.label ?? '相关原文') +
+              '」内未找到可用文本。请核对页码、摘要标题或导入原件。本次没有扩大检索范围，也没有请求模型。'
+            : '文献检索：已勾选的本地文献中未找到直接匹配该问题的原文证据，请在右上角切换云端模型或补充上传相关 PDF。');
     const withNotice = (body: string) => (premiseNotice ? `${body}\n\n${premiseNotice}` : body);
     const fallbackText = withNotice(fallbackBody);
 
@@ -621,7 +746,8 @@ export function useResearchChat() {
         detail: '只处理当前附件。未发送原始表格或问题至模型。',
       });
 
-    const readout = csvAnswer || analysis ? undefined : directReadout(trimmed, ragHits, pending);
+    const readout =
+      csvAnswer || analysis || comparison ? undefined : directReadout(question, ragHits, pending);
     const mergedSteps: TraceStep[] = [...initialSteps];
 
     // 0ms optimistic render with local grounded evidence cards immediately clickable
@@ -630,7 +756,10 @@ export function useResearchChat() {
       {
         id: turnId,
         goal: trimmed,
-        scopeLabel: scope?.label,
+        scopeLabel,
+        comparison: comparison
+          ? { total: selectedIds.length, count: passages.length, passages }
+          : undefined,
         check: analysis,
         readout,
         renderedAnswer: '',
@@ -664,6 +793,7 @@ export function useResearchChat() {
         fallbackText,
         evidence,
         controller.signal,
+        restricted,
         {
           onReplace: () => {
             delete deltaBufRef.current[turnId];
@@ -759,14 +889,56 @@ export function useResearchChat() {
           })
         : null;
     const finalBlockedNumbers = postAudit?.unverifiedNumbers ?? [];
-    const finalBlockedCitations = postAudit?.unverifiedCitations ?? [];
+    const finalBlockedCitations = [...(postAudit?.unverifiedCitations ?? [])];
+    const issues: ReviewIssue[] = [...(postAudit?.issues ?? [])];
+    if (postAudit && ragHits.length && (pinned || comparison)) {
+      const citedIds = new Set(
+        Array.from(finalFullText.matchAll(/\[E(\d+)\]/gi), (m) => Number(m[1])),
+      );
+      const citedPapers = new Set(
+        delivered.filter((ev) => citedIds.has(ev.evidenceId)).map((ev) => ev.paperId),
+      );
+      if (pinned && !citedIds.has(1)) {
+        finalBlockedCitations.push('缺少本轮 [E1] 引用');
+        issues.push({ sentence: 0, reason: 'citation', evidenceIds: [1] });
+      }
+      if (comparison && citedPapers.size < selectedIds.length) {
+        finalBlockedCitations.push('缺少逐篇对应的引文');
+        issues.push({
+          sentence: 0,
+          reason: 'comparison',
+          evidenceIds: delivered
+            .filter((ev) => !citedPapers.has(ev.paperId))
+            .map((ev) => ev.evidenceId),
+        });
+      }
+    }
+    if (postAudit && (uncertain || conflicts)) {
+      issues.push({ sentence: 0, reason: 'conditions', evidenceIds: [] });
+    }
     const finalGroundedness = postAudit?.groundednessScore ?? 0;
     const isolated =
       !!postAudit &&
       (!ragHits.length ||
         !!finalBlockedNumbers.length ||
         !!finalBlockedCitations.length ||
-        !!conflicts);
+        !!conflicts ||
+        !!uncertain);
+    const review: ReviewPlan | undefined =
+      isolated && delivered.length && issues.length
+        ? {
+            question,
+            items: issues,
+            sources: delivered.map((source, i) => ({
+              source,
+              digest: papers.find((p) => p.id === source.paperId)?.sha256,
+              hit: {
+                ...reviewed[i]!,
+                chunk: { ...reviewed[i]!.chunk, pageStart: source.page },
+              },
+            })),
+          }
+        : undefined;
     const status = stopped
       ? '已停止 · 未核验'
       : csvAnswer
@@ -774,9 +946,11 @@ export function useResearchChat() {
         : !ragHits.length
           ? '缺少本地证据'
           : isolated
-            ? conflicts
-              ? '原文数值有分歧 · 草稿已隔离'
-              : '数值、归属或引用待核 · 草稿已隔离'
+            ? uncertain
+              ? '实验条件待确认 · 草稿已隔离'
+              : conflicts
+                ? '原文数值有分歧 · 草稿已隔离'
+                : '数值、归属或引用待核 · 草稿已隔离'
             : postAudit
               ? '已比对数值和引用 · 语义待复核'
               : '原文摘录 · 未经模型归纳';
@@ -787,7 +961,15 @@ export function useResearchChat() {
           ? '草稿未通过检查，仅展示原始证据。可在审计与配置中复查原稿。\n\n' + fallbackBody
           : '未命中已勾选文献。通用回答保留在「审计与配置」的未核实草稿中，请补充来源后重试。'
         : finalFullText;
-    if (memoryEnabled && isolated && !conflicts && ragHits[0]) {
+    if (
+      memoryEnabled &&
+      isolated &&
+      !conflicts &&
+      !uncertain &&
+      !comparison &&
+      !pinned &&
+      ragHits[0]
+    ) {
       const items = [...finalBlockedNumbers, ...finalBlockedCitations];
       const scope = ragHits[0].chunk.paperId;
       const distilled = distillResearchAntibody(
@@ -818,6 +1000,7 @@ export function useResearchChat() {
               ...t,
               streaming: false,
               isolated: !!isolated,
+              review,
               stopped,
               steps: mergedSteps,
               evidenceSnippets: delivered,
@@ -835,21 +1018,23 @@ export function useResearchChat() {
               notice: isolated
                 ? !ragHits.length
                   ? '所选文献中未找到依据，请补充文献后重试。'
-                  : conflicts
-                    ? '同一指标在原文中有不同记录。请逐项打开上方数字，确认数据集、型号和统计口径。'
-                    : [
-                        finalBlockedNumbers.length
-                          ? '有 ' + finalBlockedNumbers.length + ' 项数值或归属未获支持'
-                          : '',
-                        finalBlockedCitations.length
-                          ? '有 ' + finalBlockedCitations.length + ' 处引用未匹配'
-                          : '',
-                      ]
-                        .filter(Boolean)
-                        .join('，') +
-                      '。' +
-                      (finalBlockedNumbers.length ? '请核对原句中的实验对象、数值与单位。' : '') +
-                      (finalBlockedCitations.length ? '请核对证据编号和原件页码。' : '')
+                  : uncertain
+                    ? '请核对两处记录的实验条件。原文信息不全，暂不能判断是否矛盾。'
+                    : conflicts
+                      ? '同一指标在原文中有不同记录。请逐项打开上方数字，确认数据集、型号和统计口径。'
+                      : [
+                          finalBlockedNumbers.length
+                            ? '有 ' + finalBlockedNumbers.length + ' 项数值或归属未获支持'
+                            : '',
+                          finalBlockedCitations.length
+                            ? '有 ' + finalBlockedCitations.length + ' 处引用未匹配'
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join('，') +
+                        '。' +
+                        (finalBlockedNumbers.length ? '请核对原句中的实验对象、数值与单位。' : '') +
+                        (finalBlockedCitations.length ? '请核对证据编号和原件页码。' : '')
                 : usedMode === 'deterministic' && fallbackText !== fallbackBody
                   ? fallbackText.slice(fallbackBody.length).trim()
                   : undefined,
@@ -913,6 +1098,7 @@ export function useResearchChat() {
     turns,
     streaming,
     sendGoal,
+    recheck,
     inspect,
     stop: handleStopGeneration,
     reset,

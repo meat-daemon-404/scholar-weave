@@ -28,6 +28,8 @@ import {
 } from '../lib/inspect-paper';
 import type { PaperImports } from '../lib/use-paper-imports';
 import type { Observation } from '@scholarweave/research-engine';
+import { findMeasurements, pairKey, savedSelection, type SourceLine } from '../lib/source-pair';
+import { ComparisonDetail, ScanCandidates } from './ComparisonDetail';
 import { ManualComparison } from './ManualComparison';
 import './consistency.css';
 
@@ -155,6 +157,7 @@ export function ConsistencyPanel({
   const { papers, selectedPaperIds } = useLibrary();
   const { openCitationInReader, setStudioExpanded } = useStudioUi();
   const [manual, setManual] = useState(false);
+  const [initial, setInitial] = useState<SourceLine>();
   const [scopeOpen, setScopeOpen] = useState(false);
   const [index, setIndex] = useState(0);
   const [picked, pick] = useState<number | null>(null);
@@ -224,6 +227,22 @@ export function ConsistencyPanel({
     }
   }
   const backed = paper && (!check.demo || group?.records.every((o) => !!matchPoint(paper, o)));
+  const recognized = paper?.pages?.filter((p) => p.ocrStatus === 'recognized').length ?? 0;
+  const saved =
+    check.explicit && !check.demo && !manual && paper?.pages
+      ? savedSelection(paper.pages, paper.sha256)
+      : undefined;
+  function startManual(row?: SourceLine) {
+    if (paper?.sha256 && row) {
+      try {
+        sessionStorage.setItem('sw-picked:' + paper.sha256, pairKey(paper.sha256, [row]));
+      } catch {
+        /* The first record remains available in the current view. */
+      }
+    }
+    setInitial(row);
+    setManual(true);
+  }
   const review = reviewed[index] ?? '';
   const partial = !check.demo && (check.truncated || check.total > check.scanned + check.skipped);
   const unreadable = !check.demo && !check.scanned;
@@ -239,6 +258,17 @@ export function ConsistencyPanel({
         : '';
   const note = group
     ? [
+        ...(check.demo ? ['示例定位 · 仅摘录所列位置，尚未按原件检查全文。'] : []),
+        ...(!check.demo && (partial || check.skipped)
+          ? [
+              '仅检查 ' +
+                check.scanned +
+                ' / ' +
+                check.total +
+                ' 页可提取文本' +
+                (partial ? '，部分内容未检查。' : '。'),
+            ]
+          : []),
         subject +
           ' · ' +
           (review === '实验条件不同'
@@ -267,7 +297,9 @@ export function ConsistencyPanel({
       (unit === '%' ? ' 个百分点' : unit ? ' ' + unit : group.metric === 'BLEU' ? ' BLEU' : '')
     : '';
   const summary = unreadable
-    ? '没有可检测的文本页'
+    ? recognized
+      ? '扫描件需人工复核'
+      : '没有可检测的文本页'
     : !group
       ? '自动检测未找到可配对的数值'
       : review === '实验条件不同'
@@ -275,14 +307,15 @@ export function ConsistencyPanel({
         : review === '需核对解析'
           ? '需核对解析'
           : limitation ||
-            (group.attribution
-              ? '摘要和表格出现相同数值'
-              : group.differs
-                ? difference
+            (group.differs
+              ? difference
+              : group.attribution && group.records.some((o) => o.kind === 'table')
+                ? (group.records.some((o) => o.kind === 'abstract') ? '摘要' : '正文') +
+                  '和表格出现相同数值'
                 : '所列位置的数值相同');
   const scope = check.demo
     ? backed
-      ? '示例 · 已匹配原件'
+      ? '已定位 ' + group?.records.length + ' 处 · 全文待查'
       : '示例摘录 · 非原件'
     : '已检查 ' + check.scanned + ' / ' + check.total + ' 页' + (partial ? ' · 部分文本' : '');
   return (
@@ -292,6 +325,7 @@ export function ConsistencyPanel({
       data-diff={!!group?.differs && review !== '实验条件不同' && review !== '需核对解析'}
       data-comparison={group?.status}
       data-explicit={check.explicit}
+      data-demo={check.demo}
     >
       <div className="cons-head">
         <span>
@@ -345,8 +379,11 @@ export function ConsistencyPanel({
         </div>
       )}
       <div className="cons-body">
-        {!check.demo && check.skipped > 0 && (
-          <p className="cons-coverage">已跳过 {check.skipped} 个空白或 OCR 页面</p>
+        {!check.demo && check.skipped > 0 && !unreadable && (
+          <p className="cons-coverage">
+            未自动比对 {check.skipped} 页
+            {recognized > 0 && ' · 其中 ' + recognized + ' 页可核对 OCR 候选'}
+          </p>
         )}
         <div className="cons-result">
           <h3 aria-live="polite">{summary}</h3>
@@ -354,12 +391,12 @@ export function ConsistencyPanel({
             <button
               type="button"
               className="cons-full-check"
-              aria-label={'用原件重新检测 · ' + fullCheck.total + ' 页'}
+              aria-label={'检查全部 ' + fullCheck.total + ' 页 · 用原件重新检测'}
               disabled={upload.importing}
               onClick={() => onScan(fullCheck)}
             >
               <ScanSearch size={15} />
-              用原件重新检测<span>· {fullCheck.total} 页</span>
+              检查全部 {fullCheck.total} 页
               <ArrowRight size={14} />
             </button>
           )}
@@ -367,9 +404,14 @@ export function ConsistencyPanel({
             <div className="cons-nav">
               {sibling &&
                 ((sibling.scope && sibling.scope !== group?.scope) ||
-                  (sibling.dataset && sibling.dataset !== group?.dataset)) && (
+                  (sibling.dataset && sibling.dataset !== group?.dataset) ||
+                  sibling.metric !== group?.metric) && (
                   <button type="button" className="cons-switch" onClick={() => navigate(1 - index)}>
-                    {sibling.scope !== group?.scope ? objectLabel(sibling.scope) : sibling.dataset}{' '}
+                    {sibling.scope !== group?.scope
+                      ? objectLabel(sibling.scope)
+                      : sibling.dataset !== group?.dataset
+                        ? sibling.dataset
+                        : ''}{' '}
                     {sibling.metric !== group?.metric
                       ? sibling.metric
                       : sibling.differs
@@ -409,7 +451,9 @@ export function ConsistencyPanel({
             <p className="cons-caption">
               {subject} <span>{check.title}</span>
             </p>
-            {group.attribution && <p className="cons-basis">{group.attribution}</p>}
+            {group.attribution && !(group.reason && check.explicit) && (
+              <p className="cons-basis">{group.attribution}</p>
+            )}
             {(group.reason || group.conversion) && (
               <p className="cons-basis">
                 {group.reason
@@ -453,9 +497,15 @@ export function ConsistencyPanel({
                     <small>{o.unit || o.metric}</small>
                   </strong>
                   <span className="cons-excerpt">{quote(o)}</span>
+                  {group.reason && group.records.some((r) => r.conditions?.['数据划分']) && (
+                    <span className="cons-split">
+                      数据划分 · {o.conditions?.['数据划分'] ?? '未注明'}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
+            {!check.demo && check.explicit && <ComparisonDetail key={index} group={group} />}
             {review && (
               <p className="cons-explain" role="status">
                 个人复核意见 · {review}。
@@ -488,7 +538,9 @@ export function ConsistencyPanel({
             <p className="cons-caption">{check.title}</p>
             <p className="cons-explain">
               {unreadable
-                ? '本次未能检查数值。请导入可选中文字的 PDF，或打开原件手动核对。'
+                ? recognized
+                  ? '扫描页没有可供自动比对的原生文本。请对照原始图像确认数字、单位和表头。'
+                  : '本次未能检查数值。请导入可选中文字的 PDF，或打开原件手动核对。'
                 : (check.measurements
                     ? '识别到 ' +
                       check.measurements +
@@ -500,24 +552,60 @@ export function ConsistencyPanel({
             {paper && unmatched.length > 0 && (
               <div className="cons-unmatched" aria-label="未配对的原始记录">
                 {unmatched.slice(0, 4).map((o, i) => (
-                  <button type="button" title={o.anchorLine} key={i} onClick={() => open(o, i)}>
-                    <span>第 {o.page} 页</span>
-                    <span>
-                      {[o.dataset, objectLabel(o.scope || o.variant), o.metric]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </span>
-                    <strong>
-                      {o.value}
-                      {o.unit}
-                    </strong>
-                    <ArrowUpRight size={14} />
-                  </button>
+                  <div className="unmatched-row" key={i}>
+                    <button type="button" title={o.anchorLine} onClick={() => open(o, i)}>
+                      <span>第 {o.page} 页</span>
+                      <span>
+                        {[o.dataset, objectLabel(o.scope || o.variant), o.metric]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                      <strong>
+                        {o.value}
+                        {o.unit}
+                      </strong>
+                      <ArrowUpRight size={14} />
+                    </button>
+                    {check.explicit && !manual && paper.pages && (
+                      <button
+                        className="manual-start"
+                        type="button"
+                        onClick={(e) => {
+                          const el = e.currentTarget.closest('.cons-body');
+                          const hit = findMeasurements(
+                            paper.pages?.filter((p) => p.num === o.page) ?? [],
+                            o.value,
+                          ).find((r) => r.anchorLine === o.anchorLine.trim());
+                          startManual(hit);
+                          requestAnimationFrame(() =>
+                            el
+                              ?.querySelector<HTMLInputElement>(
+                                '.manual-compare input[type=search]',
+                              )
+                              ?.focus(),
+                          );
+                        }}
+                      >
+                        <TextSearch size={15} />
+                        选入对照
+                      </button>
+                    )}
+                  </div>
                 ))}
                 {unmatched.length > 4 && <small>仅列出前 4 处，其他记录请打开原件查看。</small>}
               </div>
             )}
           </>
+        )}
+        {check.explicit && !check.demo && paper?.pages && !!recognized && (
+          <ScanCandidates
+            pages={paper.pages}
+            paperId={paper.id}
+            open={(t) => {
+              setStudioExpanded(false);
+              openCitationInReader(t);
+            }}
+          />
         )}
         <div className="cons-foot">
           {!group && paper && (
@@ -535,26 +623,33 @@ export function ConsistencyPanel({
             </button>
           )}
 
-          {paper?.pages && !check.demo && check.explicit && !!check.scanned && (
+          {paper?.pages && !check.demo && check.explicit && (!!check.scanned || !!recognized) && (
             <button
               type="button"
               className="manual-toggle"
               aria-expanded={manual}
               onClick={(e) => {
                 const button = e.currentTarget;
+                setInitial(undefined);
                 setManual(!manual);
                 if (!manual)
                   requestAnimationFrame(() => {
                     const field = button
                       .closest('.cons-body')
-                      ?.querySelector<HTMLInputElement>('.manual-compare input');
+                      ?.querySelector<HTMLInputElement>(
+                        '.manual-compare input[type=search], .manual-source',
+                      );
                     field?.focus({ preventScroll: true });
                     field?.scrollIntoView({ block: 'nearest' });
                   });
               }}
             >
               <TextSearch size={15} />
-              {manual ? '收起手动对照' : '手动对照原文'}
+              {manual
+                ? '收起手动对照'
+                : saved?.length
+                  ? '继续手动对照 · ' + saved.length + '/2'
+                  : '手动对照原文'}
             </button>
           )}
           {group && check.demo && !paper ? (
@@ -654,6 +749,8 @@ export function ConsistencyPanel({
         {manual && paper?.pages && !check.demo && (
           <ManualComparison
             key={paper.id}
+            digest={paper.sha256}
+            initial={initial}
             pages={paper.pages}
             paperId={paper.id}
             open={(target) => {
@@ -662,7 +759,8 @@ export function ConsistencyPanel({
             }}
             onQuote={
               selectedPaperIds.includes(paper.id)
-                ? (text) => onNote({ text, paperId: paper.id, digest: paper.sha256 })
+                ? (text, reviewKey) =>
+                    onNote({ text, reviewKey, paperId: paper.id, digest: paper.sha256 })
                 : undefined
             }
           />

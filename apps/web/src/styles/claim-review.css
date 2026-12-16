@@ -1,0 +1,161 @@
+.paper-coverage {
+  color: var(--ink-2);
+  margin: 8px 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.paper-coverage > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.paper-coverage button {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  text-align: left;
+  line-height: 1.55;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+}
+
+.paper-coverage button strong {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.paper-coverage strong span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.paper-coverage button small {
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.paper-coverage button > span {
+  overflow-wrap: anywhere;
+  font-family: var(--font-serif);
+  font-size: 15px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+}
+
+.paper-coverage button:hover {
+  background: var(--surface-1);
+  border-color: var(--line-strong);
+}
+
+.claim-review {
+  flex: 1 0 100%;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.claim-review summary,
+.claim-review .review-tools,
+.claim-review .repair-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.claim-review summary {
+  color: var(--accent);
+  width: fit-content;
+  min-height: 34px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.claim-review summary::-webkit-details-marker {
+  display: none;
+}
+
+.claim-review[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+
+.review-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr));
+  gap: 10px;
+  margin: 6px 0 10px;
+}
+
+.review-fields label,
+.review-fields select {
+  min-width: 0;
+  width: 100%;
+}
+
+.review-fields select {
+  display: block;
+  min-height: 38px;
+  margin-top: 4px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  padding: 4px 7px;
+  border-radius: var(--r-sm);
+  color: var(--ink);
+  text-overflow: ellipsis;
+}
+
+.claim-review .repair-source {
+  width: 100%;
+  padding: 10px;
+  min-height: 42px;
+  background: var(--bg);
+  border-radius: var(--r-sm);
+  text-align: left;
+}
+
+.claim-review .repair-source span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.repair-source:hover {
+  color: var(--accent);
+}
+
+.claim-review .review-tools {
+  margin-top: 10px;
+  gap: 8px 14px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+.review-tools small {
+  font-size: 12px;
+  margin-right: auto;
+}
+
+.review-tools button {
+  min-height: 38px;
+  color: var(--accent);
+}
+
+.review-tools button:last-child {
+  color: var(--cta-ink);
+  background: var(--cta-bg);
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: var(--r-sm);
+}

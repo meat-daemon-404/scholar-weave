@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEMO_PAPER_V7,
   getGraphPaperMetadata,
   extractPaperMetadata,
   formatAcademicCitation,
@@ -192,7 +193,16 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
         .sort((a, b) => Number(searchKey(b).includes(query)) - Number(searchKey(a).includes(query)))
     : papers;
   const all = visible.every((p) => selectedPaperIds.includes(p.id));
+  const keepVersion =
+    lastDup &&
+    papers.find((p) => p.id === lastDup.match.diff.recommendedKeepId)?.arxivId?.match(/v\d+$/)?.[0];
   const demo = papers[0]?.source === 'demo';
+  const showScope =
+    demo &&
+    !query &&
+    papers.some(
+      (p) => p.source === 'demo' && p.id === DEMO_PAPER_V7.id && selectedPaperIds.includes(p.id),
+    );
   return (
     <div className="library">
       <div className="shelf-head">
@@ -270,14 +280,15 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
                 className="rounded-lg bg-cta px-3 py-2 text-cta-ink"
                 onClick={() => void handleKeepRecommended()}
               >
-                保留推荐版本
+                保留推荐版本{keepVersion && ' ' + keepVersion}
               </button>
             </div>
           </div>
         )}
         <div className="selection-row">
           <span>
-            {query ? '匹配 ' + visible.length + ' 篇 · ' : ''}已选 {selectedPaperIds.length} 篇
+            {query ? '匹配 ' + visible.length + ' 篇 · ' : showScope ? '示例核对 v7 · ' : ''}
+            {demo ? '问答已选' : '已选'} {selectedPaperIds.length} 篇
           </span>
           {visible.length > 0 && (
             <button

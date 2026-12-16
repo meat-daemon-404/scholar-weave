@@ -26,7 +26,7 @@ test('cover evidence stays still, opens literal sources and never calls a model'
   await expect(page.getByLabel('输入科研目标或问题')).toBeInViewport();
   const measure = page.locator('blockquote mark');
   const initial = await source.boundingBox();
-  for (const item of ['28.4 BLEU', '41.8 BLEU', '3.5 days']) {
+  for (const item of ['41.8 BLEU', '28.4 BLEU', '3.5 days']) {
     await expect(measure).toHaveText(item);
     expect(Math.abs((await source.boundingBox())!.y - initial!.y)).toBeLessThan(1);
     await source.click();
@@ -59,24 +59,24 @@ test('the cover opens inline figures and keeps the excerpt in sync in split view
     if (req.method() === 'POST' && req.url().includes('/api/')) requests.push(req.url());
   });
   await page.goto('/');
-  const quote = action(page, '查看 28.4 BLEU 的示例原句');
+  const quote = action(page, '查看 41.8 BLEU 的示例原句');
   await quote.click();
   const focused = page.locator('[aria-current=location] mark');
-  await expect(focused).toContainText('28.4 BLEU');
+  await expect(focused).toContainText('41.8 BLEU');
   const back = action(page, '返回问答');
   await back.click();
   await expect(quote).toBeFocused();
   if (!isMobile) {
-    const metric = action(page, '英译法 · 41.8 BLEU');
+    const metric = action(page, '英译德 · 28.4 BLEU');
     await metric.click();
     await expect(metric).toHaveAttribute('aria-pressed', 'true');
     await metric.press('End');
     await expect(page.locator('blockquote mark')).toHaveText('3.5 days');
     await page.keyboard.press('ArrowLeft');
     await expect(metric).toBeFocused();
-    const large = action(page, '查看 41.8 BLEU 的示例原句');
+    const large = action(page, '查看 28.4 BLEU 的示例原句');
     await large.click();
-    await expect(focused).toContainText('41.8 BLEU');
+    await expect(focused).toContainText('28.4 BLEU');
     await action(page, '下一条证据').click();
     await expect(focused).toContainText('3.5 days');
     await page.keyboard.press('Escape');
@@ -89,9 +89,9 @@ test('the cover opens inline figures and keeps the excerpt in sync in split view
     await title.dispatchEvent('touchend', {
       changedTouches: [{ identifier: 1, clientX: 92, clientY: 241 }],
     });
-    await expect(page.locator('blockquote mark')).toHaveText('41.8 BLEU');
-    await action(page, '查看 41.8 BLEU 的示例原句').click();
-    await expect(focused).toContainText('41.8 BLEU');
+    await expect(page.locator('blockquote mark')).toHaveText('28.4 BLEU');
+    await action(page, '查看 28.4 BLEU 的示例原句').click();
+    await expect(focused).toContainText('28.4 BLEU');
   }
   expect(requests).toEqual([]);
 });
@@ -104,8 +104,8 @@ test('bilingual reading keeps the evidence, adjustable columns and chapter focus
   await action(page, '查看示例原文').click();
   await action(page, '双语联动').click();
   const row = page.getByRole('article').filter({ has: page.locator('.parallel-source mark') });
-  await expect(row.locator('.parallel-source mark')).toContainText('28.4 BLEU');
-  await expect(row.locator('.parallel-translation mark')).toHaveText('28.4 BLEU');
+  await expect(row.locator('.parallel-source mark')).toContainText('41.8 BLEU');
+  await expect(row.locator('.parallel-translation mark')).toHaveText('41.8 BLEU');
   await expect(row).toContainText('示例译文');
   const separator = page.getByRole('separator', { name: '调整原文与译文宽度' });
   if (isMobile) {

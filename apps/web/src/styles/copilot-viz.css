@@ -1197,3 +1197,31 @@
   background: var(--cta-bg);
   color: var(--cta-ink);
 }
+
+.draft-pair {
+  display: flex;
+  align-items: center;
+  gap: 5px 12px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ink-2);
+  padding: 6px 10px;
+  background: var(--surface-1);
+  border-radius: 10px;
+  margin: 4px 0;
+}
+.draft-pair span {
+  flex: 1 1 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draft-pair button {
+  color: var(--accent);
+  font-weight: 600;
+  min-height: 35px;
+  overflow-wrap: anywhere;
+}
+.draft-pair button:hover {
+  text-decoration: underline;
+}

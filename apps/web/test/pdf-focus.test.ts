@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import type { PdfPage, LineLocateResult } from '@scholarweave/research-engine';
-import { literalSpan, originalLine, pageBounds } from '../src/lib/pdf-focus';
+import {
+  literalSpan,
+  originalLine,
+  originalLines,
+  referenceHit,
+  pageBounds,
+} from '../src/lib/pdf-focus';
 
 const row = { str: 'A score of 28.4 BLEU was recorded.', x: 32, y: 111, w: 125, h: 10 };
 const page: PdfPage = { num: 4, text: row.str, lines: [row] };
@@ -14,6 +20,29 @@ const hit: LineLocateResult = {
 const target = { page: 4, snippet: '28.4 BLEU' };
 
 describe('matching a citation against the original PDF', () => {
+  it('requires the same consecutive reference lines on the target page and preserves each PDF box', () => {
+    const referenceLines = ['A. Apple and J. Orange.', 'Orchard studies.', 'Venue, 2019.'];
+    const target = { page: 6, snippet: referenceLines[0]!, referenceLines };
+    const lines = [referenceLines[0]!, 'Other study.', ...referenceLines, 'Next entry.'].map(
+      (str, index) => ({ ...row, str, y: 240 - index * 12 }),
+    );
+    const p = { num: 6, text: lines.map((l) => l.str).join('\n'), lines };
+    const hit = referenceHit(p, target);
+    expect(hit).toMatchObject({ lineIdx: 2, matchType: 'exact' });
+    expect(originalLines(p, hit, target)).toEqual(lines.slice(2, 5));
+    expect(referenceHit({ ...p, num: 7 }, target)).toBeNull();
+    expect(referenceHit({ ...p, lines: lines.slice(0, 4) }, target)).toBeNull();
+    expect(referenceHit({ ...p, lines: [...lines, ...lines] }, target)).toBeNull();
+    expect(referenceHit(p, { ...target, referenceLines: referenceLines.slice(1) })).toBeNull();
+    expect(originalLines({ ...p, ocrStatus: 'recognized' }, hit, target)).toEqual([]);
+    expect(
+      originalLines(
+        { ...p, lines: lines.map((l, i) => (i === 3 ? { ...l, w: undefined } : l)) },
+        hit,
+        target,
+      ),
+    ).toEqual([]);
+  });
   it('uses only a complete match on the same page and indexed line', () => {
     expect(originalLine(page, hit, target)).toEqual(row);
     expect(originalLine(page, { ...hit, matchType: 'lcs' }, target)).toBeNull();

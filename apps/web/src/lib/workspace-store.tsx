@@ -82,6 +82,8 @@ export interface ServerLlmStatus {
 }
 
 export interface CitationTarget {
+  /** Consecutive original lines supplied by the bibliography parser. */
+  referenceLines?: string[];
   /** Optional same-line context disambiguates a repeated value on one page. */
   anchorLine?: string;
   paperId: string;

@@ -10,7 +10,7 @@ import {
 import type { PageViewport, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { BookOpen, Crosshair, Maximize2, Minus, Plus, Scan, X } from 'lucide-react';
 import { pdfFallback, type PdfSource } from '../lib/use-pdf-document';
-import { pageBounds, type PaperBox, type originalLine } from '../lib/pdf-focus';
+import { pageBounds, type PaperBox, type originalLines } from '../lib/pdf-focus';
 import './pdf-original.css';
 
 // Scope horizontal keys to the magnified sheet, including when focus is on
@@ -34,30 +34,35 @@ function pan(event: KeyboardEvent, frame: HTMLDivElement | null) {
 
 function centre(frame: HTMLDivElement | null) {
   if (!frame) return;
-  const target = frame.querySelector<HTMLElement>('.pdf-line-mark');
-  if (!target) return;
+  const marks = Array.from(frame.querySelectorAll<HTMLElement>('.pdf-line-mark'), (node) =>
+    node.getBoundingClientRect(),
+  );
+  if (!marks.length) return;
   const bounds = frame.getBoundingClientRect();
-  const mark = target.getBoundingClientRect();
+  const left = Math.min(...marks.map((m) => m.left)),
+    right = Math.max(...marks.map((m) => m.right));
+  const top = Math.min(...marks.map((m) => m.top)),
+    bottom = Math.max(...marks.map((m) => m.bottom));
   frame.scrollLeft +=
-    mark.left - bounds.left - frame.clientLeft + (mark.width - frame.clientWidth) / 2;
-  frame.scrollTop +=
-    mark.top - bounds.top - frame.clientTop + (mark.height - frame.clientHeight) / 2;
+    left - bounds.left - frame.clientLeft + (right - left - frame.clientWidth) / 2;
+  frame.scrollTop += top - bounds.top - frame.clientTop + (bottom - top - frame.clientHeight) / 2;
 }
 
 function PageSheet({
   canvas,
-  box,
+  boxes,
   width,
 }: {
   canvas: RefObject<HTMLCanvasElement | null>;
-  box: PaperBox | null;
+  boxes: PaperBox[];
   width: string;
 }) {
   return (
     <div className="pdf-paper" style={{ width }}>
       <canvas ref={canvas} aria-hidden="true" />
-      {box && (
+      {boxes.map((box, index) => (
         <span
+          key={index}
           aria-hidden="true"
           className="pdf-line-mark"
           style={{
@@ -67,7 +72,7 @@ function PageSheet({
             height: box.height * 100 + '%',
           }}
         />
-      )}
+      ))}
     </div>
   );
 }
@@ -76,13 +81,13 @@ interface Props {
   source: PdfSource;
   page: number;
   title: string;
-  line: ReturnType<typeof originalLine>;
+  lines: ReturnType<typeof originalLines>;
   scale: number;
   controls?: ReactNode;
   fullPage?: boolean;
 }
 
-export function PdfOriginal({ source, page, title, line, scale, controls, fullPage }: Props) {
+export function PdfOriginal({ source, page, title, lines, scale, controls, fullPage }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const preview = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -95,7 +100,9 @@ export function PdfOriginal({ source, page, title, line, scale, controls, fullPa
   const problem =
     source && 'error' in source ? source.error : typeof render === 'string' ? render : null;
   const viewport = render && typeof render !== 'string' ? render : null;
-  const box = line && viewport ? pageBounds(line, viewport) : null;
+  const projected = viewport ? lines.map((line) => pageBounds(line, viewport)) : [];
+  const boxes = projected.every((box): box is PaperBox => box !== null) ? projected : [];
+  const box = boxes[0];
 
   useEffect(() => {
     const bitmap = canvas.current;
@@ -135,10 +142,10 @@ export function PdfOriginal({ source, page, title, line, scale, controls, fullPa
 
   // ResizeObserver also covers changes in split width and projector resolution.
   // Primitive dependencies keep unrelated renders from stealing a manual scroll.
-  const left = box?.left,
-    top = box?.top,
-    width = box?.width,
-    height = box?.height;
+  const left = box && Math.min(...boxes.map((b) => b.left)),
+    top = box && Math.min(...boxes.map((b) => b.top)),
+    width = left === undefined ? 0 : Math.max(...boxes.map((b) => b.left + b.width)) - left,
+    height = top === undefined ? 0 : Math.max(...boxes.map((b) => b.top + b.height)) - top;
   useLayoutEffect(() => {
     if (!viewport || left === undefined) return;
     const focus = () => {
@@ -160,14 +167,24 @@ export function PdfOriginal({ source, page, title, line, scale, controls, fullPa
     copy.width = original.width;
     copy.height = original.height;
     copy.getContext('2d')?.drawImage(original, 0, 0);
-    setZoom(box ? Math.min(3, Math.max(1, Math.round((0.9 / box.width) * 4) / 4)) : 1);
+    setZoom(box ? Math.min(3, Math.max(1, Math.round((0.9 / width) * 4) / 4)) : 1);
     dialog.current.showModal();
     stage.current?.focus({ preventScroll: true });
     centre(stage.current);
   }
 
-  const focusWidth = box ? Math.min(2.4, Math.max(1, 0.9 / box.width)) : 1;
-  const inlineWidth = (fullPage ? 1 : focusWidth) * scale * 100 + '%';
+  const focusWidth = box ? Math.min(2.4, Math.max(1, 0.9 / width)) : 1;
+  const pageWidth = (fullPage ? 1 : focusWidth) * scale * 100 + '%';
+  // The narrow lens also has to fit the height of a multiline citation.
+  // Its real PDF aspect ratio survives rotation and resizing.
+  const inlineWidth =
+    boxes.length > 1 && viewport && height
+      ? 'min(' +
+        pageWidth +
+        ', ' +
+        (88 * scale * viewport.width) / viewport.height / height +
+        'cqh)'
+      : pageWidth;
   const fullWidth =
     whole && viewport
       ? 'min(100%, ' + viewport.width / viewport.height + ' * 100cqh)'
@@ -176,7 +193,7 @@ export function PdfOriginal({ source, page, title, line, scale, controls, fullPa
   return (
     <div
       className="reader-canvas"
-      data-lens={!fullPage && !!line && (!render || !!box) && !problem}
+      data-lens={!fullPage && !!lines.length && (!render || !!box) && !problem}
     >
       <div className="pdf-info">
         {controls}
@@ -216,11 +233,12 @@ export function PdfOriginal({ source, page, title, line, scale, controls, fullPa
           onKeyDown={(event) => pan(event, preview.current)}
           role="region"
           className="pdf-window"
+          style={boxes.length > 1 ? { containerType: 'size' } : undefined}
           tabIndex={0}
           aria-label={'PDF 原件第 ' + page + ' 页' + (box ? '，引文所在行已高亮' : '')}
           aria-busy={!viewport}
         >
-          <PageSheet box={box} width={inlineWidth} canvas={canvas} />
+          <PageSheet boxes={boxes} width={inlineWidth} canvas={canvas} />
         </div>
       )}
       <dialog
@@ -308,9 +326,9 @@ export function PdfOriginal({ source, page, title, line, scale, controls, fullPa
           role="region"
           aria-label="放大的 PDF 原页"
         >
-          <PageSheet box={box} width={fullWidth} canvas={enlarged} />
+          <PageSheet boxes={boxes} width={fullWidth} canvas={enlarged} />
         </div>
-        {box && line && <p>{line.str}</p>}
+        {box && <p>{lines.map((l) => l.str).join(' ')}</p>}
       </dialog>
     </div>
   );

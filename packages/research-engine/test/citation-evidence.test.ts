@@ -12,6 +12,56 @@ function paper(id: string, title: string, text = '', year = 2020): GraphPaperNod
 }
 
 describe('workspace citation evidence', () => {
+  it('preserves a wrapped byline, title and last venue line without either adjacent reference', () => {
+    const lines = [
+      'June Ellis, Ada Park, Robert',
+      'Jones, Ann Mills, Delia',
+      'Stone, and Peter Garden. 2020. Field surveys for',
+      'orchard growth. In Proceedings of the Inter-',
+      'national Conference, pages 110–113.',
+    ];
+    const graph = buildCitationGraph([
+      paper(
+        'src',
+        'Survey',
+        [
+          'Body\fReferences',
+          'Tom South. 2019. Previous study.',
+          ...lines,
+          'Peter Green. 2021. Following study.',
+        ].join('\n'),
+      ),
+      { ...paper('dst', 'Field surveys for orchard growth'), authors: ['June Ellis'] },
+      { ...paper('next', 'Following study'), authors: ['Peter Green'] },
+    ]);
+    expect(graph.edges.map((e) => e.target)).toEqual(['dst', 'next']);
+    expect(graph.edges[0]!.evidence).toMatchObject({
+      page: 2,
+      anchor: lines[0],
+      referenceLines: lines,
+      corroborated: true,
+    });
+    expect(graph.edges[0]!.evidence?.snippet).toContain('Robert Jones');
+    expect(graph.unmatched.get('src')?.map((e) => e.snippet)).toEqual([
+      'Tom South. 2019. Previous study.',
+    ]);
+  });
+  it('keeps the first literal line and never paints lines on another page or in the next entry', () => {
+    const graph = buildCitationGraph([
+      paper(
+        'src',
+        'Survey',
+        'References\n[1] A. Park.\nLocal study.\fRecords, 2020.\n[2] Other study. 2021.',
+      ),
+      paper('dst', 'Local study'),
+    ]);
+    expect(graph.edges[0]?.evidence).toMatchObject({
+      anchor: '[1] A. Park.',
+      page: 1,
+      referenceLines: ['[1] A. Park.', 'Local study.'],
+      snippet: '[1] A. Park. Local study. Records, 2020.',
+    });
+  });
   it('does not treat a Future Work heading followed by completed results as a proposal', () => {
     const graph = buildCitationGraph([
       paper(

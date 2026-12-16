@@ -4,29 +4,14 @@ import type { PdfPage } from '@scholarweave/research-engine';
 import type { CitationTarget } from '../lib/workspace-store';
 import './manual-comparison.css';
 
-type Line = { page: number; anchorLine: string; snippet: string; at: number };
-function search(pages: PdfPage[], input: string) {
-  const matches: Line[] = [];
-  const query = input.trim().replace(/％/g, '%');
-  if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(query)) return matches;
-  for (const page of pages) {
-    if (page.ocrStatus || !page.text.includes(query.replace(/%$/, ''))) continue;
-    const seen = new Set<string>();
-    for (const raw of page.text.split(/\r?\n/)) {
-      const line = raw.trim();
-      if (seen.has(line)) continue;
-      seen.add(line);
-      const hit = Array.from(
-        line.matchAll(/[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:\s*[%％])?/g),
-      ).find((m) => {
-        const value = m[0].replace(/％/, '%').replace(/\s/g, '');
-        return value === query || value === query + '%';
-      });
-      if (hit) matches.push({ page: page.num, anchorLine: line, snippet: hit[0], at: hit.index! });
-    }
-  }
-  return matches;
-}
+import {
+  findMeasurements,
+  manualNote,
+  pairKey,
+  savedSelection,
+  sourceContext,
+  type SourceLine as Line,
+} from '../lib/source-pair';
 
 function excerpt(row: Line) {
   const { anchorLine, at, snippet } = row;
@@ -48,19 +33,50 @@ export function ManualComparison({
   paperId,
   open,
   onQuote,
+  digest,
+  initial,
 }: {
   pages: PdfPage[];
   paperId: string;
   open: (target: CitationTarget) => void;
-  onQuote?: (text: string) => void;
+  onQuote?: (text: string, key?: string) => void;
+  digest?: string;
+  initial?: Line;
 }) {
-  const [chosen, choose] = useState<Line[]>([]);
+  const [chosen, setChosen] = useState<Line[]>(() =>
+    initial ? [initial] : savedSelection(pages, digest),
+  );
+  const hasOcr = pages.some((p) => p.ocrStatus === 'recognized');
+  const [includeOcr, setIncludeOcr] = useState(
+    () => !!initial?.ocr || chosen.some((r) => r.ocr) || pages.every((p) => !!p.ocrStatus),
+  );
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [seen, setSeen] = useState<string[]>([]);
+  const [confirmed, confirm] = useState(false);
+  function choose(next: Line[]) {
+    setChosen(next);
+    confirm(false);
+    if (!digest) return;
+    try {
+      const key = 'sw-picked:' + digest;
+      if (next.length) sessionStorage.setItem(key, pairKey(digest, next));
+      else sessionStorage.removeItem(key);
+      setSaveFailed(false);
+    } catch {
+      setSaveFailed(true);
+    }
+  }
   const [query, setQuery] = useState('');
   const [offset, jump] = useState(0);
   const second = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const matches = useMemo(() => search(pages, query), [pages, query]);
+  const matches = useMemo(
+    () => findMeasurements(pages, query, includeOcr),
+    [pages, query, includeOcr],
+  );
   const complete = chosen.length === 2;
+  const ocrRows = chosen.filter((row) => row.ocr);
+  const canConfirm = ocrRows.every((r) => seen.includes(pairKey(paperId, [r])));
   function update(text: string) {
     setQuery(text);
     jump(0);
@@ -74,55 +90,81 @@ export function ManualComparison({
       <p>
         {complete
           ? '请核对两处的指标和条件。手动选取不计入自动检测。'
-          : '输入原文中的数字，选取两处记录。仅查找文本页，跳过 OCR 页。'}
+          : '输入原文中的数字，再选取两处记录。'}
       </p>
-      {chosen.map((row, i) => (
-        <div className="manual-picked" key={row.page + ':' + row.anchorLine}>
-          <button
-            type="button"
-            ref={i === 1 ? second : undefined}
-            className="manual-source"
-            onClick={() =>
-              open({ paperId, page: row.page, anchorLine: row.anchorLine, snippet: row.snippet })
-            }
-            aria-label={'定位第 ' + row.page + ' 页 · ' + row.snippet}
-            title={row.anchorLine}
-          >
-            <b>第 {row.page} 页</b>
-            {excerpt(row)}
-            <ArrowUpRight size={15} />
-          </button>
-          <button
-            type="button"
-            aria-label={'移除第 ' + (i + 1) + ' 处'}
-            onClick={() => {
-              choose(chosen.filter((c) => c !== row));
-              update(row.snippet.replace(/\s/g, ''));
-              requestAnimationFrame(() => input.current?.focus());
+      {saveFailed && <p role="status">本次选择仅在当前界面保留。</p>}
+      {hasOcr && !complete && (
+        <label className="manual-ocr">
+          <input
+            type="checkbox"
+            checked={includeOcr}
+            onChange={(e) => {
+              setIncludeOcr(e.target.checked);
+              jump(0);
             }}
-          >
-            <X size={16} />
-          </button>
+          />
+          包含 OCR 候选，仅供原图核对
+        </label>
+      )}
+      {chosen.map((row, i) => (
+        <div key={pairKey(paperId, [row])}>
+          <div className="manual-picked">
+            <button
+              type="button"
+              ref={i === 1 ? second : undefined}
+              className="manual-source"
+              onClick={() => {
+                if (row.ocr) setSeen([...seen, pairKey(paperId, [row])]);
+                open({ paperId, page: row.page, anchorLine: row.anchorLine, snippet: row.snippet });
+              }}
+              aria-label={'定位第 ' + row.page + ' 页 · ' + row.snippet}
+              title={row.anchorLine}
+            >
+              <b>
+                {row.ocr && 'OCR · '}第 {row.page} 页
+              </b>
+              {excerpt(row)}
+              <ArrowUpRight size={15} />
+            </button>
+            <button
+              type="button"
+              aria-label={'移除第 ' + (i + 1) + ' 处'}
+              onClick={() => {
+                choose(chosen.filter((c) => c !== row));
+                update(row.snippet.replace(/\s/g, ''));
+                requestAnimationFrame(() => input.current?.focus());
+              }}
+            >
+              <X size={16} />
+            </button>
+          </div>
+          {sourceContext(pages, row).map((ctx) => (
+            <p className="manual-context" key={ctx}>
+              {ctx}
+            </p>
+          ))}
         </div>
       ))}
+      {complete && !!ocrRows.length && (
+        <label className="manual-ocr">
+          <input
+            type="checkbox"
+            checked={confirmed}
+            disabled={!canConfirm}
+            onChange={(e) => confirm(e.target.checked)}
+          />
+          {canConfirm ? '我已逐处核对原图，按 OCR 候选摘录' : '请先点击每条 OCR 记录，打开对应原图'}
+        </label>
+      )}
       {complete ? (
         onQuote && (
           <button
             className="manual-use"
             type="button"
-            onClick={() => {
-              const lines = chosen.map((r) => {
-                const left = Math.max(0, r.at - 480);
-                const end = r.at + r.snippet.length + 480;
-                const segment =
-                  (left ? '…' : '') +
-                  r.anchorLine.slice(left, end) +
-                  (end < r.anchorLine.length ? '…' : '');
-                const literal = segment.replace(/[\\\x60*_{}[\]()<>!|~]/g, (char) => '\\' + char);
-                return '第 ' + r.page + ' 页 · ' + r.snippet + '　「' + literal + '」';
-              });
-              onQuote(['手动对照 · 未经自动核验，请复核指标和条件。', ...lines].join('\n'));
-            }}
+            disabled={!!ocrRows.length && !confirmed}
+            onClick={() =>
+              onQuote(manualNote(pages, chosen), digest ? pairKey(digest, chosen) : undefined)
+            }
           >
             <FilePenLine size={15} />
             引用手选原文到草稿
@@ -175,7 +217,9 @@ export function ManualComparison({
                       else requestAnimationFrame(() => second.current?.focus());
                     }}
                   >
-                    <b>第 {row.page} 页</b>
+                    <b>
+                      {row.ocr && 'OCR · '}第 {row.page} 页
+                    </b>
                     {excerpt(row)}
                     {selected ? '已选' : <Plus size={15} />}
                   </button>

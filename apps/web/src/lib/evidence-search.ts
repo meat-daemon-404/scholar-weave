@@ -1,7 +1,67 @@
 import type { RagSearchHit } from '@scholarweave/research-engine';
 
 type Search = (q: string, k: number, id?: string) => RagSearchHit[];
+
+const objective = {
+  ask: /训练目标|训练任务|优化目标|目标函数|training (?:tasks?|objectives?)|loss function/i,
+  query:
+    'objective objectives loss likelihood pre-training training prediction masked next-token autoregressive auto-regressive transduction 训练目标 预测 损失函数',
+  matches:
+    /(?:objective|loss function|training loss|likelihood|auto-?regressive|next[- ]token|sequence transduction|masked (?:language|lm)|sentence prediction|训练目标|预测|损失函数)/i,
+};
+
+// Prefer definitions over ablations and tables which merely mention a task.
+// Rank the literal passage, never add an inferred answer to the evidence.
+function objectiveScore(text: string) {
+  return (
+    Number(
+      /training loss|training objective|objective is|loss function|训练目标|损失函数/i.test(text),
+    ) +
+    Number(/auto-?regressive|next[- ]token|masked (?:language model|lm)|自回归|掩码/i.test(text)) +
+    Number(/sequence transduction|sentence prediction|likelihood|序列转换|预测/i.test(text)) -
+    3 * Number(/ablation|without the|prior work|消融|移除/i.test(text))
+  );
+}
+
+export function objectiveAnchor(query: string, text: string) {
+  if (!objective.ask.test(query)) return;
+  return text
+    .split(/\n+|(?<=[.!?])\s+/)
+    .find((line) =>
+      /training (?:loss|objective)|auto-?regressive|next[- ]token|masked (?:language|lm)|sentence prediction|训练目标|损失函数/i.test(
+        line,
+      ),
+    )
+    ?.trim();
+}
+
+export function isPaperComparison(query: string, ids: string[]) {
+  return (
+    ids.length > 1 &&
+    /比较|有何不同|不同论文|各篇|逐篇|对比|差异|跨文献|compare|contrast/i.test(query)
+  );
+}
+
+// Return a complete sentence when it fits, otherwise keep the original
+// matched line. Navigation always uses the literal single-line anchor.
+export function sentenceAround(text: string, snippet: string) {
+  const at = text.indexOf(snippet);
+  if (!snippet || at < 0) return snippet;
+  const start = Array.from(text.slice(0, at).matchAll(/[。！？]|[.?!](?=\s)/g)).at(-1)?.index;
+  const end = at + snippet.length;
+  const tail = text.slice(end);
+  const after = tail.search(/[。！？]|[.?!](?=\s|$)/);
+  const continuation = /[。！？.!?]$/.test(snippet)
+    ? ''
+    : after < 0
+      ? tail
+      : tail.slice(0, after + 1);
+  const quote = (text.slice(start === undefined ? 0 : start + 1, end) + continuation).trim();
+  return quote.length <= 240 ? quote : snippet;
+}
+
 const followUps = [
+  objective,
   {
     ask: /硬件|显卡|训练设备|TPU|GPU/i,
     query: 'hardware training GPU GPUs TPU TPUs',
@@ -34,15 +94,54 @@ const followUps = [
   },
 ];
 
-/** A second, local pass only where the initial evidence is missing.
+/** A second, local pass where the initial evidence is missing, or per
+ * paper for comparisons where model names can drown out the actual topic.
  * Restrict re-queries to the same library selection. Counts describe retrieval,
  * never whether the passages support the user's claim. */
 export function searchWithCoverage(query: string, ids: string[], search: Search) {
   if (!ids.length) return { hits: [], trace: '' };
   const initial = search(query, 16);
-  const compare =
-    ids.length > 1 && /比较|不同论文|各篇|对比|差异|分别|跨文献|compare|contrast/i.test(query);
+  const compare = isPaperComparison(query, ids) || (ids.length > 1 && /分别/.test(query));
   const intent = followUps.find((rule) => rule.ask.test(query));
+  if (intent && (compare || intent === objective)) {
+    const groups = ids.slice(0, 12).map((id) => {
+      const pool = new Map<string, RagSearchHit>();
+      for (const hit of [...search(intent.query, 24, id), ...initial]) {
+        if (hit.chunk.paperId !== id || pool.has(hit.chunk.id)) continue;
+        const text = hit.chunk.text.replace(/-\s*\n/g, '').replace(/\s+/g, ' ');
+        if (intent.matches.test(text)) pool.set(hit.chunk.id, hit);
+      }
+      const ranked = [...pool.values()];
+      if (intent === objective) {
+        ranked.sort(
+          (a, b) =>
+            objectiveScore(b.chunk.text.replace(/\s+/g, ' ')) -
+            objectiveScore(a.chunk.text.replace(/\s+/g, ' ')),
+        );
+      }
+      return ranked;
+    });
+    const hits: RagSearchHit[] = [];
+    for (let rank = 0; rank < 16 && hits.length < 16; rank++) {
+      for (const group of groups) {
+        const hit = group[rank];
+        if (hit && hits.length < 16) hits.push(hit);
+      }
+    }
+    if (!compare && !hits.length)
+      return { hits: initial, trace: '未检出目标词，请核对下列候选原文。' };
+    const n = new Set(hits.slice(0, 5).map((h) => h.chunk.paperId)).size;
+    return {
+      hits,
+      trace:
+        '逐篇补查，首批相关片段覆盖 ' +
+        n +
+        ' / ' +
+        ids.length +
+        ' 篇。' +
+        (n < ids.length ? '未覆盖的文献需补证，不能据此推断差异。' : '候选片段请逐篇核对。'),
+    };
+  }
   const index = new Map(initial.map((h) => [h.chunk.id, h]));
   const front: RagSearchHit[] = [];
   const trace: string[] = [];

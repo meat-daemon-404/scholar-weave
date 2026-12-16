@@ -111,6 +111,8 @@ export interface HallucinationCheckResult {
   verifiedNumbers: string[];
   unverifiedNumbers: string[];
   unverifiedCitations: string[];
+  /** Safe to display outside the audit. No generated sentence or value is included. */
+  issues?: VerificationIssue[];
   supportedSentences: number;
   totalSentences: number;
   provenance: Array<{
@@ -121,6 +123,12 @@ export interface HallucinationCheckResult {
     snippet?: string;
     supported: boolean;
   }>;
+}
+
+export interface VerificationIssue {
+  sentence: number;
+  reason: 'number' | 'assignment' | 'calculation' | 'citation' | 'page' | 'locator';
+  evidenceIds: number[];
 }
 
 export interface GroundedAnswer {
@@ -545,6 +553,62 @@ function normalizeThousands(text: string): string {
   );
 }
 
+// Page requests and generated page references use the same grammar. Ranges
+// include intervening pages, while a list explicitly selects just its members.
+const PAGE_REFERENCE =
+  /第\s*(\d+)\s*(?:页?\s*([-到至~–—、和与])\s*第?\s*(\d+)\s*)?页|\b(?:pages?\s+|pp?\.\s*)(\d+)(?:\s*(-|–|—|to|through)\s*(\d+))?(?!\d|\.\d)/gi;
+
+export function pageReferences(text: string) {
+  return Array.from(text.matchAll(PAGE_REFERENCE), (m) => {
+    const from = Number(m[1] ?? m[4]);
+    const to = Number(m[3] ?? m[6] ?? from);
+    return { label: m[0], from, to, range: !/[、和与]/.test(m[2] ?? '') };
+  });
+}
+
+// Keep locators in a separate namespace. The number in "Table 12" cannot
+// establish a measurement of 12, but an invented Table 12 must still fail.
+function withoutLocators(
+  text: string,
+  found?: (key: string, label: string) => void,
+  source = false,
+) {
+  const replace = (kind: string, id: string, label: string) => {
+    found?.(kind + ':' + id, label);
+    return ' ';
+  };
+  if (source) {
+    // A dotted section heading can be the only form present in PDF text.
+    text = text.replace(
+      /^([0-9]{1,2}(?:\.\d{1,2}){1,3})[ \t]+(?=[A-Z][a-z]{2,}(?:[ \t]+[A-Za-z-]+){0,8}[ \t]*$)/gm,
+      (label, id: string) => replace('section', id, label),
+    );
+  }
+  return text
+    .replace(PAGE_REFERENCE, ' ')
+    .replace(
+      /(?:\b(table|tab\.?|figure|fig\.?|section|sec\.?|chapter|ch\.?)|(表格?|图|§))\s*(\d+(?:\.\d+)*)(?!\d|\.\d|\s*(?:[%％]|块|张|台|天|小时|秒|[gt]pus?\b|ms\b|bleu\b))/gi,
+      (label, en: string, zh: string, id: string) => {
+        const name = en ?? zh;
+        const kind = /^(?:tab|表)/i.test(name)
+          ? 'table'
+          : /^(?:fig|图)/i.test(name)
+            ? 'figure'
+            : /^(?:ch)/i.test(name)
+              ? 'chapter'
+              : 'section';
+        return replace(kind, id, label);
+      },
+    )
+    .replace(/第\s*(\d+(?:\.\d+)*)\s*([章节])/g, (label, id: string, kind: string) =>
+      replace(kind === '章' ? 'chapter' : 'section', id, label),
+    )
+    .replace(
+      /\b(SQuAD|ImageNet|COCO|MNIST|GLUE|CIFAR-\d+)\s*(?:v(?:ersion)?\.?\s*)?(\d\.\d+)(?!\d|\.\d|\s*(?:[%％]|分(?!别|析|组|数|类|布)|块|张|台|天|小时|秒|[gt]pus?\b|ms\b|bleu\b|points?\b))/gi,
+      (label, name: string, id: string) => name + replace(name.toLowerCase(), id, label),
+    );
+}
+
 function extractSignificantNumbers(text: string): string[] {
   const matches =
     text.match(
@@ -746,16 +810,18 @@ function boundUnits(text: string, num: string): string[] {
     }
     const unit = after
       .match(
-        /^\s*(毫秒|秒|分钟|小时|天|千克|公斤|个果实|枚果实|(?:milliseconds|seconds|ms|min|s|kg|mg|km|cm|mm|g|m|gb|mb|days?|hours?|fruits?|gpu[s]?|tpu[s]?|bleu)\b|%)/i,
+        /^\s*(毫秒|秒|分钟|小时|天|千克|公斤|个果实|枚果实|(?:milliseconds|seconds|ms|min|s|kg|mg|km|cm|mm|g|m|gb|mb|days?|hours?|fruits?|gpu[s]?|tpu[s]?|bleu|f1|em)\b|%)/i,
       )?.[1]
       ?.toLowerCase();
     if (unit) units.push(UNIT_NAMES[unit] ?? unit);
-    else if (
-      /\bbleu\b(?:\s*得分|\s+score)?\s*(?:of|is|was|是否为|达到|[:=：为是])?\s*$/i.test(
-        text.slice(Math.max(0, match.index - 40), match.index),
-      )
-    )
-      units.push('bleu');
+    else {
+      const metric = text
+        .slice(Math.max(0, match.index - 40), match.index)
+        .match(
+          /\b(bleu|f1|em)\b(?:\s*得分|\s+score)?\s*(?:of|is|was|是否为|达到|[:=：为是])?\s*$/i,
+        )?.[1];
+      if (metric) units.push(metric.toLowerCase());
+    }
   }
   return units;
 }
@@ -802,9 +868,24 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
     if (!/^(?:19|20)\d\d$/.test(m[1] ?? '') && !hits.some((h) => h.chunk.text.includes(m[0])))
       badRefs.add(m[0]);
   }
-  const lines = text.split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/);
+  const lines = text
+    .replace(/\b(fig|tab|sec|ch|pp?)\.\s+(?=\d)/gi, '$1.')
+    .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/)
+    .filter((s) => s.trim())
+    .flatMap((sentence, lineIndex) => {
+      // Keep explicit local citations together with their own page/table,
+      // even when several differently cited statements share a sentence.
+      const parts = sentence.split(/(?<=\])\s*(?:[,，;；]|和|与|以及|and\b)\s*/i);
+      const assertions = parts.every((part) => /\[E\d+\b/i.test(part)) ? parts : [sentence];
+      return assertions.map((line) => ({ lineIndex, line }));
+    });
   // A heading and a paragraph are distinct spans, not a synthesized quote.
-  const spans = hits.map(({ chunk }) => [chunk.section, chunk.text].map(normalizeThousands));
+  const locators = hits.map(() => new Set<string>());
+  const spans = hits.map(({ chunk }, i) =>
+    [chunk.section, chunk.text].map((s) =>
+      normalizeThousands(withoutLocators(s, (key) => locators[i]!.add(key), true)),
+    ),
+  );
   const sources = spans.map((parts) => parts.join(' ').toLowerCase());
   const clauses = spans.map((parts) =>
     parts.flatMap((s) =>
@@ -820,10 +901,22 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
   const literals = spans.map((parts) => parts.map((s) => s.toLowerCase().replace(/\s+/g, ' ')));
   const hitIndex = (id: number) => (evidenceIds ? evidenceIds.indexOf(id) : id - 1);
   const evidence = sources.join(' ');
-  for (const line of lines) {
+  const issues: VerificationIssue[] = [];
+  for (const { lineIndex, line } of lines) {
     let eligible = hits.map((_, i) => i);
     const ids = Array.from(line.matchAll(/\[E(\d+)\b[^\]]*\]/gi));
-    const pages = Array.from(line.matchAll(/\bP\.\s*(\d+)|第\s*(\d+)\s*页/gi));
+    const pages = pageReferences(line);
+    const report = (reason: VerificationIssue['reason'], indices = eligible) => {
+      const refs = indices.map((i) => evidenceIds?.[i] ?? i + 1);
+      const previous = issues.at(-1);
+      if (
+        previous?.sentence === lineIndex + 1 &&
+        previous.reason === reason &&
+        previous.evidenceIds.join() === refs.join()
+      )
+        return;
+      issues.push({ sentence: lineIndex + 1, reason, evidenceIds: refs });
+    };
     if (ids.length) {
       eligible = [];
       for (const m of ids) {
@@ -831,14 +924,22 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
         if (hits[idx]) eligible.push(idx);
         else badRefs.add(m[0]);
       }
+      if (ids.length !== eligible.length) report('citation');
     }
     if (pages.length) {
-      const pageNums = pages.map((m) => Number(m[1] ?? m[2]));
-      for (const m of pages) {
-        if (!eligible.some((i) => hits[i]?.chunk.pageStart === Number(m[1] ?? m[2])))
-          badRefs.add(m[0]);
+      const available = new Set(eligible.map((i) => hits[i]!.chunk.pageStart).filter((p) => p > 0));
+      const pageNums = new Set<number>();
+      for (const { label, from, to, range } of pages) {
+        const matched = [...available].filter((p) =>
+          range ? p >= Math.min(from, to) && p <= Math.max(from, to) : p === from || p === to,
+        );
+        if (matched.length !== (range ? Math.abs(to - from) + 1 : new Set([from, to]).size)) {
+          badRefs.add(label);
+          report('page');
+        }
+        for (const p of matched) pageNums.add(p);
       }
-      eligible = eligible.filter((i) => pageNums.includes(hits[i]?.chunk.pageStart ?? -1));
+      eligible = eligible.filter((i) => pageNums.has(hits[i]!.chunk.pageStart));
     }
     // Numeric bibliography keys are local to a paper. A different source's
     // bibliography cannot validate a bracket next to this evidence id.
@@ -848,10 +949,19 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
       const refs = new Set(
         eligible.flatMap((i) => extractCitationBracketNumbers(hits[i]?.chunk.text ?? '')),
       );
-      for (const ref of scopedRefs)
-        if (scope.size !== 1 || !refs.has(ref)) badRefs.add('[' + ref + ']');
+      for (const ref of scopedRefs) {
+        if (scope.size !== 1 || !refs.has(ref)) {
+          badRefs.add('[' + ref + ']');
+          report('citation');
+        }
+      }
     }
-    const plain = line
+    const plain = withoutLocators(line, (key, label) => {
+      if (!eligible.some((i) => locators[i]?.has(key))) {
+        badRefs.add(label);
+        report('locator');
+      }
+    })
       .replace(/\[E(\d+)\b[^\]]*\]/gi, '[E$1]')
       .replace(/\[P\.[^\]]*\]|第\s*\d+\s*页|^\s*\d+[.)]\s+/gi, '');
     for (const { part, rest, pairs, inherited } of factClauses(plain)) {
@@ -911,11 +1021,22 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
             return anchors.every((a) => lower.includes(a.toLowerCase()));
           });
         });
-        if (!matched) unsupported.add(num);
+        if (!matched) {
+          unsupported.add(num);
+          const present = scope.some((i) => hasNumericToken(sources[i]!, sources[i]!, num));
+          report(
+            present
+              ? 'assignment'
+              : /差值|相差|差距|差异为|difference of|gap of/i.test(clause)
+                ? 'calculation'
+                : 'number',
+            scope,
+          );
+        }
       }
     }
   }
-  return { unsupported, badRefs };
+  return { unsupported, badRefs, issues };
 }
 
 export function verifyClaimAgainstSources(
@@ -929,14 +1050,23 @@ export function verifyClaimAgainstSources(
     .map((h) => `${h.chunk.chapter} ${h.chunk.section} ${h.chunk.text}`)
     .join('\n');
   const sourceLower = sourceConcat.toLowerCase();
-  const normalizedSourceLower = normalizeThousands(sourceLower);
-  const facts = trimmedAnswer.replace(/\[证据\s+\d+\s*·[^\]]*\]|\[P\.\d+\s*·[^\]]*\]/g, '');
-  const { unsupported, badRefs } = checkBoundFacts(facts, hits, opts?.evidenceIds);
+  const normalizedSourceLower = normalizeThousands(
+    withoutLocators(sourceConcat, undefined, true),
+  ).toLowerCase();
+  // Legacy local answers use decorated page labels as display metadata.
+  // The live path supplies issued evidence IDs and must check the page even
+  // when the model adds a section name to the bracket.
+  const facts = opts?.evidenceIds
+    ? trimmedAnswer
+        .replace(/\[证据\s+(\d+)\s*·\s*P\.(\d+)[^\]]*\]/gi, '[E$1] [P.$2]')
+        .replace(/\[P\.(\d+)\s*·[^\]]*\]/gi, '[P.$1]')
+    : trimmedAnswer.replace(/\[证据\s+\d+\s*·[^\]]*\]|\[P\.\d+\s*·[^\]]*\]/g, '');
+  const { unsupported, badRefs, issues } = checkBoundFacts(facts, hits, opts?.evidenceIds);
   const answerNums = Array.from(
     new Set([
       ...extractSignificantNumbers(
         normalizeThousands(
-          facts.replace(/\[(?:E\d+|P\.)[^\]]*\]|第\s*\d+\s*页|^\s*\d+[.)]\s+/gim, ''),
+          withoutLocators(facts).replace(/\[(?:E\d+|P\.)[^\]]*\]|^\s*\d+[.)]\s+/gim, ''),
         ),
       ),
       ...unsupported,
@@ -1051,6 +1181,7 @@ export function verifyClaimAgainstSources(
     verifiedNumbers,
     unverifiedNumbers,
     unverifiedCitations,
+    issues,
     supportedSentences: supportedCount,
     totalSentences: sentences.length,
     provenance,
@@ -1114,7 +1245,7 @@ export function extractPremiseClaims(goal: string): string | undefined {
     return trimmed;
   }
 
-  const scrubbed = trimmed
+  const scrubbed = withoutLocators(trimmed)
     .replace(/\b\d{4}\.\d{4,5}(?:v\d+)?\b/gi, ' ')
     .replace(/https?:\/\/\S+|10\.\d{4,9}\/\S+/gi, ' ')
     .replace(

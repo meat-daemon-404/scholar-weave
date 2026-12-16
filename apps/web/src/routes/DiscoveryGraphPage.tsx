@@ -762,8 +762,8 @@ function CitationCanvas({
                 <strong title={detail.title}>{detail.title}</strong>
                 <span>
                   {hop ? '本跳到达 · ' : ''}
-                  {detail.year || '年份未知'} · {detail.communityLabel} · 入度 {detail.inDegree} ·
-                  出度 {detail.outDegree}
+                  {detail.year || '年份未知'} · {detail.communityLabel} · 全网入度 {detail.inDegree}{' '}
+                  · 出度 {detail.outDegree}
                 </span>
               </div>
               {nodes.length > 1 && (
@@ -977,6 +977,11 @@ export function DiscoveryGraphPage() {
         : graph.nodes.filter((n) => n.community === communityFilter),
     [graph.nodes, communityFilter],
   );
+  const scopedEdges = useMemo(() => {
+    if (communityFilter === 'all') return graph.edges.length;
+    const shown = new Set(visibleNodes.map((n) => n.id));
+    return graph.edges.filter((edge) => shown.has(edge.source) && shown.has(edge.target)).length;
+  }, [graph.edges, visibleNodes, communityFilter]);
   const primaryNode = useMemo(
     () => connectedFirst(visibleNodes, graph.edges)[0],
     [visibleNodes, graph.edges],
@@ -1370,6 +1375,16 @@ export function DiscoveryGraphPage() {
         )}
         {selectedNode && (
           <>
+            {communityFilter !== 'all' && (
+              <div className="sw-net-scope">
+                <span role="status">
+                  可见 {visibleNodes.length} / {graph.nodes.length} 篇 · {scopedEdges} 条引用
+                </span>
+                <button type="button" onClick={() => filterTo('all')}>
+                  查看全网关联
+                </button>
+              </div>
+            )}
             <CitationCanvas
               key={`${showDemo}-${communityFilter}`}
               example={showDemo}
@@ -1450,7 +1465,7 @@ export function DiscoveryGraphPage() {
                     <p>文内题名 · {selectedNode.bibliographicTitle}</p>
                   )}
                 <p>
-                  入度 {selectedNode.inDegree} · 出度 {selectedNode.outDegree} · PageRank{' '}
+                  全网入度 {selectedNode.inDegree} · 出度 {selectedNode.outDegree} · PageRank{' '}
                   <strong>{selectedNode.pageRank}</strong>
                 </p>
               </div>
@@ -1580,6 +1595,7 @@ export function DiscoveryGraphPage() {
                                   paperId: item.source,
                                   page: item.entry.page,
                                   snippet: item.entry.anchor,
+                                  referenceLines: item.entry.referenceLines,
                                 })
                               }
                             >
@@ -1619,6 +1635,7 @@ export function DiscoveryGraphPage() {
                             paperId: edge.source,
                             page: evidence.page,
                             snippet: evidence.anchor,
+                            referenceLines: evidence.referenceLines,
                           })
                         }
                       >
@@ -1666,6 +1683,7 @@ export function DiscoveryGraphPage() {
                             paperId: selectedNode.id,
                             page: entry.page,
                             snippet: entry.anchor,
+                            referenceLines: entry.referenceLines,
                           })
                         }
                       >

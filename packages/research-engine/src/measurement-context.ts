@@ -1,5 +1,65 @@
 import type { Observation, MeasurementGroup } from './consistency';
 
+export const corpusName =
+  /\b(?:ag[- ]?news|yelp|sst[- ]?2|imdb|cifar[- ]?\d+|imagenet(?:[- ]?\d+)?|mnist|squad(?:\s*v?\d\.\d)?|glue|coco(?:\s*20\d\d)?)\b/gi;
+export const namedModel =
+  /\b(?:ResNet|BERT|RoBERTa|GPT|ViT|T5|LSTM|CNN)(?:[- ]?(?:base|large|\d+))?\b/gi;
+
+const device =
+  /\b(?:cpus?|gpus?|tpus?|(?:NVIDIA (?:[A-Z]\d{2,4}|RTX\s*\d+)|[AHV]\d00|T4|L4|RTX\s*\d+)(?: GPUs?)?|(?:smart)?phones?|tablets?|laptops?|desktops?|workstations?)\b|手机|平板(?:电脑)?|笔记本(?:电脑)?|台式机|工作站/i;
+const aggregationRule = /\b(?:micro|macro|weighted|samples averaged)\b|宏平均|微平均|加权平均/i;
+const splitRule =
+  /\b(?:train(?:ing)?|validation|dev|test(?:ing)?)\b(?=[ -]+(?:set|data|split|accuracy|precision|recall|macro|micro|F1|AUC|sample|queries|cohort))|训练集|测试集|验证集/i;
+// Papers often omit "set" after a benchmark name. Require a proper name
+// and a split at the end of a phrase, not just any occurrence of "test".
+const shortSplit =
+  /\b(?:[Oo]n|[Ii]n|[Ff]or|[Uu]sing|[Ff]rom|[Ww]ith) (?:the )?([A-Z][\w-]+(?: [A-Z][\w-]+){0,2}) (test|train|dev|validation)(?=$|[.,;:!?]|\s+(?:for|is|was|at|using|with)\b)/;
+const regionRule =
+  /(?:[东西南北中]部?|[A-Z])区(?=和|与|或|、|及|的|留出|测试|样本|数据|[，。])|\b(?:east|west|north|south|central)(?:ern)? (?:region|district|site)\b/i;
+
+// Preserve a named test set even when it isn't a catalogued benchmark.
+// Bare "the test set" and "该测试集" supply only the split, not a name.
+function splitName(text: string) {
+  const chinese = text.match(
+    /(?:^|在|于|[，。])((?:(?![在于该的])\p{Script=Han}){1,10}?)(?:测试|训练|验证)集/u,
+  )?.[1];
+  if (chinese && !/^(?:同一|此|上述|独立|留出|全部|完整|整个|该)$/.test(chinese)) return chinese;
+  const english = text
+    .match(
+      /(?:\b(?:on|in|for|using|from|with) |^)(?:the |an? )?([a-z][\w-]*(?: [a-z][\w-]*){0,2}) (?:test|training|validation|dev) (?:set|split|data|cohort|queries|recall|accuracy|precision)\b/i,
+    )?.[1]
+    ?.toLowerCase();
+  if (
+    english &&
+    !/\b(?:on|a|an|the|using|our|this|same|entire|full|held-out|in|for|with|and|of)\b/.test(english)
+  )
+    return english;
+}
+
+// Match a season in a time or collection phrase. "Fall prevention" and
+// proper names containing a season are not evidence of a sampling period.
+function samplingSeason(text: string) {
+  const chinese = text.match(
+    /([春夏秋冬])(?:季|天)(?=采集|采样|调查|样本|观测|抽样|的|[，。])/,
+  )?.[1];
+  if (chinese) return chinese + '季';
+  const season =
+    text.match(
+      /\b(spring|summer|autumn|fall|winter) (?:survey|campaign|visit|wave|sampling|samples?|collection|observations?|cohort)\b/i,
+    )?.[1] ??
+    text.match(
+      /\b(?:in|during) (?:the )?(spring|summer|autumn|fall|winter)\b(?=$|[.,;:]|\s+\d{4}\b)/i,
+    )?.[1];
+  const labels: Record<string, string> = {
+    spring: '春季',
+    summer: '夏季',
+    autumn: '秋季',
+    fall: '秋季',
+    winter: '冬季',
+  };
+  return season && labels[season.toLowerCase()];
+}
+
 // Only compare qualifiers actually present in the claim. Absence is unknown,
 // not a default value (e.g. a missing batch size is not a batch size of 1).
 export function conditions(text: string) {
@@ -10,7 +70,7 @@ export function conditions(text: string) {
   };
   capture(
     '统计口径',
-    /\b(?:mean|average|median|p\d{1,2}(?:\.\d+)?|(?:\d+)(?:st|nd|rd|th) percentile|best|worst|maximum|minimum|min|max|peak)\b|(?<!宏|微|加权)平均值?|均值|中位数|最佳|最优|最大值|最小值/i,
+    /\b(?:mean|average|median|p\d{1,2}(?:\.\d+)?|(?:\d+)(?:st|nd|rd|th) percentile|best(?! (?:previously|prior|existing) )|worst|maximum|minimum|min|max|peak)\b|(?<!宏|微|加权)平均值?|均值|中位数|最佳|最优|最大值|最小值/i,
   );
   if (/^(?:平均值?|均值|average)$/.test(fields['统计口径'] ?? '')) fields['统计口径'] = 'mean';
   if (fields['统计口径'] === '中位数') fields['统计口径'] = 'median';
@@ -18,19 +78,37 @@ export function conditions(text: string) {
     /(?:第\s*)?(\d{1,2}(?:\.\d+)?)\s*(?:百分位|(?:st|nd|rd|th) percentile)/i,
   );
   if (percentile) fields['统计口径'] = 'p' + percentile[1];
-  capture('聚合方式', /\b(?:micro|macro|weighted|samples averaged)\b|宏平均|微平均|加权平均/i);
+  capture('聚合方式', aggregationRule);
+  // An unqualified AUC carries no evidence of the curve family.
+  if (/\b(?:ROC[- ]?AUC|AUC[- ]?ROC|AUROC)\b/i.test(text)) fields['曲线类型'] = 'ROC';
+  else if (/\b(?:PR[- ]?AUC|AUC[- ]?PR|AUPRC?)\b/i.test(text)) fields['曲线类型'] = 'PR';
+  capture('设备', device);
+  capture('地区', regionRule);
   capture(
-    '设备',
-    /\b(?:cpus?|gpus?|tpus?|NVIDIA (?:[A-Z]\d{2,4}|RTX\s*\d+)|[AHV]\d00|T4|L4|RTX\s*\d+)\b/i,
+    '调查轮次',
+    /\b(baseline|follow[- ]?up|initial|final|first|second|third) (?:survey|visit|assessment|wave|cohort)\b|(?:基线|初次|随访|复访|第[一二三四五\d]+轮)调查/i,
   );
+  const season = samplingSeason(text);
+  if (season) fields['采样季节'] = season;
+  capture(
+    '统计层级',
+    /(?:实体|字符|词|句子?|文档|事件|片段|样本)级|\b(?:entity|token|word|sentence|document)[- ]level\b/i,
+  );
+  if (/\bwarm cache\b|\bcache (?:is )?warm\b|热缓存|缓存预热后/i.test(text)) fields['缓存'] = '热';
+  else if (/\bcold cache\b|\bcache (?:is )?cold\b|冷缓存|缓存预热前/i.test(text))
+    fields['缓存'] = '冷';
   if (fields['设备'])
     fields['设备'] = fields['设备']
       .toUpperCase()
       .replace(/^NVIDIA /, '')
+      .replace(/ GPUS?$/, '')
       .replace(/^((?:C|G|T)PU)S$/, '$1');
   capture('批大小', /(?:\bbatch(?:[ _-]?size)?|批大小|批次大小)\s*(?:of|is|为|=|:|：)?\s*(\d+)/i);
   if (/\bbatch(?:[ _-]?size)?\s+(?:(?:of|is)\s+)?one\b/i.test(text)) fields['批大小'] = '1';
-  capture('阈值', /(?:\b(?:cutoff|threshold)\b|阈值)\s*(?:of|is|为|=|:|：)?\s*(\d*\.?\d+%?)/i);
+  capture(
+    '阈值',
+    /(?:\b(?:cutoff|threshold)\b|阈值)\s*(?:of|is|was|(?:was )?set (?:at|to)|设(?:置)?为|调(?:整)?(?:为|至)|(?:降|升|提高|降低)至|为|=|:|：)?\s*(\d*\.?\d+%?)/i,
+  );
   const threshold = fields['阈值'];
   if (threshold)
     fields['阈值'] = String(parseFloat(threshold) / (threshold.endsWith('%') ? 100 : 1));
@@ -68,7 +146,7 @@ export function conditions(text: string) {
   }
   capture(
     '算法',
-    /随机森林|线性判别分析|支持向量机|逻辑回归|决策树|朴素贝叶斯|\b(?:random forest|linear discriminant analysis|support vector machine|logistic regression|decision tree|naive bayes)\b/i,
+    /随机森林|线性判别分析|支持向量机|逻辑回归|决策树|朴素贝叶斯|梯度提升|线性分类器|\b(?:random forest|linear discriminant analysis|support vector machine|logistic (?:regression|model)|decision tree|naive bayes|gradient boosting|linear classifier)\b/i,
   );
   // Collection and training settings describe distinct populations, even
   // when neither the benchmark name nor its test split changes.
@@ -103,11 +181,11 @@ export function conditions(text: string) {
     /\b(?:control|intervention|treatment|placebo|experimental|adult|child|pediatric|female|male)\s+(?:group|cohort|arm|participants?)\b|对照组|实验组|干预组|成人组|儿童组/i,
   );
   capture('年份', /(?:\b(?:in|during|for|year)\s+|于)((?:19|20)\d{2})\b/i);
-  capture(
-    '数据划分',
-    /\b(?:train(?:ing)?|validation|dev|test(?:ing)?)\b(?=[ -]+(?:set|data|split|accuracy|precision|recall|macro|micro|F1|AUC|sample))|训练集|测试集|验证集/i,
-  );
-  const split = fields['数据划分'];
+  capture('数据划分', splitRule);
+  const abbreviated = !fields['数据划分'] && text.match(shortSplit);
+  const split = fields['数据划分'] || (abbreviated && abbreviated[2]);
+  const name = abbreviated ? abbreviated[1]?.toLowerCase() : split && splitName(text);
+  if (name) fields['评测集'] = name;
   if (split)
     fields['数据划分'] = /train|训练/i.test(split)
       ? '训练集'
@@ -122,12 +200,153 @@ export function conditions(text: string) {
   return fields;
 }
 
+// A list describes candidates, not a choice. A subsequent explicit choice
+// can resolve that dimension (e.g. "both CPU and GPU. On GPU, latency ...").
+function unresolved(
+  text: string,
+  selected: Record<string, string>,
+  modelNamed: boolean,
+  datasetNamed: boolean,
+) {
+  const multiple = (rule: RegExp) =>
+    new Set(Array.from(text.matchAll(new RegExp(rule, 'gi')), (m) => m[0].toLowerCase())).size > 1;
+  if (!selected['设备'] && multiple(device)) return '设备';
+  if (!selected['聚合方式'] && multiple(aggregationRule)) return '聚合方式';
+  if (!selected['地区'] && multiple(regionRule)) return '地区';
+  if (
+    !selected['数据划分'] &&
+    (multiple(splitRule) ||
+      /\b(?:training|train|validation|dev|test) and (?:training|train|validation|dev|test) (?:sets?|splits?)\b/i.test(
+        text,
+      ))
+  )
+    return '数据划分';
+  if (
+    !selected['检索范围'] &&
+    /不同(?:候选|检索|列表)|\b(?:various|several|different) (?:cutoffs|list lengths|values of k)\b/i.test(
+      text,
+    )
+  )
+    return '检索范围';
+  if (
+    !selected['批大小'] &&
+    /不同批大小|\bbatch sizes?\s+(?:of )?\d+\s+(?:and|or)\s+\d+/i.test(text)
+  )
+    return '批大小';
+  if (
+    !selected['阈值'] &&
+    /不同阈值|\bthresholds?\s+(?:of )?[\d.]+\s+(?:and|or)\s+[\d.]+/i.test(text)
+  )
+    return '阈值';
+  if (
+    !datasetNamed &&
+    !selected['评测集'] &&
+    (multiple(corpusName) ||
+      /\b(?:separate|different|multiple|two|three) (?:test )?(?:sets|datasets|corpora|sites|populations)\b|(?:不同|多个|两[个组种])(?:测试集|数据集|语料|地区)|分别在.{1,50}(?:和|与|、)/i.test(
+        text,
+      ))
+  )
+    return '数据集或实验分组';
+  if (
+    !modelNamed &&
+    !selected['算法'] &&
+    !selected['推理方式'] &&
+    (multiple(namedModel) ||
+      /\b(?:compared?|comparing)\s+.{1,90}\s+(?:with|to|and)\s+.{1,60}(?:model|classifier|network|transformer|system|detector|encoder)\b/i.test(
+        text,
+      ) ||
+      /\b(?:models?|methods?|groups?|classifiers?|detectors?) [A-Z]\d*\s+(?:and|or|vs\.?)\s+(?:(?:model|method|group|classifier|detector) )?[A-Z]\d*\b/i.test(
+        text,
+      ) ||
+      /(?:模型|方法|组别)\s*[A-Z0-9]+\s*(?:和|与|、)\s*(?:模型|方法|组别)?\s*[A-Z0-9]+|\b(?:both|several|two|multiple|different) (?:models|classifiers|methods|systems)\b|(?:比较|对比|评估).{0,35}(?:分类器|模型|算法)(?:和|与|、).{1,35}(?:分类器|模型|算法)/i.test(
+        text,
+      ))
+  )
+    return '模型或方法';
+  return '';
+}
+
+/** Only carry explicit experiment setup across one sentence in one paragraph.
+ * Training devices, incidental numbers and unrelated descriptive prose must
+ * not silently become conditions of the next reported measurement. */
+export function claimContext(
+  sentence: string,
+  previous: string,
+  metric: string,
+  modelNamed: boolean,
+  datasetNamed: boolean,
+) {
+  const fields = conditions(sentence);
+  const current = unresolved(sentence, {}, false, false);
+  const prior = previous && unresolved(previous, fields, modelNamed, datasetNamed);
+  const ambiguous = current || prior;
+  if (ambiguous) {
+    delete fields[ambiguous];
+    const unresolvedModel = ambiguous === '模型或方法';
+    const unresolvedDataset = ambiguous === '数据集或实验分组';
+    if (unresolvedModel) delete fields['算法'];
+    if (unresolvedDataset) delete fields['评测集'];
+    return {
+      fields,
+      antecedent: prior ? previous : '',
+      unresolvedModel,
+      unresolvedDataset,
+      ambiguity: '存在多个候选' + ambiguous + '，数值归属未注明',
+    };
+  }
+  if (!previous) return { fields, antecedent: '' };
+  const setup = conditions(previous);
+  const keys = [
+    '数据划分',
+    '评测集',
+    '聚合方式',
+    '阈值',
+    '检索范围',
+    '算法',
+    '地区',
+    '数据子集',
+    '采集时段',
+    '验证方案',
+    '数据增强',
+  ];
+  if (metric === '延迟' && !/\btrain(?:ing|ed)?\b|训练/i.test(previous))
+    keys.push('设备', '批大小', '缓存', '执行位置');
+  const referencesSetup =
+    /\b(?:evaluat\w*|assess\w*|tested|measured|deploy\w*|benchmark\w*|set|using|used|ran|configured|validation|test|split)\b|评估|评测|验证|测试|采用|部署|设为|测量|运行|使用/i.test(
+      previous,
+    ) ||
+    /\b(?:its|the (?:same )?(?:model|system|classifier))\b|该(?:模型|方法|系统|分类器|测试集)|同一/i.test(
+      sentence,
+    );
+  if (!referencesSetup && !setup['缓存'] && !setup['算法']) return { fields, antecedent: '' };
+  const splitChanged = fields['数据划分'] && fields['数据划分'] !== setup['数据划分'];
+  for (const key of keys) {
+    if (key === '评测集' && splitChanged) continue;
+    if (!fields[key] && setup[key]) fields[key] = setup[key]!;
+  }
+  return { fields, antecedent: previous };
+}
+
 export function numericValue(value: string) {
   return Number(value.replaceAll(',', ''));
 }
 
+function timeInMs(unit: string) {
+  if (/^(?:ms(?:ecs?)?|milliseconds?|毫秒)$/i.test(unit)) return 1;
+  if (/^(?:s(?:ecs?)?|seconds?|秒钟?)$/i.test(unit)) return 1000;
+  if (/^(?:[uμµ]s(?:ecs?)?|microseconds?|微秒)$/i.test(unit)) return 0.001;
+  if (/^(?:minutes?|分钟)$/i.test(unit)) return 60000;
+  return undefined;
+}
+
 function decide(group: MeasurementGroup) {
   const { records, metric } = group;
+  const ambiguity = [...new Set(records.map((r) => r.ambiguity).filter(Boolean))];
+  if (ambiguity.length) {
+    group.status = 'uncertain';
+    group.reason = ambiguity.join('、');
+    return;
+  }
   const keys = new Set(records.flatMap((r) => Object.keys(r.conditions ?? {})));
   const differences: string[] = [],
     unknown: string[] = [];
@@ -144,24 +363,34 @@ function decide(group: MeasurementGroup) {
     group.reason = [...differences, ...unknown].join('、');
     return;
   }
+  const percent = /^(?:%|％|per\s?cent)$/i;
+  const rate = /^(?:准确率|召回率|精确率|F1|AUC)$/.test(metric);
   const units = new Set(records.map((r) => r.unit));
   const mixed = units.size > 1;
   let values = records.map((r) => numericValue(r.value));
   let unit = records[0]!.unit;
+  if (
+    (metric === '延迟' && records.some((r) => !timeInMs(r.unit))) ||
+    (rate &&
+      (records.some((r) => r.unit && !percent.test(r.unit)) ||
+        (records.some((r, i) => !r.unit && values[i]! > 0 && values[i]! < 1) &&
+          records.some((r, i) => !r.unit && values[i]! > 1))))
+  ) {
+    group.status = 'uncertain';
+    group.reason = '单位或比例口径未明确';
+    return;
+  }
   if (mixed) {
-    if (metric === '延迟' && records.every((r) => /^(?:ms|s|毫秒|秒)$/i.test(r.unit))) {
+    if (metric === '延迟') {
       unit = 'ms';
-      values = values.map((v, i) =>
-        /^(?:s|秒)$/i.test(records[i]!.unit) ? Number((v * 1000).toPrecision(14)) : v,
-      );
+      values = values.map((v, i) => Number((v * timeInMs(records[i]!.unit)!).toPrecision(14)));
     } else if (
-      /^(?:准确率|召回率|精确率|F1|AUC)$/.test(metric) &&
-      units.has('%') &&
-      records.every((r, i) => r.unit === '%' || (!r.unit && values[i]! > 0 && values[i]! < 1))
+      rate &&
+      records.every((r, i) => percent.test(r.unit) || (!r.unit && values[i]! > 0 && values[i]! < 1))
     ) {
       unit = '%';
       values = values.map((v, i) =>
-        records[i]!.unit === '%' ? v : Number((v * 100).toPrecision(14)),
+        percent.test(records[i]!.unit) ? v : Number((v * 100).toPrecision(14)),
       );
     } else {
       group.status = 'uncertain';
@@ -182,22 +411,41 @@ function decide(group: MeasurementGroup) {
 export function compareRecords(base: MeasurementGroup): MeasurementGroup[] {
   const byContext = new Map<string, Observation[]>();
   for (const row of base.records) {
-    const context = JSON.stringify(row.conditions ?? {});
+    const context = JSON.stringify([Object.entries(row.conditions ?? {}).sort(), row.ambiguity]);
     if (!byContext.has(context)) byContext.set(context, []);
     byContext.get(context)!.push(row);
   }
   const result: MeasurementGroup[] = [];
   function append(records: Observation[]) {
-    const origins = new Set(
-      records.map((r) => [r.kind, r.location, r.page, r.paragraph].join('/')),
-    );
+    const origins = new Map<string, Set<string>>();
+    for (const row of records) {
+      const key = JSON.stringify([row.kind, row.location, row.page, row.paragraph]);
+      const values = origins.get(key) ?? new Set<string>();
+      values.add(numericValue(row.value) + row.unit);
+      origins.set(key, values);
+    }
     if (records.length > 1 && origins.size < 2) return;
     const group = { ...base, records };
-    if (records.length > 1) decide(group);
+    if (records.length > 1) {
+      decide(group);
+      if (group.differs && [...origins.values()].some((values) => values.size > 1)) {
+        result.push({
+          ...base,
+          records,
+          differs: false,
+          status: 'uncertain',
+          reason: '同一段落或表格包含多个候选值，无法确定数值归属',
+        });
+        return;
+      }
+    }
     result.push(group);
   }
   if (byContext.size > 1)
     for (const records of byContext.values()) if (records.length > 1) append(records);
   append(base.records);
+  if (!result.length) {
+    for (const row of base.records) result.push({ ...base, records: [row] });
+  }
   return result;
 }

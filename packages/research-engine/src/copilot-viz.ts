@@ -644,8 +644,7 @@ function renderTikz(
   const axisLabel = x ?? dataset.labelColumn;
   const labels = dataset.rows.map((row) => `{${escapeLatex(String(row[dataset.labelColumn]))}}`);
   const style = kind === 'bar' ? 'ybar,bar width=12pt,' : '';
-  const marks =
-    kind === 'scatter' ? 'only marks,mark=*' : kind === 'line' ? 'mark=*,thick' : 'fill=swSeries0';
+  const marks = kind === 'scatter' ? 'only marks,mark=*' : 'mark=*,thick';
   const fit = plan
     ? plan.regression
     : kind === 'scatter' && x
@@ -673,7 +672,16 @@ function renderTikz(
         ]),
     '  ymajorgrids=true, grid style=dashed, width=0.92\\linewidth, height=6.5cm',
     ']',
-    `\\addplot[color=swSeries0,${marks}] coordinates { ${coords} };`,
+    // Draw one series per palette slot. Explicit zero shift keeps every
+    // column centered on the same tick as in the on-screen figure.
+    ...(kind === 'bar'
+      ? palette.slice(0, dataset.rows.length).map((_, i) => {
+          const points: string[] = [];
+          for (let k = i; k < dataset.rows.length; k += palette.length)
+            points.push(`(${k + 1},${dataset.rows[k]![y]})`);
+          return `\\addplot[bar shift=0pt,draw=swSeries${i},fill=swSeries${i}] coordinates { ${points.join(' ')} };`;
+        })
+      : [`\\addplot[color=swSeries0,${marks}] coordinates { ${coords} };`]),
     ...(trend ? [`\\addplot[no markers,dashed,color=swSeries0] coordinates { ${trend} };`] : []),
     '\\end{axis}',
     '\\end{tikzpicture}',
@@ -883,8 +891,8 @@ export function describeVizChart(
     const limitsZh = explicit ? '最小值 ' + stat.min + '，最大值 ' + stat.max : '区间 ' + range;
     const limitsEn = explicit ? 'min=' + stat.min + ', max=' + stat.max : 'range ' + range;
     const metricLabel = explicit && /^latency[_ -]?ms$/i.test(y) ? '时延（ms，原列 ' + y + '）' : y;
-    captionZh = `图注：${metricLabel} 随 ${xDescription} 的观测结果（n=${stat.count}，均值=${stat.mean}，标准差=${stat.std}，${limitsZh}）。`;
-    captionEn = `Figure: Observed ${y} by ${xDescription} (n=${stat.count}, mean=${stat.mean}, SD=${stat.std}, ${limitsEn}).`;
+    captionZh = `图注：${metricLabel} 随 ${xDescription} 的观测结果（n=${stat.count}，均值=${stat.mean}，总体标准差=${stat.std}，${limitsZh}）。`;
+    captionEn = `Figure: Observed ${y} by ${xDescription} (n=${stat.count}, mean=${stat.mean}, population SD=${stat.std}, ${limitsEn}).`;
     if (direction !== 'neutral') {
       const best = direction === 'lower' ? stat.min : stat.max;
       const labels = dataset.rows

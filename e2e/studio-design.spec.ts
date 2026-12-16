@@ -26,7 +26,7 @@ test('reader keeps the selected passage, type settings and keyboard focus across
     });
   const paperColor = () => sheet.evaluate((node) => getComputedStyle(node).backgroundColor);
   await open.press('Enter');
-  await expect(current).toContainText('28.4 BLEU');
+  await expect(current).toContainText('41.8 BLEU');
   const initial = await measure();
   const color = await paperColor();
   await setup.click();

@@ -923,15 +923,6 @@
   .proof-strip blockquote {
     font-size: 15px;
   }
-  .proof-actions .proof-read svg {
-    display: block;
-  }
-  .research-cover[data-compact='false'] .proof-read span {
-    display: none;
-  }
-  .research-cover[data-compact='false'] .proof-read {
-    width: 38px;
-  }
   .proof-actions button {
     gap: 2px;
   }
@@ -965,9 +956,6 @@
   .cover-points button {
     width: 46px;
     font-size: 11px;
-  }
-  .research-cover[data-compact='false'] .proof-read {
-    width: 32px;
   }
   .research-cover[data-compact='true'] .proof-read {
     width: auto;
@@ -1006,13 +994,59 @@
   }
 }
 
-@container (min-width: 352px) and (max-width: 460px) {
-  .research-cover[data-compact='false'] .proof-strip .proof-label {
-    display: inline-block;
-    font-size: 11px;
-    margin-left: 4px;
+.proof-strip .proof-locations {
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.proof-locations span:not(:first-child) {
+  margin-inline-start: 12px;
+}
+.proof-locations b,
+.proof-locations mark {
+  font-size: 15px;
+}
+@container (max-width: 460px) {
+  .research-cover[data-compact='false'] .proof-read span {
+    display: inline;
   }
-  .research-cover[data-compact='false'] .proof-switch > button {
-    width: 32px;
+  .research-cover[data-compact='false'] .proof-read svg {
+    display: none;
+  }
+  .research-cover[data-compact='false'] .proof-read {
+    width: 46px;
+  }
+  .proof-strip .proof-locations {
+    font-size: 13px;
+  }
+}
+@container (max-width: 360px) {
+  .proof-actions .cover-original svg {
+    display: none;
+  }
+  .proof-strip .proof-locations mark {
+    font-size: 13px;
+  }
+}
+
+/* A narrow handset still needs room for both source actions and the score. */
+@container (max-width: 348px) {
+  .research-cover[data-compact='false'] .proof-strip {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 2px 6px 4px;
+  }
+  .research-cover[data-compact='false'] .proof-switch {
+    justify-content: space-between;
+  }
+  .research-cover[data-compact='false'] .proof-actions {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--line);
+  }
+  .research-cover[data-compact='false'] .proof-actions button {
+    flex: 1;
+    gap: 5px;
+  }
+  .research-cover[data-compact='false'] .proof-actions svg {
+    display: block;
   }
 }

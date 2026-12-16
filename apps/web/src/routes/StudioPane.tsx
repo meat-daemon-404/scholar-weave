@@ -95,7 +95,7 @@ function VisitedTool({
 }
 
 interface ReaderOrigin {
-  tool: 'graph' | 'dedup';
+  tool: 'graph' | 'dedup' | 'viz';
   label: string;
   button: HTMLButtonElement;
   expanded: boolean;
@@ -174,7 +174,10 @@ export function StudioPane({ note, attachedCsv, setAttachedCsv, setInput }: Stud
       hidden={!studioTab}
       data-expanded={studioExpanded}
       onClick={(event) => {
-        if ((studioTab !== 'dedup' && studioTab !== 'graph') || !(event.target instanceof Element))
+        if (
+          (studioTab !== 'dedup' && studioTab !== 'graph' && studioTab !== 'viz') ||
+          !(event.target instanceof Element)
+        )
           return;
         const button = event.target.closest<HTMLButtonElement>('button[data-reader-return]');
         if (!button?.dataset.readerReturn) return;

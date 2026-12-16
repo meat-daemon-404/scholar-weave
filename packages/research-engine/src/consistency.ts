@@ -1,8 +1,17 @@
 import { benchmarkLinks } from './benchmark-records';
-import { compareRecords, conditions, numericValue } from './measurement-context';
+import {
+  claimContext,
+  compareRecords,
+  conditions,
+  corpusName,
+  namedModel,
+  numericValue,
+} from './measurement-context';
 import type { PdfPage } from './pdf-dedup';
 
 export interface Observation {
+  /** More than one plausible experiment owns this value. Never normalize it. */
+  ambiguity?: string;
   conditions?: Record<string, string>;
   paragraph?: number;
   tablePosition?: string;
@@ -84,9 +93,7 @@ function datasetOf(text: string) {
   if (speech) return 'IWSLT 20' + speech[1];
   const year = text.match(/\b(?:wmt|newstest)\s*[-’']?\s*(?:20)?(\d{2})\b/i);
   if (year) return 'WMT 20' + year[1];
-  const corpus = text.match(
-    /\b(?:ag[- ]?news|yelp|sst[- ]?2|imdb|cifar[- ]?\d+|imagenet(?:[- ]?\d+)?|mnist|squad(?:\s*v?\d\.\d)?|glue|coco(?:\s*20\d\d)?)\b/i,
-  );
+  const corpus = text.match(corpusName);
   if (corpus) return corpus[0].toUpperCase().replace(/[- ]/g, '');
   const named = text.match(
     /\b(?:on|using|from)\s+(?:the\s+)?([A-Z][\w-]{1,28})\s+(?:corpus|dataset)\b|\b(?:dataset|corpus)\s+([A-Z][\w-]{0,28})\b/,
@@ -95,9 +102,7 @@ function datasetOf(text: string) {
 }
 
 function variantOf(text: string) {
-  const model = text.match(
-    /\b(?:ResNet|BERT|RoBERTa|GPT|ViT|T5|LSTM|CNN)(?:[- ]?(?:base|large|\d+))?\b/i,
-  );
+  const model = text.match(namedModel);
   if (model) return model[0].toLowerCase();
   const id = text.match(
     /\b(?:[Mm]odel|[Mm]ethod)\s+([A-Z0-9]\d{0,2})\b|(?:模型|方法)\s*([A-Z0-9]+)\b/,
@@ -116,50 +121,80 @@ function mention(metric: string) {
   if (/recall|召回率/i.test(metric)) return '召回率';
   if (/延迟|latency/i.test(metric)) return '延迟';
   if (/F1/i.test(metric)) return 'F1';
-  if (/AUC/i.test(metric)) return 'AUC';
+  if (/AUC|AU(?:ROC|PRC?)/i.test(metric)) return 'AUC';
   return '样本量';
 }
 
-type Place = Pick<Observation, 'page' | 'location' | 'kind' | 'anchorLine' | 'paragraph'>;
+type Place = Pick<Observation, 'page' | 'location' | 'kind' | 'paragraph'>;
 const measure =
-  /\b(?:BLEU|accuracy|precision|recall|F1(?:[- ]score)?|(?:ROC[- ])?AUC|latency|sample size|n(?=\s*=\s*\d+[,\d]*\s*\)))\b|准确率|精确率|召回率|延迟|样本量/gi;
+  /\b(?:BLEU|accuracy|precision|recall|F1(?:[- ]score)?|(?:ROC|PR)[- ]?AUC|AUC(?:[- ]?(?:ROC|PR))?|AU(?:ROC|PRC?)|latency|sample size|(?:final |analytic(?:al)? |final analytic(?:al)? )sample(?= (?:comprised|consisted of|included|contained|was|of)\b)|n(?=\s*=\s*\d+[,\d]*\s*\)))\b|准确率|精确率|召回率|延迟|样本量/gi;
 
 // Keep subjects when explicitly named. Reject multi-experiment comparisons
 // rather than merging two conditions just because they share the same unit.
 function subject(text: string) {
-  const model = text.match(
-    /(?:model|method|group|cohort|模型|方法|组别|实验组|对照组)\s*([A-Z0-9][\w-]{0,18})\b/i,
-  );
+  // Lowercase verbs in "the model achieved" and "the cohort comprised"
+  // are not model identifiers. Keep the original case until after matching.
   const label =
-    model &&
-    !/^(?:is|was|has|achiev\w*|with|on|for|of|in|score|accuracy|attain\w*|reach\w*|yields?|obtains?|reports?|records?|establish\w*|would|could|should|can|will|concatenates?|uses?|provides?|performs?|combines?)$/i.test(
-      model[1]!,
-    )
-      ? model[0].toLowerCase()
-      : '';
-  const named =
     text
       .match(
-        /\b(?:ResNet|BERT|RoBERTa|GPT|ViT|T5|LSTM|CNN)(?:[- ]?(?:base|large|\d+))?\b|(?:实验组|对照组|治疗组|控制组|第[一二三四五\d]+组)/i,
+        /\b(?:[Mm]odel|[Mm]ethod|[Gg]roup|[Cc]ohort|[Cc]lassifier|[Dd]etector)\s+(?!(?:AUC|ROC|F1|BLEU|Accuracy|Precision|Recall|Latency)\b)[A-Z0-9][\w-]{0,18}\b|(?:模型|方法|组别|实验组|对照组)\s*[A-Z0-9][\w-]{0,18}\b/,
       )?.[0]
-      ?.toLowerCase() ?? '';
+      .toLowerCase() ?? '';
+  const named =
+    text.match(namedModel)?.[0]?.toLowerCase() ??
+    text.match(/实验组|对照组|治疗组|控制组|第[一二三四五\d]+组/)?.[0] ??
+    '';
   const task = text.match(/\b([A-Z][A-Z0-9-]{1,15})\s+(?:task|benchmark|evaluation)\b/)?.[1] ?? '';
   const cohort =
     text.match(/(?:\d+\s*(?:epochs?|hours?|days?|months?|轮|小时|天|个月))\b/i)?.[0] ?? '';
   const canonical = label.replace(/^模型\s*/, 'model ').replace(/^方法\s*/, 'method ');
-  return [canonical || named, task, cohort].filter(Boolean).join(' · ');
+  const historical =
+    /\b(?:then state-of-the-art|(?:previous|prior|earlier) (?:work|studies|research) reported|original paper reported)\b|既有研究报告|先前研究报道/i.test(
+      text,
+    );
+  return [historical ? '既有研究' : '', canonical || named, task, cohort]
+    .filter(Boolean)
+    .join(' · ');
 }
 
-function prose(sentence: string, line: string, place: Place, push: (o: Observation) => void) {
-  if (
-    !sentence ||
-    /(?:improved? by|between\s+\d|大约|高于|低于|超过|约为|compared (?:with|to)|\bvs\.?\s|respectively|baseline|置信区间|分别|相比|对比|区间|下降|降低|提升了|±|[<>≈≥≤])/i.test(
-      sentence,
-    )
-  )
-    return;
+const number = String.raw`(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)`;
+const unit = String.raw`(%|％|per\s?cent\b|(?:milli|micro)?seconds?\b|(?:m|u|μ|µ)?s(?:ecs?)?\b|minutes?\b|毫秒|微秒|秒钟?|分钟)?`;
+const following = new RegExp(
+  String.raw`^\s*(?:(?:score|[得分数值]{1,2}|@\s*\d+\b|[的在]?\s*第?\s*\d{1,2}(?:\.\d+)?\s*百分位(?:数|处)?)\s*)?` +
+    String.raw`(?:(?:of|on|for|from)\s+(?:[a-z][\w-]*\s+){1,12}?(?=(?:of|at|is|was|reaches|reached|equals|stands at|achieves|[:=])\s*\d))?` +
+    String.raw`(?:(?:of|at|is|was|reaches|reached|equals|stands at|achieves|comprised|included|contained|consisted of|(?:最终)?(?:确定)?为|达到|可达|达|是|共|(?:缩短|延长|提高|上升|增加|降|下降|降低)\s*(?:到|至)|[:=：])\s*){0,2}` +
+    number +
+    String.raw`\s*` +
+    unit,
+  'i',
+);
+const preceding = new RegExp(
+  String.raw`(?:^|[^\w.,+-])` +
+    number +
+    String.raw`\s*` +
+    unit +
+    String.raw`\s*(?:的\s*)?(?:(?:实体|字符|词|句子?|文档|事件|片段|样本)级|(?:entity|token|word|sentence|document)[- ]level)?\s*$`,
+  'i',
+);
+
+function prose(
+  sentence: string,
+  antecedent: string,
+  place: Place,
+  anchorAt: (at: number) => string,
+  push: (o: Observation) => void,
+) {
+  if (!/\d/.test(sentence)) return;
   const metrics = Array.from(sentence.matchAll(measure));
   if (!metrics.length) return;
+  if (
+    /(?:improved? by|between\s+\d|大约|高于|低于|超过|约为|compared (?:with|to)|\bvs\.?\s|respectively|置信区间|分别|相比|对比|区间|下降|降低|提升了|±|[<>≈≥≤])/i.test(
+      sentence,
+    ) ||
+    (/\bbaseline\b/i.test(sentence) &&
+      !/\bbaseline (?:survey|visit|assessment|wave|cohort|sample)\b/i.test(sentence))
+  )
+    return;
   if (
     new Set(
       Array.from(
@@ -175,27 +210,19 @@ function prose(sentence: string, line: string, place: Place, push: (o: Observati
     new Set(metrics.map((m) => mention(m[0]))).size !== metrics.length
   )
     return;
-  const dataset = datasetOf(sentence);
-  if (
-    /(?:training|train|test|validation)\s+(?:set|split|data)/i.test(sentence) &&
-    /(?:and|while|vs)\s+(?:training|train|test|validation)/i.test(sentence)
-  )
-    return;
+
+  // Only the immediately preceding, non-numeric-claim sentence may provide
+  // missing context. An earlier result is never a subject for the next score.
+  const previous = /\d/.test(antecedent) && antecedent.match(measure) ? '' : antecedent;
   for (const match of metrics) {
     const at = match.index!;
     const metric = mention(match[0]);
     const left = sentence.slice(0, at),
       right = sentence.slice(at + match[0].length);
-    const post =
-      metric === 'BLEU' && /^\s+on\b/i.test(right)
-        ? null
-        : right.match(
-            /^\s*(?:(?:score|值|@\s*\d+\b|[的在]?\s*第?\s*\d{1,2}(?:\.\d+)?\s*百分位(?:数|处)?)\s*)?(?:(?:of|on|for|from)\s+(?:[a-z][\w-]*\s+){1,9}?(?=(?:of|at|is|was|reaches|reached|equals|stands at|achieves|[:=])\s*\d))?(?:(?:of|at|is|was|reaches|reached|equals|stands at|achieves|(?:最终)?(?:确定)?为|达到|可达|达|是|共|(?:缩短|延长|提高|上升|增加|降|下降|降低)\s*(?:到|至)|约为|[:=：])\s*){0,2}(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*(%|ms\b|s\b|毫秒|秒)?/i,
-          );
-    const before = left.match(/(?:^|[^\w.+-])(\d+(?:\.\d+)?)\s*(%|ms|s|秒|毫秒)?\s*(?:的\s*)?$/);
+    const post = metric === 'BLEU' && /^\s+on\b/i.test(right) ? null : right.match(following);
+    const before = left.match(preceding);
     const m = post ?? before;
-    if (!m || !line.includes(m[1]!)) continue;
-    // A gap to a baseline (e.g. "0.3 F1 behind") is not an absolute score.
+    if (!m) continue;
     if (
       !post &&
       /^\s*(?:points?\s+)?(?:behind|ahead\b|below|above|(?:better|worse|higher|lower) than|(?:gain|improvement|increase|decrease|drop)\b)/i.test(
@@ -206,9 +233,22 @@ function prose(sentence: string, line: string, place: Place, push: (o: Observati
     const numberAt = post
       ? at + match[0].length + post[0].lastIndexOf(m[1]!)
       : before!.index! + before![0].indexOf(m[1]!);
-    if (/^(?:,\d|\.\d|\s*(?:±|[-–]\s*\d))/.test(sentence.slice(numberAt + m[1]!.length))) continue;
     const value = m[1]!,
       unit = m[2] ?? '';
+    const anchorLine = anchorAt(numberAt);
+    if (!anchorLine.includes(value)) continue;
+    // A range, comparison, relative gain or confidence interval is not an
+    // absolute measurement. Test both ends, including units inside the range.
+    const prefix = sentence.slice(0, numberAt);
+    const suffix = sentence.slice(numberAt + value.length);
+    if (
+      /^(?:,\d|\.\d|\s*(?:±|[-–—~～]\s*\d))/.test(suffix) ||
+      /\d\s*(?:[%％]|ms|秒)?\s*(?:to|[-–—~～至]|or|或|、)\s*$/i.test(prefix) ||
+      /(?:\babout|\baround|\bmore than|\bless than|\bat (?:least|most)|\bup to|大约|约|不足|[+−])\s*$/i.test(
+        prefix,
+      )
+    )
+      continue;
     if (
       (/BLEU|率|F1|AUC/.test(metric) && numericValue(value) > 100) ||
       (metric === '延迟' && !unit) ||
@@ -217,30 +257,66 @@ function prose(sentence: string, line: string, place: Place, push: (o: Observati
       continue;
     if (
       !post &&
-      /(?:\bWSJ|\bsection|\btable|over|by|about|around|more than|less than|increase(?: of)?|improvement(?: of)?|gain(?: of)?|约|超过|提高|不足)\s*$/i.test(
-        left.slice(0, before!.index! + 1),
+      /(?:\bWSJ|\bsection|\btable|over|by|increase(?: of)?|improvement(?: of)?|gain(?: of)?|超过|提高)\s*$/i.test(
+        prefix,
       )
     )
       continue;
-    if (post && /^\s*(?:[-–~]\s*\d|to\s+\d|and\s+\d|或|至|、)/i.test(right.slice(post[0].length)))
+    if (
+      post &&
+      /^\s*(?:\+\s*\/\s*[-−]|[-–—~～]\s*\d|(?:to|and|or)\s+\d|(?:higher|lower|better|worse) than|(?:points?\s+)?(?:gain|increase|improvement|decrease|drop)\b|或|至|、)/i.test(
+        right.slice(post[0].length),
+      )
+    )
       continue;
-    const scope = metric === 'BLEU' ? direction(sentence) : subject(sentence);
-    if (metric === 'BLEU' && !scope) continue;
     if (
       /^n$/i.test(match[0]) &&
       !/participants|patients|enroll|sample|subjects|cohort|受试|样本/i.test(sentence)
     )
       continue;
-    const qualifiers = conditions(sentence);
+    // A trailing comparison or training cost qualifies a different claim.
+    const claim =
+      metric === 'BLEU'
+        ? sentence.split(/,\s*(?:outperforming|improving|surpassing)\b|\s+after training\b/i)[0]!
+        : sentence.split(
+            /,\s*which is (?:still )?[\d.]+% (?:better|worse|higher|lower) than\b/i,
+          )[0]!;
+    const model = variantOf(claim);
+    const dataset = datasetOf(claim);
+    const target = subject(claim);
+    const changes = (a: string, b: string) => a && b && a !== b;
+    const changedExperiment =
+      changes(model, variantOf(previous)) ||
+      changes(target, subject(previous)) ||
+      changes(dataset, datasetOf(previous));
+    const context = claimContext(
+      claim,
+      changedExperiment ? '' : previous,
+      metric,
+      Boolean(model || target),
+      Boolean(dataset),
+    );
+    const prior = context.antecedent;
+    const scope =
+      metric === 'BLEU'
+        ? direction(claim) || (!claim.match(pair) ? direction(prior) : '')
+        : context.unresolvedModel
+          ? ''
+          : target || subject(prior);
+    if (metric === 'BLEU' && !scope) continue;
+    const excerpt = [prior, sentence].filter(Boolean).join(' ');
     push({
       ...place,
+      anchorLine,
+      ...(anchorLine === excerpt ? {} : { excerpt }),
       metric,
       value,
       unit,
-      dataset,
+      dataset: context.unresolvedDataset ? '' : dataset || datasetOf(prior),
       scope,
-      variant: variantOf(sentence),
-      conditions: qualifiers,
+      variant: context.unresolvedModel ? '' : model || variantOf(prior),
+      conditions: context.fields,
+      ambiguity: context.ambiguity,
     });
   }
 }
@@ -378,31 +454,38 @@ function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) =
   }
 }
 
-// Only finish an incomplete unit, direction or condition. Inheriting
-// the rest of the next sentence could change the experiment being compared.
-function continuation(sentence: string, next: string) {
-  if (!next) return '';
-  if (/\d\s*毫$/.test(sentence) && next.startsWith('秒')) return '秒';
-  // An explicit trailing device is relevant to latency, but may refer to
-  // training in a BLEU claim. Stop at punctuation or another measurement.
-  if (/\blatency\b/i.test(sentence) && !/[.?!。；;]$/.test(sentence)) {
-    const tail = next.match(
-      /^(?:[a-z-]+\s+){0,6}(?:on|using|with)\s+(?:the |a )?(?:[CGT]PU|[AHV]\d00|T4|L4)\b/i,
-    )?.[0];
-    if (tail && !/\b(?:latency|accuracy|recall|precision|training)\b/i.test(tail))
-      return ' ' + tail;
+type Segment = { raw: string; text: string };
+
+// Join visual wraps before recognizing metrics and qualifiers. Character
+// offsets point back into the original lines, never into an inferred excerpt.
+function scanParagraph(lines: Segment[], place: Place, push: (o: Observation) => void) {
+  if (!lines.length) return;
+  let text = '';
+  const offsets: number[] = [];
+  for (const line of lines) {
+    const join =
+      text.endsWith('-') || (/\p{Script=Han}$/u.test(text) && /^\p{Script=Han}/u.test(line.text));
+    if (text && !join) text += ' ';
+    offsets.push(text.length);
+    text += line.text;
   }
-  let suffix: string | undefined;
-  if (/\b(?:test|train(?:ing)?|validation|dev)$/i.test(sentence))
-    suffix = next.match(/^(?:set|data|split)\b/i)?.[0];
-  else if (/\b(?:threshold|cutoff|batch size)(?: of)?$/i.test(sentence))
-    suffix = next.match(/^(?:one|\d*\.?\d+%?)(?=$|[\s.,;])/i)?.[0];
-  else if (/\bBLEU\s+(?:in|for|on)(?: the)?$/i.test(sentence)) {
-    const task = next.match(/^[a-z]+(?:-to-|\s+to\s+)[a-z]+\b/i)?.[0];
-    if (task && direction(task)) suffix = task;
-  } else if (/\d$/.test(sentence))
-    suffix = next.match(/^(?:BLEU\b|F1\b|AUC\b|%|ms\b|毫秒|秒)/i)?.[0];
-  return suffix ? ' ' + suffix : '';
+  let index = 0;
+  const anchorAt = (at: number) => {
+    while (index + 1 < offsets.length && offsets[index + 1]! <= at) index++;
+    return lines[index]!.raw;
+  };
+  let start = 0,
+    antecedent = '';
+  const visit = (end: number) => {
+    const sentence = text.slice(start, end);
+    prose(sentence, antecedent, place, (offset) => anchorAt(start + offset), push);
+    antecedent = sentence.length <= 480 ? sentence : '';
+  };
+  for (const boundary of text.matchAll(/(?<=[。!?；;！？])\s*|(?<=\.)\s+/gu)) {
+    visit(boundary.index);
+    start = boundary.index + boundary[0].length;
+  }
+  if (start < text.length) visit(text.length);
 }
 
 /** Scan one edition at a time. Locations are review candidates, not verdicts. */
@@ -411,13 +494,17 @@ export function scanConsistency(pages: readonly PdfPage[]): ConsistencyReport {
   let scanned = 0,
     skipped = 0,
     truncated = false;
-  const links = benchmarkLinks(pages);
-  const linkedPages = new Set(links.map((g) => g.records[1]!.page));
+  const links = benchmarkLinks(pages, direction);
+  const linked = links.flatMap((g) => g.records);
+  const linkedPages = new Set(linked.filter((r) => r.kind === 'table').map((r) => r.page));
+  const key = (r: Observation) => JSON.stringify([r.page, r.anchorLine, r.value, r.metric]);
+  const linkedRecords = new Set(linked.map(key));
   let unmatchedTables = 0;
   const skippedPages: number[] = [];
   let section = '正文',
     kind: Place['kind'] = 'body';
   const push = (r: Observation) => {
+    if (linkedRecords.has(key(r))) return;
     if (rows.length < 1800) rows.push(r);
     else truncated = true;
   };
@@ -436,85 +523,85 @@ export function scanConsistency(pages: readonly PdfPage[]): ConsistencyReport {
     const lines = page.text
       .slice(0, 90000)
       .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
+      .map((l) => l.trim());
     const beforeTable = rows.length;
-    tableRecords(lines, page, push);
+    tableRecords(lines.filter(Boolean), page, push);
     if (page.tableRows?.length && beforeTable === rows.length && !linkedPages.has(page.num))
       unmatchedTables++;
     let paragraph = 0,
       lastY: number | undefined;
     const linePositions = new Map((page.lines ?? []).map((l) => [l.str.trim(), l]));
     const tableLines = new Set(page.tableCells?.map((c) => c.line));
-    let previous = '';
-    for (const [lineIndex, raw] of lines.entries()) {
+    let buffer: Segment[] = [],
+      size = 0;
+    const flush = () => {
+      scanParagraph(buffer, { kind, location: section, page: page.num, paragraph }, push);
+      buffer = [];
+      size = 0;
+    };
+    for (const raw of lines) {
+      if (!raw) {
+        const boundary = buffer.length > 0;
+        flush();
+        if (boundary) paragraph++;
+        lastY = undefined;
+        continue;
+      }
       const pos = linePositions.get(raw);
       if (pos && lastY !== undefined && Math.abs(pos.y - lastY) > 2.3 * (pos.h || 10)) {
+        flush();
         paragraph++;
-        previous = '';
       }
       lastY = pos?.y;
       if (/^(?:abstract|摘要)\s*[:：]?$/i.test(raw)) {
+        flush();
         section = '摘要';
         kind = 'abstract';
-        previous = '';
         continue;
       }
+      // A wrapped decimal followed by the next sentence is not a heading.
       const heading = raw.match(
-        /^(\d{1,2}(?:\.\d+){0,3})\.?\s+[A-Z\p{Script=Han}][^\d.。]{1,68}$/u,
+        /^([1-9]\d?(?:\.\d{1,2}){0,3})\.?\s+[A-Z\p{Script=Han}][^\d.。]{1,68}$/u,
       );
       if (
         heading ||
         /^(?:Introduction|Results|Methods|Discussion|Conclusion|结果|方法|结论|讨论)$/i.test(raw)
       ) {
+        flush();
         kind = 'body';
         section = heading ? '§' + heading[1] : raw;
-        previous = '';
         continue;
       }
       if (/^(?:references|bibliography|参考文献)\s*$/i.test(raw)) break;
       if (raw.length > 2400) {
         truncated = true;
-        previous = '';
+        flush();
         continue;
       }
       const current = raw.replace(/^(Abstract|摘要)\s*[:：]\s*/i, () => {
+        flush();
         kind = 'abstract';
         section = '摘要';
         return '';
       });
-      // A row can run straight into the next prose line across a page break.
-      // Never inherit its model or units as the next sentence's subject.
-      const tabular = tableLines.has(raw) || /^.{1,55}\s+\d+\.\d+\s+\d+\.\d+\b/.test(raw);
-      if (kind === 'abstract' && /^(?:Table|表)\s*\d/i.test(raw)) {
-        kind = 'body';
-        section = '正文';
-      }
-      if (tabular || /^(?:Table|表)\s*\d/.test(raw)) previous = '';
-      if (tabular) continue;
-      const combined = previous + (previous.endsWith('-') ? '' : ' ') + current;
-      const sentences = combined.split(/(?<=[。!?；;！?])|(?<=\.)\s+(?=[^\d])/u);
-      let offset = 0;
-      for (const sentence of sentences) {
-        offset += sentence.length;
-        if (offset <= previous.length) continue;
-        if (!/\d/.test(sentence)) continue;
-        let context = sentence;
-        if (sentence === sentences.at(-1)) {
-          const next = lines[lineIndex + 1] ?? '';
-          const target = linePositions.get(next);
-          const near = !pos || !target || Math.abs(pos.y - target.y) <= 2.3 * (pos.h || 10);
-          if (near && !tableLines.has(next)) context += continuation(sentence, next);
+      if (
+        tableLines.has(raw) ||
+        /^.{1,55}\s+\d+\.\d+\s+\d+\.\d+\b/.test(raw) ||
+        /^(?:Table|表)\s*\d/.test(raw)
+      ) {
+        flush();
+        if (kind === 'abstract') {
+          kind = 'body';
+          section = '正文';
         }
-        prose(
-          context,
-          raw,
-          { kind, location: section, anchorLine: raw, page: page.num, paragraph },
-          push,
-        );
+        continue;
       }
-      previous = /[.?!。；;]$/.test(current) ? '' : (sentences.at(-1) ?? '').trim().slice(-285);
+      // Bound malformed pages with no punctuation or paragraph geometry.
+      if (size + current.length > 4800) flush();
+      buffer.push({ raw, text: current });
+      size += current.length;
     }
+    flush();
   }
   // A reverse direction is useful context for a reviewer. Only surface it
   // when there are exactly two claims and neither has a matching table row.
@@ -522,8 +609,8 @@ export function scanConsistency(pages: readonly PdfPage[]): ConsistencyReport {
   if (translations.length === 2) {
     const [a, b] = translations as [Observation, Observation];
     if (
-      a.dataset &&
       a.dataset === b.dataset &&
+      (a.dataset || a.scope === [...b.scope].reverse().join('')) &&
       a.scope !== b.scope &&
       a.variant === b.variant &&
       a.kind !== 'table' &&
@@ -535,14 +622,46 @@ export function scanConsistency(pages: readonly PdfPage[]): ConsistencyReport {
       }
     }
   }
-  const scopes = new Map<string, Observation[]>();
+  // An ambiguous claim has no model or dataset to index. Show a pair for
+  // review only when there is just one other claim and no known mismatch.
+  const byMetric = new Map<string, Observation[]>();
   for (const row of rows) {
-    const key = JSON.stringify([row.metric, row.scope, row.dataset]);
-    const list = scopes.get(key) ?? [];
+    const list = byMetric.get(row.metric) ?? [];
     list.push(row);
-    scopes.set(key, list);
+    byMetric.set(row.metric, list);
   }
+  const scopes = new Map<string, Observation[]>();
   const groups: MeasurementGroup[] = [...links];
+  for (const [metric, claims] of byMetric) {
+    const [a, b] = claims;
+    if (
+      claims.length === 2 &&
+      a &&
+      b &&
+      (a.ambiguity || b.ambiguity) &&
+      !(a.dataset && b.dataset && a.dataset !== b.dataset) &&
+      !(a.scope && b.scope && a.scope !== b.scope) &&
+      !(a.variant && b.variant && a.variant !== b.variant)
+    ) {
+      groups.push(
+        ...compareRecords({
+          metric,
+          scope: a.scope === b.scope ? a.scope : '',
+          dataset: a.dataset === b.dataset ? a.dataset : '',
+          variant: a.variant === b.variant ? a.variant : '',
+          records: claims,
+          differs: false,
+        }),
+      );
+      continue;
+    }
+    for (const row of claims) {
+      const key = JSON.stringify([row.metric, row.scope, row.dataset]);
+      const list = scopes.get(key) ?? [];
+      list.push(row);
+      scopes.set(key, list);
+    }
+  }
   for (const records of scopes.values()) {
     const variants = [
       ...new Set(records.filter((r) => r.kind === 'body' && r.variant).map((r) => r.variant)),
@@ -598,7 +717,7 @@ export function scanConsistency(pages: readonly PdfPage[]): ConsistencyReport {
     scanned,
     skipped,
     truncated,
-    measurements: rows.length + links.length * 2,
+    measurements: rows.length + linkedRecords.size,
     unmatchedTables,
     skippedPages,
   };

@@ -1,5 +1,36 @@
 import type { MeasurementGroup, Observation } from './consistency';
+import { benchmarkColumns } from './benchmark-columns';
+import { pairedScoreLinks } from './paired-scores';
 import type { PdfPage } from './pdf-dedup';
+
+export interface BenchmarkPage {
+  num: number;
+  lines: string[];
+}
+
+export function benchmarkLinks(
+  pages: readonly PdfPage[],
+  direction?: (text: string) => string,
+): MeasurementGroup[] {
+  // Ordinary prose and long textbooks need no second layout pass.
+  const possible = /^[ \t]*(?:(?:System|Model|Method)s?|Table Experiment)[ \t]+/im;
+  if (!pages.some((p) => !p.ocrStatus && possible.test(p.text.slice(0, 90000)))) return [];
+  const native = pages
+    .filter((p) => !p.ocrStatus && p.text.trim())
+    .map(({ num, text }) => ({
+      num,
+      lines: text
+        .slice(0, 90000)
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s && s.length <= 2400),
+    }));
+  return [
+    ...pairedScoreLinks(native),
+    ...benchmarkColumns(native, direction),
+    ...versionedLinks(native),
+  ];
+}
 
 type Point = Pick<
   Observation,
@@ -93,20 +124,12 @@ function tablePoints(lines: string[], page: number): Point[] {
 
 /** This is a locator, never automatic proof of model attribution. In particular,
  * do not use the nearest number when a claim has no unique same-value match. */
-export function benchmarkLinks(pages: readonly PdfPage[]): MeasurementGroup[] {
-  const first = pages.find((p) => p.num === 1 && !p.ocrStatus);
+function versionedLinks(pages: BenchmarkPage[]): MeasurementGroup[] {
+  const first = pages.find((p) => p.num === 1);
   if (!first) return [];
-  const lines = (p: PdfPage) =>
-    p.text
-      .slice(0, 90000)
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-  const claims = abstractClaims(lines(first));
+  const claims = abstractClaims(first.lines);
   if (!claims.length) return [];
-  const points = pages.flatMap((p) =>
-    p.ocrStatus || !/EM F1 EM F1/i.test(p.text.slice(0, 90000)) ? [] : tablePoints(lines(p), p.num),
-  );
+  const points = pages.flatMap((p) => tablePoints(p.lines, p.num));
   const groups: MeasurementGroup[] = [];
   for (const claim of claims) {
     const sameTask = (p: Point) =>

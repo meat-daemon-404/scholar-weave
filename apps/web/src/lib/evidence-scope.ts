@@ -1,4 +1,5 @@
 import {
+  pageReferences,
   searchChunks,
   type HierarchicalChunk,
   type RagSearchHit,
@@ -11,23 +12,19 @@ export function requestedScope(query: string) {
     /(?:只|仅|限于|根据|依据|按照|基于|引用|参照|检索|参考|阅读|从|见|看)\s*(?:(?:该|本文|本篇|这篇)?(?:论文|文献|文章)?的?)\s*(?:摘要|abstract)|(?:摘要|abstract)\s*(?:中|里|部分|only)|(?:only|from|based on)\s+(?:the\s+)?abstract\b/i.test(
       query,
     );
-  const pages = Array.from(
-    new Set(
-      Array.from(query.matchAll(/(?:第\s*(\d{1,4})\s*页|\b(?:page|p\.)\s*(\d{1,4})\b)/gi), (m) =>
-        Number(m[1] ?? m[2]),
-      ),
-    ),
-  );
-  for (const range of query.matchAll(
-    /第\s*(\d{1,4})\s*(?:页\s*)?([-到至~–、和与])\s*第?\s*(\d{1,4})\s*页/g,
-  )) {
-    const a = Number(range[1]),
-      b = Number(range[3]);
-    pages.push(a, b);
-    if (!/[、和与]/.test(range[2]!))
-      for (let i = Math.min(a, b) + 1; i < Math.max(a, b); i++) pages.push(i);
+  const pages = new Set<number>();
+  for (const { from, to, range } of pageReferences(query)) {
+    pages.add(from);
+    pages.add(to);
+    // Do not turn a malformed range into an unbounded loop or a global query.
+    if (range && Math.abs(to - from) > 1) {
+      if (Math.max(from, to) > 9999) {
+        return { pages: new Set([0]), abstract: false, label: '页码范围过大，请缩小范围' };
+      }
+      for (let i = Math.min(from, to) + 1; i < Math.max(from, to); i++) pages.add(i);
+    }
   }
-  const unique = [...new Set(pages)].sort((a, b) => a - b);
+  const unique = [...pages].sort((a, b) => a - b);
   const pageLabel =
     unique.length > 6 ? unique.slice(0, 3).join('、') + ' 等 ' + unique.length : unique.join('、');
   const restrictAbstract =

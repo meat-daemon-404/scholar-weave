@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   auditWritingDraft,
   describeVizChart,
@@ -31,6 +31,15 @@ describe('chart and writing copilot', () => {
     expect(runVizCopilot(latency, { direction: 'higher' }).captionEn).toContain('Slow: highest');
   });
 
+  it('retains categorical colors and identifies the population statistic', () => {
+    const chart = runVizCopilot('Model,Time\nOne,10\nTwo,20\nThree,30');
+    expect(chart.captionZh).toContain('总体标准差=8.165');
+    expect(chart.captionEn).toContain('population SD=8.165');
+    for (const i of [0, 1, 2])
+      expect(chart.tikz).toContain(
+        'fill=swSeries' + i + '] coordinates { (' + (i + 1) + ',' + (i + 1) * 10 + ') }',
+      );
+  });
   it('requires an explicit distinct numeric X and enough varying data to report a fit', () => {
     const data = 'Name,Dose,Accuracy\nA,1,50\nB,2,70\nC,3,90';
     expect(runVizCopilot(data, { chartKind: 'scatter', yCol: 'Accuracy' }).chartAvailable).toBe(

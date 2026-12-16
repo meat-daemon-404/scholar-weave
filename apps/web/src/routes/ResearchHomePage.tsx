@@ -50,9 +50,12 @@ export function ResearchHomePage({
     },
     [setStudioTab],
   );
-  function runScan(result: PaperCheck) {
+  function dismissImported() {
     if (upload.busyMsg?.startsWith('已入库') || upload.busyMsg?.startsWith('已载入'))
       upload.dismiss();
+  }
+  function runScan(result: PaperCheck) {
+    dismissImported();
     setStudioExpanded(false);
     setStudioTab(null);
     chat.inspect(result);
@@ -60,7 +63,10 @@ export function ResearchHomePage({
   const empty = chat.turns.length === 0;
   const attach = () => file.current?.click();
   const ask = (prompt: string, source: 'composer' | 'starter' = 'composer') => {
-    if (!chat.streaming && !upload.importing) void chat.sendGoal(prompt, source);
+    if (!chat.streaming && !upload.importing && prompt.trim()) {
+      dismissImported();
+      void chat.sendGoal(prompt, source);
+    }
   };
 
   useEffect(() => {
@@ -79,7 +85,7 @@ export function ResearchHomePage({
     const latest = chat.turns.at(-1);
     // A local response arrives as a whole list. Start with the question and E1
     // rather than jumping past them to the final card. Still follow live drafts.
-    if (latest?.check || latest?.readout) {
+    if (latest?.check || latest?.readout || latest?.comparison) {
       const last = el.querySelector('.research-turn:last-child');
       if (last)
         el.scrollTop += last.getBoundingClientRect().top - el.getBoundingClientRect().top - 14;
@@ -203,7 +209,7 @@ export function ResearchHomePage({
           onClickCapture={(event) => {
             if (!(event.target instanceof Element)) return;
             const button = event.target.closest<HTMLButtonElement>(
-              '.cons-grid button, .manual-source, .cons-unmatched button, .cons-fetch, .cons-open-source, .quick-readout button, .cover-proof :is(.proof-read, .cover-quote-link), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
+              '.cons-grid button, .manual-source, .repair-source, .scan-candidate, .cons-unmatched button, .cons-fetch, .cons-open-source, .quick-readout button, .cover-proof :is(.proof-read, .cover-quote-link), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
             );
             if (!button) return;
             if (citationOrigin.current) delete citationOrigin.current.dataset.citationActive;
@@ -246,6 +252,7 @@ export function ResearchHomePage({
                     turn={turn}
                     upload={upload}
                     onNote={onNote}
+                    onRecheck={chat.streaming || upload.importing ? undefined : chat.recheck}
                     onScan={chat.streaming ? undefined : runScan}
                     onOpenCitation={openCitationInReader}
                     onReview={openAudit}
