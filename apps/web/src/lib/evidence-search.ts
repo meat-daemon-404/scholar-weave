@@ -60,7 +60,24 @@ export function sentenceAround(text: string, snippet: string) {
   return quote.length <= 240 ? quote : snippet;
 }
 
+const modelIdentity = {
+  ask: /模型(?:名(?:称)?|叫|是什么|分别是)|什么模型|哪些模型|model names?|which models?/i,
+  query: 'abstract model models propose introduce present architecture called 摘要 模型 提出 命名',
+  matches: /\b(?:models?|architecture|we (?:propose|present|introduce))\b|模型|架构|本文提出/i,
+};
+function identityRank(hit: RagSearchHit) {
+  const { text, section, pageStart } = hit.chunk;
+  return (
+    (pageStart === 1 ? 4 : 0) +
+    (/abstract|摘要/i.test(section) ? 4 : 0) +
+    (/\bwe (?:propose|present|introduce)|\b(?:called|dubbed|named)\b|本文提出|称为/i.test(text)
+      ? 3
+      : 0) -
+    (/references|参考文献|related work|相关工作/i.test(section) ? 8 : 0)
+  );
+}
 const followUps = [
+  modelIdentity,
   objective,
   {
     ask: /硬件|显卡|训练设备|TPU|GPU/i,
@@ -112,6 +129,7 @@ export function searchWithCoverage(query: string, ids: string[], search: Search)
         if (intent.matches.test(text)) pool.set(hit.chunk.id, hit);
       }
       const ranked = [...pool.values()];
+      if (intent === modelIdentity) ranked.sort((a, b) => identityRank(b) - identityRank(a));
       if (intent === objective) {
         ranked.sort(
           (a, b) =>

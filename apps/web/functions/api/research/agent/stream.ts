@@ -379,20 +379,35 @@ async function fetchStreamWithFallback(
   const tryThinking = opts.enableThinking && caps.supportsThinking;
   const tryTools = opts.includeTools && caps.supportsTools;
 
-  const send = (bodyObj: Record<string, unknown>) =>
-    safeFetch(endpoint, {
-      method: 'POST',
-      signal: combineSignals([parentSignal, AbortSignal.timeout(CONNECT_TIMEOUT_MS)]),
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify(bodyObj),
-    });
+  // Fetch resolves at headers. Its signal also controls the response body,
+  // so a fixed AbortSignal.timeout here would kill a healthy SSE stream.
+  const send = async (bodyObj: Record<string, unknown>) => {
+    const connect = new AbortController();
+    const timer = setTimeout(
+      () => connect.abort(new DOMException('Connection timed out', 'TimeoutError')),
+      CONNECT_TIMEOUT_MS,
+    );
+    try {
+      return await safeFetch(endpoint, {
+        method: 'POST',
+        signal: combineSignals([parentSignal, connect.signal]),
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+        body: JSON.stringify(bodyObj),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   const buildPayload = (withThinking: boolean, withTools: boolean): Record<string, unknown> => ({
     ...basePayload,
-    ...(withThinking ? { thinking: { type: 'enabled' } } : {}),
+    ...(withThinking
+      ? { thinking: { type: 'enabled' } }
+      : !opts.enableThinking &&
+          model === 'GLM-5.2' &&
+          baseUrl === 'https://chatapi.weixin.qq.com/openai/v1'
+        ? { thinking: { type: 'disabled' } }
+        : {}),
     ...(withTools ? { tools: REACT_TOOLS_SCHEMA, tool_choice: 'auto' } : {}),
   });
 
@@ -896,6 +911,8 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
           completed =
             !current.toolCalls.length && !!current.content.trim() && !streamAbort.signal.aborted;
         } catch {
+          if (streamAbort.signal.reason === 'idle_timeout')
+            failure = { error: 'timeout', retryAfter: 0 };
           // The client treats an incomplete response as a failed draft, never as answer text.
           completed = false;
         } finally {

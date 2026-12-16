@@ -552,3 +552,66 @@ describe('permission errors from model gateways', () => {
     expect(result.status).toBe(502);
   });
 });
+
+it('keeps a progressing answer alive past the 25s connection deadline and closes a stalled one', async () => {
+  const original = globalThis.fetch;
+  vi.useFakeTimers();
+  // Native timeouts run on wall time; make the same behavior deterministic in this test.
+  const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(new DOMException('timeout', 'TimeoutError')), ms);
+    return ac.signal;
+  });
+  try {
+    const open = async () => {
+      let sink!: ReadableStreamDefaultController<Uint8Array>;
+      let signal!: AbortSignal;
+      globalThis.fetch = async (_, init) => {
+        signal = init!.signal!;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(c) {
+              sink = c;
+              signal.addEventListener('abort', () => c.error(signal.reason), { once: true });
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      };
+      const response = await streamPost({
+        env: { LLM_API_KEY: 'fixture', LLM_MODEL: 'test-deadline' },
+        request: new Request('https://example.test/api/research/agent/stream', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ goal: 'Check' }),
+        }),
+      });
+      return { signal, sink, answer: response.text() };
+    };
+    const live = await open();
+    const encoder = new TextEncoder();
+    for (const delta of ['Working', 'Done']) {
+      await vi.advanceTimersByTimeAsync(15000);
+      expect(live.signal.aborted).toBe(false);
+      live.sink.enqueue(
+        encoder.encode(
+          'data: ' + JSON.stringify({ choices: [{ delta: { content: delta } }] }) + '\n\n',
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    live.sink.enqueue(encoder.encode('data: [DONE]\n\n'));
+    live.sink.close();
+    expect(await live.answer).toContain('[DONE]');
+    const idle = await open();
+    await vi.advanceTimersByTimeAsync(26000);
+    expect(idle.signal.aborted).toBe(true);
+    const text = await idle.answer;
+    expect(text).not.toContain('[DONE]');
+    expect(text).toContain('"error":"timeout"');
+  } finally {
+    spy.mockRestore();
+    vi.useRealTimers();
+    globalThis.fetch = original;
+  }
+});

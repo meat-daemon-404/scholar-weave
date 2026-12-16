@@ -148,7 +148,7 @@ export function useResearchChat() {
 
   const [input, setInput] = useState('');
   const [memoryEnabled, setMemoryEnabled] = useState(true);
-  const [enableThinking, setEnableThinking] = useState(true);
+  const [enableThinking, setEnableThinking] = useState(false);
   const [turns, setTurns] = useState<ChatTurn[]>([]);
   const [attachedCsv, setAttachedCsv] = useState<CsvAttachment | null>(null);
 
@@ -292,7 +292,7 @@ export function useResearchChat() {
     const cancel = () => network.abort();
     signal.addEventListener('abort', cancel, { once: true });
     if (signal.aborted) cancel();
-    let watchdog = setTimeout(cancel, enableThinking ? 45000 : 15000);
+    let watchdog = setTimeout(cancel, enableThinking ? 45000 : 30000);
     try {
       const resp = await fetch('/api/research/agent/stream', {
         method: 'POST',

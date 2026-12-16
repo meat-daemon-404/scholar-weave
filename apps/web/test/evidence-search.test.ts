@@ -80,3 +80,16 @@ it('does not assign the base training time to the big model', () => {
     '3.5 days',
   ]);
 });
+
+it('retrieves introductions for model names across the selected English PDFs, without manufacturing missing evidence', () => {
+  const papers = [
+    hit('a', 'a1', 'We propose a new architecture called Aster.'),
+    hit('b', 'b1', 'We introduce a model named Birch.'),
+    hit('x', 'x1', 'We present an unrelated model.'),
+  ];
+  const result = searchWithCoverage('比较这两篇论文分别研究的模型名称。', ['a', 'b'], (q) =>
+    q.includes('abstract') ? papers : [],
+  );
+  expect(result.hits.map((h) => h.chunk.id)).toEqual(['a1', 'b1']);
+  expect(result.trace).toContain('2 / 2');
+});
