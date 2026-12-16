@@ -259,6 +259,9 @@ function VersionMeasures({
     const version = parseArxivId(paper.arxivId)?.version;
     return version ? side + ' · v' + version : side;
   }
+  function column(cell: TableChange['a']) {
+    return [cell.columnGroup, cell.column].filter(Boolean).join(' / ');
+  }
   function value(cell: TableChange['a'], paper: WorkspacePaper, side: string) {
     return (
       <button
@@ -282,12 +285,12 @@ function VersionMeasures({
         <article className="version-measure" key={i}>
           <header>
             <span>
-              同表数值变化 · {a.table.replace(/^Table\s*/i, '表 ')} · {a.column}
+              同表数值变化 · {a.table.replace(/^Table\s*/i, '表 ')} · {column(a)}
             </span>
             <h3>{a.row}</h3>
             <p className="version-impact">
-              若引用了 {a.column} 的 {a.value}，请按版本核实；{label(paperB, 'B')} 同行记录为{' '}
-              {b.value}。
+              若引用了 {column(a)} 的 {a.value}
+              ，请按版本核实；{label(paperB, 'B')} 同行记录为 {b.value}。
               {mentions.length ? '正文还保留另一处读数。' : '仅凭表格变化无法判断结论是否改变。'}
             </p>
           </header>

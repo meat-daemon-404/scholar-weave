@@ -4,6 +4,7 @@ import {
   compareRecords,
   conditions,
   corpusName,
+  tableAxis,
   namedModel,
   numericValue,
 } from './measurement-context';
@@ -425,12 +426,30 @@ function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) =
         (!['样本量', '延迟'].includes(metric) && +value > 100)
       )
         continue;
-      const repeated = cells.some(
-        (c) => c.line === cell.line && c.column === cell.column && c.slot !== cell.slot,
-      );
-      const column = repeated
-        ? cell.column + '（第 ' + (cell.slot + 1) + ' 个数据列）'
-        : cell.column;
+      // Old cached imports only have the occupied cells. Newly parsed pages
+      // retain duplicate leaves even if a neighbouring measurement is absent.
+      const repeated =
+        cell.repeatedColumn ||
+        cells.some((c) => c.line === cell.line && c.column === cell.column && c.slot !== cell.slot);
+      const column = cell.columnGroup
+        ? cell.columnGroup + ' / ' + label
+        : repeated
+          ? label + '（表头第 ' + (cell.slot + 1) + ' 列）'
+          : label;
+      const context = conditions(lines[i] + ' ' + cell.row + ' ' + label);
+      let dataset = datasetOf(lines[i] + ' ' + cell.row);
+      let ambiguity: string | undefined;
+      if (repeated) {
+        const axis = tableAxis(cell.columnGroup ?? '');
+        if (axis.kind === 'split' && (!context['数据划分'] || context['数据划分'] === axis.value))
+          context['数据划分'] = axis.value;
+        else if (axis.kind === 'corpus' && (!dataset || dataset === axis.value))
+          dataset = axis.value;
+        else {
+          context['指标列'] = column;
+          ambiguity = '表中有同名指标列，无法确定正文对应哪一组';
+        }
+      }
       const namedRow = /^(?:our|google|previous|baseline|pretrained)\s/i.test(cell.row);
       const scope = namedRow ? cell.row : subject(cell.row),
         variant = variantOf(cell.row);
@@ -441,11 +460,9 @@ function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) =
         variant,
         value,
         unit,
-        conditions: {
-          ...conditions(lines[i] + ' ' + cell.row + ' ' + cell.column),
-          ...(repeated ? { 指标列: column } : {}),
-        },
-        dataset: datasetOf(lines[i] + ' ' + cell.row),
+        conditions: context,
+        ambiguity,
+        dataset,
         kind: 'table',
         location: '表 ' + heading[1],
         page,
@@ -470,7 +487,10 @@ function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) =
           !scope ||
           !variant ||
           !unique.includes(scope) ||
-          c.slot !== unique.indexOf(scope) ||
+          // Costs and scores can use identical direction labels in either order.
+          (c.repeatedColumn
+            ? !/^BLEU(?: score[s]?)?$/i.test(c.columnGroup ?? '')
+            : c.slot !== unique.indexOf(scope)) ||
           /\[\d|ensemble/i.test(c.row) ||
           !/^\d+(?:\.\d+)?$/.test(c.value) ||
           Number(c.value) > 100 ||
@@ -492,6 +512,8 @@ function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) =
       }
       continue;
     }
+    // Without coordinates, repeated directions cannot be assigned to a group.
+    if (columns.length !== unique.length) continue;
     for (const line of lines.slice(i + hdr + 1, i + hdr + 42)) {
       if (/^(?:Table|Figure|表|图)\s*\d|^\d+(?:\.\d+)?\s+[A-Z]/.test(line)) break;
       const match = line.match(
@@ -780,6 +802,7 @@ export function scanConsistency(pages: readonly PdfPage[]): ConsistencyReport {
           (r) =>
             r.page === record.page &&
             r.anchorLine === record.anchorLine &&
+            r.tablePosition === record.tablePosition &&
             r.value === record.value,
         )
       )

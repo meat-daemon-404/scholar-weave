@@ -8,6 +8,7 @@
  * - 超长教材（500+ 页）章节→页→段落分层分块 (hierarchicalChunk)
  */
 
+import { tableAxis } from './measurement-context';
 import { readerParagraphs } from './ref-jump';
 
 export interface PdfTextLine {
@@ -35,6 +36,9 @@ export interface TableCell {
   table: string;
   row: string;
   column: string;
+  /** Retained even when the other column has no numeric cells on this row. */
+  repeatedColumn?: true;
+  columnGroup?: string;
   slot: number;
   value: string;
   line: string;
@@ -268,6 +272,42 @@ export function trailingCaptions(ordered: PdfTextLine[]) {
   }
   return captions;
 }
+
+const hasStub = (line: PdfTextLine) => /^(?:method|model|方法|模型)$/i.test(line.str.trim());
+
+/** Pair a two-level header only if the same sequence of leaves is repeated
+ * under distinct, geometrically aligned spans. Never count populated cells. */
+function tableHeader(upper: PdfTextLine[], leaves: PdfTextLine[]) {
+  const start = hasStub(leaves[0]!) ? 1 : 0;
+  const parents = upper.length && hasStub(upper[0]!) ? upper.slice(1) : upper;
+  const names = leaves.map((l) => l.str.toLowerCase().replace(/\s+|\(%\)|%/g, ''));
+  const frequency = new Map<string, number>();
+  for (const name of names) frequency.set(name, (frequency.get(name) ?? 0) + 1);
+  const width = parents.length ? (leaves.length - start) / parents.length : 0;
+  const axes = parents.map((p) => tableAxis(p.str.trim()));
+  const grouped =
+    parents.length >= 2 &&
+    Number.isInteger(width) &&
+    axes.every((a) => a.kind === axes[0]!.kind) &&
+    new Set(axes.map((a) => a.value)).size === parents.length &&
+    new Set(names.slice(start, start + width)).size === width &&
+    names.slice(start).every((name, i) => name === names[start + (i % width)]) &&
+    parents.every((parent, i) => {
+      const left = leaves[start + i * width]!;
+      const right = leaves[start + (i + 1) * width - 1]!;
+      const midpoint = (left.x + right.x + (right.w ?? 0)) / 2;
+      const centre = parent.x + (parent.w ?? 0) / 2;
+      return Math.abs(centre - midpoint) <= Math.max(4, (right.x + (right.w ?? 0) - left.x) * 0.22);
+    });
+  return leaves.map((leaf, i) => ({
+    column: leaf.str,
+    ...(frequency.get(names[i]!)! > 1 ? { repeatedColumn: true as const } : {}),
+    ...(grouped && i >= start
+      ? { columnGroup: parents[Math.floor((i - start) / width)]!.str.trim() }
+      : {}),
+  }));
+}
+
 export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(lines)) {
   const bands: PdfTextLine[][] = [];
   for (const item of [...lines].sort((a, b) => b.y - a.y)) {
@@ -280,6 +320,8 @@ export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(
   const tableCells: TableCell[] = [];
   let table = '';
   let header: PdfTextLine[] = [];
+  let columns: ReturnType<typeof tableHeader> = [];
+  let adjacentHeader = false;
   let previousY = Infinity;
   for (const band of bands) {
     const segments: PdfTextLine[][] = [];
@@ -297,6 +339,15 @@ export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(
       header = [];
     }
     previousY = first.y;
+    const upper: PdfTextLine[] = adjacentHeader ? header : [];
+    // A vertically centred row label can occupy its own baseline
+    // between a spanning header and the metric names.
+    adjacentHeader =
+      !!upper[0] &&
+      cells.length === 1 &&
+      hasStub(first) &&
+      first.x + (first.w ?? 0) < upper[0].x &&
+      upper[0].y - first.y < 2 * (first.h || 10);
     if (caption) continue;
     if (
       cells.length >= 2 &&
@@ -327,7 +378,7 @@ export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(
         tableCells.push({
           table: owner,
           row: cells[0]!,
-          column: header[slot]!.str,
+          ...columns[slot]!,
           slot,
           value,
           line,
@@ -339,6 +390,8 @@ export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(
       cells.every((c) => /\p{L}/u.test(c))
     ) {
       header = segments.map((parts) => mergeColumnLines(parts)[0]!);
+      columns = tableHeader(upper, header);
+      adjacentHeader = true;
     }
   }
   return { tableRows, tableCells };
@@ -730,7 +783,9 @@ function compareTables(a: PaperInput, b: PaperInput): TableChange[] {
       if (page.ocrStatus) continue;
       for (const cell of page.tableCells ?? []) {
         const row = cell.row.replace(/\s*\[\d+\]$/, '');
-        const key = JSON.stringify([cell.table, row, cell.slot, cell.column]);
+        // A slot alone cannot identify a repeated leaf across revisions.
+        if (cell.repeatedColumn && !cell.columnGroup) continue;
+        const key = JSON.stringify([cell.table, row, cell.slot, cell.column, cell.columnGroup]);
         map.set(key, map.has(key) ? null : { ...cell, page: page.num });
       }
     }

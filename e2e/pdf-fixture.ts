@@ -1,6 +1,7 @@
 // Tiny plain-text PDFs built in memory keep these browser tests independent of
 // paid model accounts, external document hosts and shared browser state.
-export function fixture(name: string, pages: string[][]) {
+type Line = string | { x: number; text: string }[];
+export function fixture(name: string, pages: Line[][]) {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count ' +
@@ -12,8 +13,24 @@ export function fixture(name: string, pages: string[][]) {
   ];
   for (const lines of pages) {
     const content =
-      'BT /F1 12 Tf 44 730 Td ' +
-      lines.map((line) => '(' + line + ') Tj 0 -22 Td').join('\n') +
+      'BT /F1 12 Tf ' +
+      lines
+        .map((line, i) => {
+          const cells = typeof line === 'string' ? [{ x: 44, text: line }] : line;
+          return cells
+            .map(
+              ({ x, text }) =>
+                '1 0 0 1 ' +
+                x +
+                ' ' +
+                (730 - 22 * i) +
+                ' Tm (' +
+                text.replace(/[()\\]/g, '\\$&') +
+                ') Tj',
+            )
+            .join(' ');
+        })
+        .join('\n') +
       ' ET';
     objects.push(
       '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ' +

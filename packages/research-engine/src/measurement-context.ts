@@ -8,6 +8,24 @@ export const namedModel =
 const device =
   /\b(?:cpus?|gpus?|tpus?|(?:NVIDIA (?:[A-Z]\d{2,4}|RTX\s*\d+)|[AHV]\d00|T4|L4|RTX\s*\d+)(?: GPUs?)?|(?:smart)?phones?|tablets?|laptops?|desktops?|workstations?)\b|手机|平板(?:电脑)?|笔记本(?:电脑)?|台式机|工作站/i;
 const aggregationRule = /\b(?:micro|macro|weighted|samples averaged)\b|宏平均|微平均|加权平均/i;
+function splitLabel(split: string) {
+  return /train|训练/i.test(split) ? '训练集' : /test|测试/i.test(split) ? '测试集' : '验证集';
+}
+
+/** An entire parent label must identify a single condition. Do not promote
+ * a substring of a combined label (e.g. "Test without augmentation"). */
+export function tableAxis(label: string) {
+  if (
+    /^(?:(?:train(?:ing)?|validation|dev|test(?:ing)?)(?:[ -]+(?:set|data|split))?|训练集|验证集|测试集)$/i.test(
+      label,
+    )
+  )
+    return { kind: 'split', value: splitLabel(label) };
+  if (label.match(corpusName)?.[0] === label)
+    return { kind: 'corpus', value: label.toUpperCase().replace(/[- ]/g, '') };
+  return { kind: 'other', value: label.toLowerCase() };
+}
+
 const splitRule =
   /\b(?:train(?:ing)?|validation|dev|test(?:ing)?)\b(?=[ -]+(?:set|data|split|accuracy|precision|recall|macro|micro|F1|AUC|sample|queries|cohort))|训练集|测试集|验证集/i;
 // Papers often omit "set" after a benchmark name. Require a proper name
@@ -31,6 +49,10 @@ function splitName(text: string) {
     ?.toLowerCase();
   if (
     english &&
+    // In "Model R test accuracy", the model is already the subject,
+    // not a second, named evaluation set.
+    !/^(?:model|method) [a-z0-9][\w-]*$/.test(english) &&
+    english.match(namedModel)?.[0] !== english &&
     !/\b(?:on|a|an|the|using|our|this|same|entire|full|held-out|in|for|with|and|of)\b/.test(english)
   )
     return english;
@@ -288,12 +310,7 @@ export function conditions(text: string) {
   const split = fields['数据划分'] || (abbreviated && abbreviated[2]);
   const name = abbreviated ? abbreviated[1]?.toLowerCase() : split && splitName(text);
   if (name) fields['评测集'] = name;
-  if (split)
-    fields['数据划分'] = /train|训练/i.test(split)
-      ? '训练集'
-      : /test|测试/i.test(split)
-        ? '测试集'
-        : '验证集';
+  if (split) fields['数据划分'] = splitLabel(split);
   if (
     /\b(?:without|no|w\/o)\s+(?:data )?augmentation|未使用增强|(?:未采用|未使用|不使用)数据增强/i.test(
       text,

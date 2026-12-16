@@ -335,6 +335,7 @@ export function ConsistencyPanel({
         : '';
   const protocol = !!group?.records[0]?.conditions?.陈述;
   const method = protocol || group?.metric === '参数更新';
+  const unresolvedColumn = group?.records.some((r) => r.ambiguity && r.conditions?.['指标列']);
   const unaligned =
     !!group?.records.some((r) => r.ambiguity) || !!group?.reason?.includes('未能对齐实验对象');
   const multiple = !!group && group.records.length > 3;
@@ -438,15 +439,17 @@ export function ConsistencyPanel({
           ? '需核对解析'
           : method
             ? '训练方法描述待核'
-            : unaligned
-              ? '实验对象未对齐'
-              : limitation ||
-                (group.differs
-                  ? difference
-                  : group.attribution && group.records.some((o) => o.kind === 'table')
-                    ? (group.records.some((o) => o.kind === 'abstract') ? '摘要' : '正文') +
-                      '和表格出现相同数值'
-                    : '所列位置的数值相同');
+            : unresolvedColumn
+              ? '指标列归属待确认'
+              : unaligned
+                ? '实验对象未对齐'
+                : limitation ||
+                  (group.differs
+                    ? difference
+                    : group.attribution && group.records.some((o) => o.kind === 'table')
+                      ? (group.records.some((o) => o.kind === 'abstract') ? '摘要' : '正文') +
+                        '和表格出现相同数值'
+                      : '所列位置的数值相同');
   const sourcePages = Array.from(new Set(group?.records.map((r) => r.page))).sort((a, b) => a - b);
   const slots = Math.min(42, check.total);
   const scope = check.demo
@@ -672,7 +675,11 @@ export function ConsistencyPanel({
             {(multiple || unaligned) && (
               <p className="cons-selection" role="status">
                 共 {group.records.length} 处 · 已选 {included.length} 处 ·{' '}
-                {unaligned ? '核实对象后再勾选' : '勾选要引用的原文'}
+                {unresolvedColumn
+                  ? '确认表头分组后再勾选'
+                  : unaligned
+                    ? '核实对象后再勾选'
+                    : '勾选要引用的原文'}
               </p>
             )}
             <div
