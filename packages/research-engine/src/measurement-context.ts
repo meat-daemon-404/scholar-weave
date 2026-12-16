@@ -173,7 +173,28 @@ export function conditions(text: string) {
   }
   capture(
     '输入长度',
-    /(?:输入|音频|序列|视频)(?:长度|时长)?(?:固定)?(?:为|是|=|：)?\s*(\d+(?:\.\d+)?\s*(?:秒|毫秒|分钟|帧|个字符|tokens?))/i,
+    /(?:输入|音频|序列|视频)(?:长度|时长)?(?:固定)?(?:为|是|=|：)?\s*(\d+(?:\.\d+)?\s*(?:秒|毫秒|分钟|帧|个字符|(?:个\s*)?(?:词元|标记|tokens?)))/i,
+  );
+  const length =
+    fields['输入长度'] ??
+    text
+      .match(
+        /\b(?:input|sequence)(?:\s+length)?(?:\s+(?:of|is|was)|\s*[:=])?\s*(\d+(?:\.\d+)?\s*tokens?)\b|\b(\d+)[- ]token (?:inputs?|sequences?)\b/i,
+      )
+      ?.slice(1)
+      .find(Boolean);
+  if (length)
+    fields['输入长度'] =
+      length.replace(/\s+/g, '').replace(/(?:个)?(?:词元|标记|tokens?)$/i, '') +
+      (/词元|标记|token/i.test(length) || /^\d+$/.test(length) ? ' tokens' : '');
+  if (/未分词|不分词|\b(?:un|de)tokeni[sz]ed\b/i.test(text)) fields['分词方式'] = '未分词';
+  else if (/分词(?:评估|计算|后)|使用分词|\btokeni[sz]ed\b/i.test(text))
+    fields['分词方式'] = '分词';
+  if (/(?:阳性|正)(?:类别|类)|\bpositive[- ]class\b/i.test(text)) fields['目标类别'] = '阳性';
+  else if (/(?:阴性|负)(?:类别|类)|\bnegative[- ]class\b/i.test(text)) fields['目标类别'] = '阴性';
+  capture(
+    '重复次数',
+    /\b(?:across|over|of)\s+(\d+|two|three|four|five|ten)\s+(?:runs?|trials?)\b|(?:\d+|[一二三四五六七八九十]+)次(?:运行|试验)/i,
   );
   capture('随机种子', /(?:\bseed|随机种子)\s*(?:of|is|为|=|:|：)?\s*(\d+)/i);
   capture(
@@ -308,6 +329,9 @@ export function claimContext(
     '采集时段',
     '验证方案',
     '数据增强',
+    '目标类别',
+    '输入长度',
+    '分词方式',
   ];
   if (metric === '延迟' && !/\btrain(?:ing|ed)?\b|训练/i.test(previous))
     keys.push('设备', '批大小', '缓存', '执行位置');

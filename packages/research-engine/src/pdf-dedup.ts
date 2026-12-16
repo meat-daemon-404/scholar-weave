@@ -230,6 +230,44 @@ export function extractTableRows(lines: PdfTextLine[]): string[][] {
 /** Keep the permissive candidate list for browsing. Comparing numbers requires
  * an explicit caption and a column header above the measured cell centre.
  * Positional slots survive blank cells and repeated subheaders in grouped tables. */
+export function trailingCaptions(ordered: PdfTextLine[]) {
+  // Learn the direction from the first table, not the nearest number.
+  // A trailing caption must immediately follow a continuous run of rows.
+  const captions = new Map<string, string>();
+  const seen = new Set<string>();
+  let bottom: boolean | undefined;
+  for (const [i, line] of ordered.entries()) {
+    const caption = line.str.trim().match(/^(Table\s*\d+|表\s*\d+)\s*[:：.-]/i)?.[1];
+    if (!caption) continue;
+    const run: string[] = [];
+    for (let j = i - 1; j >= Math.max(0, i - 80); j--) {
+      const row = ordered[j]!,
+        next = ordered[j + 1]!;
+      const gap = row.y - next.y;
+      if (
+        gap < 0 ||
+        gap > 3.6 * (row.h || 10) ||
+        Math.abs(row.x - line.x) > (line.w || 400) * 0.85 ||
+        !/\p{L}/u.test(row.str) ||
+        !/(?:[\s/](?:--)?\d+(?:\.\d+)?[%x×]?|\sN\/A)\s*$/i.test(row.str) ||
+        /^(?:table|figure|表|图)\s*\d/i.test(row.str)
+      )
+        break;
+      run.push(row.str);
+    }
+    if (bottom === undefined)
+      bottom =
+        run.length >= 2 ||
+        (run.length === 1 && /(?:Model|Method|模型|方法)\s+/i.test(ordered[i - 2]?.str ?? ''));
+    if (!bottom) break;
+    for (const raw of run) {
+      if (seen.has(raw)) captions.delete(raw);
+      else captions.set(raw, caption);
+      seen.add(raw);
+    }
+  }
+  return captions;
+}
 export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(lines)) {
   const bands: PdfTextLine[][] = [];
   for (const item of [...lines].sort((a, b) => b.y - a.y)) {
@@ -237,6 +275,7 @@ export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(
     if (last?.[0] && Math.abs(last[0].y - item.y) < 2.5) last.push(item);
     else bands.push([item]);
   }
+  const lower = trailingCaptions(ordered);
   const tableRows: string[][] = [];
   const tableCells: TableCell[] = [];
   let table = '';
@@ -266,7 +305,7 @@ export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(
       cells.slice(1).some((c) => /^-?\d+(?:\.\d+)?(?:%|[eE][-+]?\d+)?(?:\s|$)/.test(c))
     ) {
       tableRows.push(cells);
-      if (!table || !header.length) continue;
+      if ((!table && !lower.size) || !header.length) continue;
       const rowLines = ordered.filter((l) => Math.abs(l.y - first.y) < 2.5);
       for (const parts of segments.slice(1)) {
         const value = mergeColumnLines(parts)[0]?.str;
@@ -283,9 +322,22 @@ export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(
             ? rowLines[0]!.str
             : undefined);
         if (slot < 0 || !line) continue;
-        tableCells.push({ table, row: cells[0]!, column: header[slot]!.str, slot, value, line });
+        const owner = lower.size ? lower.get(line) : table;
+        if (!owner) continue;
+        tableCells.push({
+          table: owner,
+          row: cells[0]!,
+          column: header[slot]!.str,
+          slot,
+          value,
+          line,
+        });
       }
-    } else if (table && segments.length >= 2 && cells.every((c) => /\p{L}/u.test(c))) {
+    } else if (
+      (table || lower.size) &&
+      segments.length >= 2 &&
+      cells.every((c) => /\p{L}/u.test(c))
+    ) {
       header = segments.map((parts) => mergeColumnLines(parts)[0]!);
     }
   }
@@ -319,6 +371,19 @@ export function orderLines(lines: PdfTextLine[]): PdfTextLine[] {
         last.end = Math.max(last.end, edge(item));
       } else runs.push({ x: item.x, end: edge(item) });
     }
+    // Aligned model/metric headers can repeat down a page without a
+    // text gutter. A column of numeric values is not a second paragraph.
+    if (
+      /^(?:model|method|模型|方法)$/i.test(row[0]?.str.trim() ?? '') &&
+      row
+        .slice(1)
+        .some((cell) =>
+          /^(?:F1|accuracy|precision|recall|BLEU|AUC|准确率|精确率|召回率)\b/i.test(
+            cell.str.trim(),
+          ),
+        )
+    )
+      return;
     const blocks = runs.filter((r) => r.end - r.x >= width * 0.2);
     if (blocks.length !== 2) return;
     // Two wide cells in a centred table can still leave broad outer margins.
@@ -890,7 +955,13 @@ function headingLevel(title: string): OutlineNode['level'] | null {
     )
   )
     return 1;
-  if (/[.。]$/.test(title)) return null;
+  if (
+    /[.。]$/.test(title) ||
+    /^0\.\d+\s+(?:F1|BLEU|points?|ms)\b/i.test(title) ||
+    /^\d+\s+(?:[A-Z][A-Z0-9_-]*\s+){1,3}\([^)]*\)$/.test(title) ||
+    /[.。]\s+[A-Z]/.test(title.replace(/^\d+(?:\.\d+)*\s+/, ''))
+  )
+    return null;
   if (/^\d{1,3}\s+[A-Z\u4e00-\u9fa5]/.test(title)) return 1;
   if (/^\d{1,3}\.\d+\s+\p{L}/u.test(title)) return 2;
   if (/^\d{1,3}\.\d+\.\d+\s+\p{L}/u.test(title)) return 3;

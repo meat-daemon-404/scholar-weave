@@ -1244,7 +1244,15 @@ export function DiscoveryGraphPage() {
     if (value !== 'all' && selectedNode?.community !== value) {
       setSelectedNodeId(graph.nodes.find((node) => node.community === value)?.id ?? '');
     }
-    if (value !== 'all') setPathTargetId('');
+    if (value !== 'all') {
+      setPathTargetId('');
+      requestAnimationFrame(() => {
+        const scope = graphStart.current
+          ?.closest('section')
+          ?.querySelector<HTMLElement>('.sw-net-scope');
+        scope?.scrollIntoView?.({ block: 'start', behavior: 'instant' });
+      });
+    }
   }
 
   function direction(fw: CitationGraphResult['futureWorkBridges'][number], index: number) {
@@ -1379,6 +1387,7 @@ export function DiscoveryGraphPage() {
               <div className="sw-net-scope">
                 <span role="status">
                   可见 {visibleNodes.length} / {graph.nodes.length} 篇 · {scopedEdges} 条引用
+                  {!scopedEdges && ' · 组内无连线'}
                 </span>
                 <button type="button" onClick={() => filterTo('all')}>
                   查看全网关联

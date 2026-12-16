@@ -82,12 +82,27 @@ const metric =
   /\b(?:EM|F1|F-1|Accuracy|Acc|Recall|Precision|AUC|BLEU|Latency|Model|Dataset)\b|模型|准确率|召回率|数据集|精确率|延迟/i;
 const clip = (s: string, n = 265) => (s.length <= n ? s : s.slice(0, n) + '…');
 
+// A merged baseline can contain adjacent sub-tables. Only crop if a
+// separate named row and a repeated EM/F1 header verify the boundary.
+export function localTableRow(p: PdfPage, r: SourceLine) {
+  const rows = lines(p);
+  if (!rows.slice(Math.max(0, r.line - 24), r.line).some((s) => /^(?:EM F1 ){1,4}EM F1$/i.test(s)))
+    return r.anchorLine;
+  const last = r.anchorLine.match(
+    /\d+\.\d+ ([\p{L}][\w -]{1,40} \((?:single|ensemble)\) \d+\.\d+ \d+\.\d+)$/iu,
+  )?.[1];
+  if (!last) return r.anchorLine;
+  const boundary = r.anchorLine.length - last.length;
+  return r.at >= boundary ? last : r.anchorLine.slice(0, boundary).trimEnd();
+}
+
 export function sourceContext(pages: PdfPage[], r: SourceLine) {
   const idx = pages.findIndex((p) => p.num === r.page);
   const p = pages[idx];
   if (!p || r.ocr) return [];
   const rows = lines(p),
     before = rows.slice(Math.max(0, r.line - 22), r.line);
+  if (localTableRow(p, r) !== r.anchorLine) return ['并列表格 · EM / F1，请回原图核对分栏。'];
   const header = before.findLastIndex(isTable);
   const nearby = before.slice(header < 0 ? -6 : header);
   const hints: string[] = [];
@@ -144,6 +159,8 @@ export function manualNote(pages: PdfPage[], rows: SourceLine[]) {
   return [
     '手动对照 · 未经自动核验，请复核指标和条件。',
     ...rows.flatMap((r) => {
+      const page = pages.find((p) => p.num === r.page);
+      const cropped = page ? localTableRow(page, r) : r.anchorLine;
       const left = Math.max(0, r.at - 178),
         end = r.at + r.snippet.length + 178;
       const part =
@@ -155,7 +172,7 @@ export function manualNote(pages: PdfPage[], rows: SourceLine[]) {
           r.snippet +
           (r.ocr ? ' · OCR 候选，须对照原图' : '') +
           '　「' +
-          literal(part) +
+          literal(cropped === r.anchorLine ? part : cropped) +
           '」',
         ...sourceContext(pages, r).map(literal),
       ];

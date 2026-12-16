@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronDown,
   FilePenLine,
+  Check,
   ScanSearch,
   Scale,
   ShieldQuestion,
@@ -20,6 +21,7 @@ import {
 } from '../lib/workspace-store';
 import {
   checkPaper,
+  reviewKey,
   matchPoint,
   pointTarget,
   type PaperCheck,
@@ -108,6 +110,14 @@ export function InspectionLaunch({
 function quote(o: Observation) {
   const text = o.excerpt ?? o.anchorLine;
   const start = text.indexOf(o.value);
+  if (o.metric === '参数更新' && start >= 0)
+    return (
+      <>
+        {text.slice(0, start)}
+        <mark>{o.value}</mark>
+        {text.slice(start + o.value.length)}
+      </>
+    );
   if (start < 0) return text;
   const left = text.slice(0, start);
   const right = text.slice(start + o.value.length);
@@ -131,18 +141,6 @@ function recordLabel(o: Observation) {
   return [o.location, '第 ' + o.page + ' 页', o.tablePosition].filter(Boolean).join(' · ');
 }
 const opinions = ['保留分歧', '实验条件不同', '需核对解析'];
-function reviewKey(check: PaperCheck, group: PaperCheck['groups'][number]) {
-  const signature = JSON.stringify([
-    group.metric,
-    group.scope,
-    group.variant,
-    group.dataset,
-    group.records.map((r) => [r.page, r.location, r.anchorLine, r.unit, r.value]),
-  ]);
-  let hash = 2166136261;
-  for (const char of signature) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
-  return 'scholarweave:review:1:' + (check.digest || check.id) + ':' + hash.toString(36);
-}
 export function ConsistencyPanel({
   check,
   upload,
@@ -160,6 +158,7 @@ export function ConsistencyPanel({
   const [initial, setInitial] = useState<SourceLine>();
   const [scopeOpen, setScopeOpen] = useState(false);
   const [index, setIndex] = useState(0);
+  const [selection, setSelection] = useState<Record<number, number[]>>({});
   const [picked, pick] = useState<number | null>(null);
   const [copied, setCopied] = useState('');
   const comparable = check.groups.filter((g) => g.records.length > 1);
@@ -256,6 +255,20 @@ export function ConsistencyPanel({
       : group?.status === 'uncertain'
         ? '实验条件待确认'
         : '';
+  const method = group?.metric === '参数更新';
+  const multiple = !!group && group.records.length > 3;
+  const choice = group
+    ? (selection[index] ?? (multiple ? [] : group.records.map((_, i) => i)))
+    : [];
+  const included = group?.records.filter((_, i) => choice.includes(i)) ?? [];
+  const subset = !!group && included.length !== group.records.length;
+  const chosenKey = group
+    ? reviewKey(check, group) + (subset ? '/' + choice.join(',') : '')
+    : undefined;
+  const ready = included.length > 0;
+  const differences = Array.from(
+    new Set(group?.records.flatMap((o) => Object.keys(o.conditions ?? {})) ?? []),
+  ).filter((key) => new Set(group?.records.map((o) => o.conditions?.[key])).size > 1);
   const note = group
     ? [
         ...(check.demo ? ['示例定位 · 仅摘录所列位置，尚未按原件检查全文。'] : []),
@@ -271,18 +284,29 @@ export function ConsistencyPanel({
           : []),
         subject +
           ' · ' +
-          (review === '实验条件不同'
-            ? '不同实验条件下的原始记录'
-            : limitation ||
-              (group.differs
-                ? '不同位置记录值有分歧，需核对实验条件'
-                : '所列记录值相同，语义需复核')),
-        ...(group.reason ? [group.reason + '，不直接计算差值。'] : []),
-        ...(group.attribution ? [group.attribution] : []),
-        ...(group.conversion ? ['换算依据 · ' + group.conversion] : []),
-        ...group.records.map((o) => recordLabel(o) + '　' + o.value + o.unit),
+          (subset
+            ? '所选原文摘录 · 未单独比较'
+            : method
+              ? '训练方法描述待核'
+              : review === '实验条件不同'
+                ? '不同实验条件下的原始记录'
+                : limitation ||
+                  (group.differs
+                    ? '不同位置记录值有分歧，需核对实验条件'
+                    : '所列记录值相同，语义需复核')),
+        ...(!subset && group.reason ? [group.reason + (method ? '。' : '，不直接计算差值。')] : []),
+        ...(!subset && group.attribution ? [group.attribution] : []),
+        ...(!subset && group.conversion ? ['换算依据 · ' + group.conversion] : []),
+        ...included.map((o) =>
+          [
+            recordLabel(o) + '　' + o.value + o.unit,
+            ...Object.entries(o.conditions ?? {}).map(([k, v]) => k + ' ' + v),
+            ...(method ? [o.anchorLine] : []),
+            ...(o.wrappedLines ? ['跨行读数，需核对原页'] : []),
+          ].join(' · '),
+        ),
         ...(inferred ? ['摘要未注明型号，依据表格及正文推定。'] : []),
-        ...(review ? ['个人复核意见 · ' + review] : []),
+        ...(review ? [(subset ? '整组' : '') + '个人复核意见 · ' + review] : []),
       ].join('\n')
     : '';
   const values = group?.normalized ?? [];
@@ -306,13 +330,17 @@ export function ConsistencyPanel({
         ? '实验条件不同'
         : review === '需核对解析'
           ? '需核对解析'
-          : limitation ||
-            (group.differs
-              ? difference
-              : group.attribution && group.records.some((o) => o.kind === 'table')
-                ? (group.records.some((o) => o.kind === 'abstract') ? '摘要' : '正文') +
-                  '和表格出现相同数值'
-                : '所列位置的数值相同');
+          : method
+            ? '训练方法描述待核'
+            : limitation ||
+              (group.differs
+                ? difference
+                : group.attribution && group.records.some((o) => o.kind === 'table')
+                  ? (group.records.some((o) => o.kind === 'abstract') ? '摘要' : '正文') +
+                    '和表格出现相同数值'
+                  : '所列位置的数值相同');
+  const sourcePages = Array.from(new Set(group?.records.map((r) => r.page))).sort((a, b) => a - b);
+  const slots = Math.min(42, check.total);
   const scope = check.demo
     ? backed
       ? '已定位 ' + group?.records.length + ' 处 · 全文待查'
@@ -325,6 +353,7 @@ export function ConsistencyPanel({
       data-diff={!!group?.differs && review !== '实验条件不同' && review !== '需核对解析'}
       data-comparison={group?.status}
       data-explicit={check.explicit}
+      data-method={method}
       data-demo={check.demo}
     >
       <div className="cons-head">
@@ -369,7 +398,8 @@ export function ConsistencyPanel({
           </p>
           <p>
             支持带方向的
-            BLEU、准确率、精确率、召回率、F1、AUC、样本量和延迟。表格需有明确的指标列与实验对象。分组依赖相邻文字，可能遗漏记录或混入不同实验。
+            BLEU、准确率、精确率、召回率、F1、AUC、样本量和延迟。表格需有明确的指标列与实验对象。分组依赖相邻文字，可能遗漏记录或混入不同实验。可辅助定位同一验证集的
+            EM 表格记录，也可提示训练方法中相反的冻结与更新表述，需人工确认。
           </p>
           {inferred && (
             <p>
@@ -432,9 +462,25 @@ export function ConsistencyPanel({
               >
                 <ChevronLeft size={16} />
               </button>
-              <span aria-live="polite">
-                {index + 1} / {comparable.length}
-              </span>
+              <label className="cons-jump">
+                <span aria-live="polite">
+                  {index + 1} / {comparable.length}
+                </span>
+                <ChevronDown size={12} aria-hidden />
+                <select
+                  aria-label="跳至指定对照组"
+                  value={index}
+                  onChange={(e) => navigate(Number(e.target.value))}
+                >
+                  {comparable.map((g, j) => (
+                    <option value={j} key={j}>
+                      {j + 1} ·{' '}
+                      {[g.dataset, objectLabel(g.scope), g.metric].filter(Boolean).join(' · ')} · 第{' '}
+                      {Array.from(new Set(g.records.map((o) => o.page))).join('、')} 页
+                    </option>
+                  ))}
+                </select>
+              </label>
               <button
                 type="button"
                 aria-label="下一组指标"
@@ -448,64 +494,138 @@ export function ConsistencyPanel({
         </div>
         {group ? (
           <>
-            <p className="cons-caption">
-              {subject} <span>{check.title}</span>
-            </p>
+            <div className="cons-meta">
+              <p className="cons-caption">
+                {subject} <span>{check.title}</span>
+              </p>
+              {!check.demo && sourcePages.length > 1 && slots >= 4 && (
+                <div
+                  className="cons-map"
+                  role="img"
+                  aria-label={'本组原文位于第 ' + sourcePages.join('、') + ' 页'}
+                >
+                  <span aria-hidden="true">
+                    {Array.from({ length: slots }, (_, n) => {
+                      const hits = sourcePages.filter(
+                        (page) => Math.round(((page - 1) * (slots - 1)) / (check.total - 1)) === n,
+                      );
+                      return (
+                        <i
+                          key={n}
+                          data-hit={hits.length > 0}
+                          data-active={
+                            picked !== null && hits.includes(group.records[picked]?.page ?? -1)
+                          }
+                        />
+                      );
+                    })}
+                  </span>
+                  <small>
+                    第{' '}
+                    {sourcePages.length > 4
+                      ? sourcePages[0] + '–' + sourcePages.at(-1)
+                      : sourcePages.join('、')}{' '}
+                    页
+                  </small>
+                </div>
+              )}
+            </div>
             {group.attribution && !(group.reason && check.explicit) && (
               <p className="cons-basis">{group.attribution}</p>
             )}
             {(group.reason || group.conversion) && (
               <p className="cons-basis">
                 {group.reason
-                  ? group.reason + '，不直接计算差值。'
+                  ? group.reason + (method ? '。' : '，不直接计算差值。')
                   : '统一单位后比较 · ' + group.conversion}
               </p>
             )}
-            <div className="cons-grid" data-count={Math.min(3, group.records.length)}>
+            {multiple && (
+              <p className="cons-selection" role="status">
+                共 {group.records.length} 处 · 已选 {included.length} 处 · 勾选要引用的原文
+              </p>
+            )}
+            <div
+              className="cons-grid"
+              data-many={multiple}
+              data-count={Math.min(3, group.records.length)}
+            >
               {group.records.map((o, i) => (
-                <button
-                  type="button"
-                  key={i}
-                  disabled={upload.importing || (!paper && !check.demo)}
-                  aria-label={
-                    (check.demo && !paper ? '载入原件并定位' : '定位') +
-                    recordLabel(o) +
-                    ' · ' +
-                    o.value +
-                    o.unit
-                  }
-                  onClick={() => open(o, i)}
-                  data-selected={picked === i}
-                  data-fetch-target={i === fetchIndex ? true : undefined}
-                  data-secondary={
-                    group.differs &&
-                    review !== '实验条件不同' &&
-                    review !== '需核对解析' &&
-                    values[i] !== values[0]
-                  }
-                  title={o.anchorLine}
-                >
-                  <span>
-                    {recordLabel(o)}
-                    {inferred && o.kind === 'abstract' && !o.variant && (
-                      <small className="cons-inferred">型号推定</small>
-                    )}
-                    <ArrowUpRight size={15} />
-                  </span>
-                  <strong>
-                    {o.value}
-                    <small>{o.unit || o.metric}</small>
-                  </strong>
-                  <span className="cons-excerpt">{quote(o)}</span>
-                  {group.reason && group.records.some((r) => r.conditions?.['数据划分']) && (
-                    <span className="cons-split">
-                      数据划分 · {o.conditions?.['数据划分'] ?? '未注明'}
+                <div className="cons-entry" key={i} data-chosen={choice.includes(i)}>
+                  <button
+                    type="button"
+                    disabled={upload.importing || (!paper && !check.demo)}
+                    aria-label={
+                      (check.demo && !paper ? '载入原件并定位' : '定位') +
+                      recordLabel(o) +
+                      ' · ' +
+                      o.value +
+                      o.unit
+                    }
+                    onClick={() => open(o, i)}
+                    data-selected={picked === i}
+                    data-fetch-target={i === fetchIndex ? true : undefined}
+                    data-secondary={
+                      group.differs &&
+                      review !== '实验条件不同' &&
+                      review !== '需核对解析' &&
+                      values[i] !== values[0]
+                    }
+                    title={o.anchorLine}
+                  >
+                    <span>
+                      {recordLabel(o)}
+                      {inferred && o.kind === 'abstract' && !o.variant && (
+                        <small className="cons-inferred">型号推定</small>
+                      )}
+                      <ArrowUpRight size={15} />
                     </span>
+                    <strong>
+                      {o.value}
+                      <small>
+                        {method
+                          ? /冻结|froze|freeze/i.test(o.value)
+                            ? '冻结'
+                            : '更新'
+                          : o.unit || o.metric}
+                      </small>
+                    </strong>
+                    <span className="cons-excerpt">{quote(o)}</span>
+                    {differences.map((k) => (
+                      <span className="cons-split" key={k}>
+                        {k} · {o.conditions?.[k] ?? '未注明'}
+                      </span>
+                    ))}
+                    {o.wrappedLines && <span className="cons-split">跨行读数 · 核对两行原文</span>}
+                  </button>
+                  {backed && !check.demo && (
+                    <label className="cons-pick">
+                      <input
+                        type="checkbox"
+                        checked={choice.includes(i)}
+                        aria-label={'引用第 ' + (i + 1) + ' 处 · ' + recordLabel(o) + ' ' + o.value}
+                        onChange={() => {
+                          setCopied('');
+                          setSelection({
+                            ...selection,
+                            [index]: choice.includes(i)
+                              ? choice.filter((n) => n !== i)
+                              : [...choice, i].sort((a, b) => a - b),
+                          });
+                        }}
+                      />
+                      <span className="cons-checkmark" aria-hidden="true">
+                        <Check size={12} strokeWidth={3} />
+                      </span>
+                      {choice.includes(i) ? '已选入引用' : '选入引用'}
+                    </label>
                   )}
-                </button>
+                </div>
               ))}
             </div>
-            {!check.demo && check.explicit && <ComparisonDetail key={index} group={group} />}
+            {!check.demo && check.explicit && !multiple && (
+              <ComparisonDetail key={index} group={group} />
+            )}
             {review && (
               <p className="cons-explain" role="status">
                 个人复核意见 · {review}。
@@ -516,17 +636,21 @@ export function ConsistencyPanel({
             )}
             {group.attribution ? null : check.demo && !paper ? (
               <p className="cons-source">
-                {upload.importing ? '正在载入原件…' : '点数字可定位原页，请核对实验条件。'}{' '}
+                {upload.importing
+                  ? upload.busyMsg || '正在载入原件…'
+                  : '点数字可定位原页，请核对实验条件。'}{' '}
               </p>
             ) : (
               <p className="cons-explain">
                 {review === '实验条件不同'
                   ? '已按个人复核意见标注，保留各处原值。'
-                  : limitation
-                    ? '点击数值回看原句，确认两处实验设置后再引用。'
-                    : group.differs
-                      ? '引用前请核对数据集、统计口径和实验条件。'
-                      : '仅比较以上数值，实验条件和结论仍需人工复核。'}
+                  : method
+                    ? '点击任一陈述可回到原文，请核对训练阶段和参数范围。'
+                    : limitation
+                      ? '点击数值回看原句，确认两处实验设置后再引用。'
+                      : group.differs
+                        ? '引用前请核对数据集、统计口径和实验条件。'
+                        : '仅比较以上数值，实验条件和结论仍需人工复核。'}
               </p>
             )}
             {!check.demo && !paper && (
@@ -664,7 +788,9 @@ export function ConsistencyPanel({
           ) : (
             group && (
               <span className="cons-count">
-                {group.records.length} 处记录
+                {subset
+                  ? '已选 ' + choice.length + ' / ' + group.records.length
+                  : group.records.length + ' 处记录'}
                 {conflicts.length > 1 && ' · ' + conflicts.length + ' 组分歧'}
               </span>
             )
@@ -701,6 +827,7 @@ export function ConsistencyPanel({
             <button
               type="button"
               className="cons-copy"
+              disabled={!ready}
               onClick={async () => {
                 try {
                   await navigator.clipboard.writeText(
@@ -732,17 +859,22 @@ export function ConsistencyPanel({
             <button
               type="button"
               className="cons-write"
+              disabled={!ready}
               onClick={() =>
                 onNote({
                   paperId: paper.id,
                   text: note,
                   digest: paper.sha256,
-                  reviewKey: reviewKey(check, group),
+                  reviewKey: chosenKey,
                 })
               }
             >
               <FilePenLine size={14} />
-              引用到草稿
+              {subset
+                ? ready
+                  ? '引用所选 ' + included.length + ' 处'
+                  : '请选择证据'
+                : '引用到草稿'}
             </button>
           )}
         </div>

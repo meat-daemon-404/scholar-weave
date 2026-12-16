@@ -211,6 +211,26 @@ export const ResearchTurn = memo(function ResearchTurn({
   return (
     <article className="research-turn sw-turn-item sw-enter" id={'turn-' + turn.id}>
       {!turn.check?.explicit && <div className="question-bubble">{turn.goal}</div>}
+      {turn.isolated && turn.check && (turn.review || onReview) && (
+        <button
+          type="button"
+          className="review-jump"
+          onClick={(e) => {
+            const target = e.currentTarget
+              .closest('article')
+              ?.querySelector<HTMLDetailsElement>('.claim-review');
+            if (target) {
+              target.open = true;
+              target.querySelector('summary')?.focus();
+              target.scrollIntoView?.({ block: 'center' });
+            } else onReview?.(turn.id);
+          }}
+        >
+          <CircleAlert size={16} />
+          模型稿已隔离 · 原文可查{' '}
+          <span>{turn.review ? '核对 ' + turn.review.items.length + ' 项' : '查看审计'} ↓</span>
+        </button>
+      )}
       {turn.check && upload && onNote && (
         <ConsistencyPanel check={turn.check} upload={upload} onNote={onNote} onScan={onScan} />
       )}

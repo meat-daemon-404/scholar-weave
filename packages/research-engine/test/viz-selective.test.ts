@@ -10,10 +10,11 @@ import {
 } from '../src/copilot-viz';
 
 const csv = 'Model,A,B,C\n"A&B",2,3,4\nβ_2,2,4,4\n"c,d",-1,5,4';
+// Bars and lines reserve space beneath zero for negative values.
 // Golden hashes of the complete serialized result with population SD captions and per-category bar colors.
 const baseline = {
-  bar: '593ac097b5fa61d796bd03f6d1b7de82a8980222bd19d750034befddaa169048',
-  line: '029ceab55dd71a9335aece95e21e94872c6d3e63c2db60fed37e983900f18a2a',
+  bar: '52f0d643c098e87b86d8d121493f2b6f351e4a82c1a879b6130975300ba80066',
+  line: 'f322d2eb16d645fad2a5252be82e41d895f9f99ef7e328b2bab0bc7d2cd5b8a5',
   scatter: 'e70ae9d29e0ddcb6effeebd99768dfcdf9a69ff356b2ae95d94c0a12769148c5',
   radar: 'be79a97537e27a490c98e17f27561e76b1315231b86cf72f0bccc46d2062a378',
 };

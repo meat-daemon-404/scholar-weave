@@ -7,7 +7,7 @@ import {
   namedModel,
   numericValue,
 } from './measurement-context';
-import type { PdfPage } from './pdf-dedup';
+import { trailingCaptions, type PdfPage } from './pdf-dedup';
 
 export interface Observation {
   /** More than one plausible experiment owns this value. Never normalize it. */
@@ -20,6 +20,7 @@ export interface Observation {
   unit: string;
   page: number;
   anchorLine: string;
+  wrappedLines?: string[];
   /** Optional excerpt with line wraps rejoined. Navigation always uses anchorLine. */
   excerpt?: string;
   location: string;
@@ -161,7 +162,7 @@ const number = String.raw`(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)`;
 const unit = String.raw`(%|％|per\s?cent\b|(?:milli|micro)?seconds?\b|(?:m|u|μ|µ)?s(?:ecs?)?\b|minutes?\b|毫秒|微秒|秒钟?|分钟)?`;
 const following = new RegExp(
   String.raw`^\s*(?:(?:score|[得分数值]{1,2}|@\s*\d+\b|[的在]?\s*第?\s*\d{1,2}(?:\.\d+)?\s*百分位(?:数|处)?)\s*)?` +
-    String.raw`(?:(?:of|on|for|from)\s+(?:[a-z][\w-]*\s+){1,12}?(?=(?:of|at|is|was|reaches|reached|equals|stands at|achieves|[:=])\s*\d))?` +
+    String.raw`(?:(?:across|over)\s+(?:\d+|two|three|four|five|ten)\s+(?:runs?|trials?)\s+)?(?:(?:of|on|for|from)\s+(?:[a-z][\w-]*\s+){1,12}?(?=(?:of|at|is|was|reaches|reached|equals|stands at|achieves|[:=])\s*\d))?` +
     String.raw`(?:(?:of|at|is|was|reaches|reached|equals|stands at|achieves|comprised|included|contained|consisted of|(?:最终)?(?:确定)?为|达到|可达|达|是|共|(?:缩短|延长|提高|上升|增加|降|下降|降低)\s*(?:到|至)|[:=：])\s*){0,2}` +
     number +
     String.raw`\s*` +
@@ -181,7 +182,7 @@ function prose(
   sentence: string,
   antecedent: string,
   place: Place,
-  anchorAt: (at: number) => string,
+  anchorAt: (at: number, length: number) => string[],
   push: (o: Observation) => void,
 ) {
   if (!/\d/.test(sentence)) return;
@@ -235,12 +236,15 @@ function prose(
       : before!.index! + before![0].indexOf(m[1]!);
     const value = m[1]!,
       unit = m[2] ?? '';
-    const anchorLine = anchorAt(numberAt);
-    if (!anchorLine.includes(value)) continue;
+    const originals = anchorAt(numberAt, value.length);
+    const anchorLine = originals[0]!;
+    if (!originals.join('').includes(value)) continue;
     // A range, comparison, relative gain or confidence interval is not an
     // absolute measurement. Test both ends, including units inside the range.
     const prefix = sentence.slice(0, numberAt);
     const suffix = sentence.slice(numberAt + value.length);
+    if (/^\s+\d+(?:\.\d+)?\s*(?:%|％|[。,.]|$)/.test(suffix) || /(?:^|[^\w])\d\s+$/.test(prefix))
+      continue;
     if (
       /^(?:,\d|\.\d|\s*(?:±|[-–—~～]\s*\d))/.test(suffix) ||
       /\d\s*(?:[%％]|ms|秒)?\s*(?:to|[-–—~～至]|or|或|、)\s*$/i.test(prefix) ||
@@ -304,10 +308,13 @@ function prose(
           ? ''
           : target || subject(prior);
     if (metric === 'BLEU' && !scope) continue;
+    if (/^\s*(?:%|％)?\s*(?:F1\s+)?(?:im-?\s*provement|gain|increase|decrease)\b/i.test(suffix))
+      continue;
     const excerpt = [prior, sentence].filter(Boolean).join(' ');
     push({
       ...place,
       anchorLine,
+      ...(originals.length > 1 ? { wrappedLines: originals } : {}),
       ...(anchorLine === excerpt ? {} : { excerpt }),
       metric,
       value,
@@ -325,14 +332,22 @@ function prose(
 // header. The column position comes from the header, not a known model or score.
 function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) => void) {
   const page = source.num;
+  // Also remap cached imports parsed before lower captions were supported.
+  const lower = trailingCaptions(source.lines ?? []);
+  const pageCells = lower.size
+    ? source.tableCells?.flatMap((c) => {
+        const table = lower.get(c.line);
+        return table ? [{ ...c, table }] : [];
+      })
+    : source.tableCells;
   for (let i = 0; i < lines.length; i++) {
     const heading = lines[i]!.match(/^(?:Table|表)\s*(\d+)\b/i);
     if (!heading) continue;
     const window = lines.slice(i, i + 8);
-    const cells = source.tableCells?.filter((c) => c.table.match(/\d+/)?.[0] === heading[1]) ?? [];
+    const cells = pageCells?.filter((c) => c.table.match(/\d+/)?.[0] === heading[1]) ?? [];
     // Linearized tables are safe only with one explicit metric, one named row
     // and a single value. Never infer missing slots from a multi-column row.
-    if (!cells.length) {
+    if (!cells.length && !lower.size) {
       const header = window[1]?.match(
         /^(?:Model|Method|模型|方法)\s+(Accuracy|Precision|Recall|F1|AUC|准确率|召回率|精确率)(\s*\(%\))?$/i,
       );
@@ -368,7 +383,14 @@ function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) =
         (!['样本量', '延迟'].includes(metric) && +value > 100)
       )
         continue;
-      const scope = subject(cell.row),
+      const repeated = cells.some(
+        (c) => c.line === cell.line && c.column === cell.column && c.slot !== cell.slot,
+      );
+      const column = repeated
+        ? cell.column + '（第 ' + (cell.slot + 1) + ' 个数据列）'
+        : cell.column;
+      const namedRow = /^(?:our|google|previous|baseline|pretrained)\s/i.test(cell.row);
+      const scope = namedRow ? cell.row : subject(cell.row),
         variant = variantOf(cell.row);
       if (!scope && !variant) continue;
       push({
@@ -377,15 +399,19 @@ function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) =
         variant,
         value,
         unit,
-        conditions: conditions(lines[i] + ' ' + cell.row + ' ' + cell.column),
+        conditions: {
+          ...conditions(lines[i] + ' ' + cell.row + ' ' + cell.column),
+          ...(repeated ? { 指标列: column } : {}),
+        },
         dataset: datasetOf(lines[i] + ' ' + cell.row),
         kind: 'table',
         location: '表 ' + heading[1],
         page,
         anchorLine: cell.line,
-        tablePosition: cell.row + ' × ' + cell.column,
+        tablePosition: cell.row + ' × ' + column,
       });
     }
+    if (lower.size) continue;
     const hdr = window.findIndex((s) => /^\s*(?:Model\s+)?EN[-→](?:FR|DE|ZH)\b/i.test(s));
     if (hdr < 0 || !window.slice(0, hdr + 1).some((s) => /\bBLEU\b/i.test(s))) continue;
     const columns = Array.from(window[hdr]!.matchAll(pair), (m) => direction(m[0]));
@@ -454,7 +480,7 @@ function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) =
   }
 }
 
-type Segment = { raw: string; text: string };
+type Segment = { raw: string; text: string; pos?: PdfPage['lines'][number] };
 
 // Join visual wraps before recognizing metrics and qualifiers. Character
 // offsets point back into the original lines, never into an inferred excerpt.
@@ -462,23 +488,41 @@ function scanParagraph(lines: Segment[], place: Place, push: (o: Observation) =>
   if (!lines.length) return;
   let text = '';
   const offsets: number[] = [];
-  for (const line of lines) {
+  for (const [i, line] of lines.entries()) {
+    // Only repair a split decimal on adjacent, left-aligned prose lines.
+    // Keep both literal source lines for the PDF overlay and draft return.
+    const prev = lines[i - 1]?.pos,
+      here = line.pos;
+    const decimal =
+      prev &&
+      here &&
+      prev.h &&
+      here.h &&
+      Math.abs(here.x - prev.x) < prev.h &&
+      Math.abs(here.h - prev.h) < prev.h * 0.2 &&
+      prev.y > here.y &&
+      prev.y - here.y <= 2.2 * prev.h &&
+      (prev.w ?? 0) > prev.h * 9 &&
+      /(?:为|是|达|[=:：]|\b(?:of|was|is))\s*\d{1,2}$/i.test(text) &&
+      /^\d?\.\d+(?:[%％]|毫秒|ms|。|[.,;\s]|$)/.test(line.text);
     const join =
-      text.endsWith('-') || (/\p{Script=Han}$/u.test(text) && /^\p{Script=Han}/u.test(line.text));
+      decimal ||
+      text.endsWith('-') ||
+      (/\p{Script=Han}$/u.test(text) && /^\p{Script=Han}/u.test(line.text));
     if (text && !join) text += ' ';
     offsets.push(text.length);
     text += line.text;
   }
-  let index = 0;
-  const anchorAt = (at: number) => {
-    while (index + 1 < offsets.length && offsets[index + 1]! <= at) index++;
-    return lines[index]!.raw;
+  const anchorAt = (at: number, length: number) => {
+    const start = offsets.findLastIndex((x) => x <= at);
+    const end = offsets.findLastIndex((x) => x < at + length);
+    return lines.slice(start, end + 1).map((l) => l.raw);
   };
   let start = 0,
     antecedent = '';
   const visit = (end: number) => {
     const sentence = text.slice(start, end);
-    prose(sentence, antecedent, place, (offset) => anchorAt(start + offset), push);
+    prose(sentence, antecedent, place, (offset, length) => anchorAt(start + offset, length), push);
     antecedent = sentence.length <= 480 ? sentence : '';
   };
   for (const boundary of text.matchAll(/(?<=[。!?；;！？])\s*|(?<=\.)\s+/gu)) {
@@ -598,7 +642,7 @@ export function scanConsistency(pages: readonly PdfPage[]): ConsistencyReport {
       }
       // Bound malformed pages with no punctuation or paragraph geometry.
       if (size + current.length > 4800) flush();
-      buffer.push({ raw, text: current });
+      buffer.push({ raw, text: current, pos });
       size += current.length;
     }
     flush();
@@ -656,7 +700,12 @@ export function scanConsistency(pages: readonly PdfPage[]): ConsistencyReport {
       continue;
     }
     for (const row of claims) {
-      const key = JSON.stringify([row.metric, row.scope, row.dataset]);
+      const key = JSON.stringify([
+        row.metric,
+        row.scope,
+        row.dataset,
+        row.conditions?.['指标列'] ? [row.page, row.location, row.conditions['指标列']] : null,
+      ]);
       const list = scopes.get(key) ?? [];
       list.push(row);
       scopes.set(key, list);
@@ -710,7 +759,10 @@ export function scanConsistency(pages: readonly PdfPage[]): ConsistencyReport {
     }
   }
   groups.sort(
-    (a, b) => Number(b.differs) - Number(a.differs) || b.records.length - a.records.length,
+    (a, b) =>
+      Number(b.differs) - Number(a.differs) ||
+      Number(!!b.attribution) - Number(!!a.attribution) ||
+      b.records.length - a.records.length,
   );
   return {
     groups,

@@ -861,6 +861,13 @@ function includesLiteral(source: string, literal: string) {
   return !/\d$/.test(literal) || !/^(?:[\d%]|\.\d)/.test(source.slice(end, end + 2));
 }
 
+export function verificationSentences(text: string) {
+  return text
+    .replace(/\b(fig|tab|sec|ch|pp?)\.\s+(?=\d)/gi, '$1.')
+    .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/)
+    .filter((s) => s.trim());
+}
+
 function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: number[]) {
   const unsupported = new Set<string>();
   const badRefs = new Set<string>();
@@ -868,17 +875,13 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
     if (!/^(?:19|20)\d\d$/.test(m[1] ?? '') && !hits.some((h) => h.chunk.text.includes(m[0])))
       badRefs.add(m[0]);
   }
-  const lines = text
-    .replace(/\b(fig|tab|sec|ch|pp?)\.\s+(?=\d)/gi, '$1.')
-    .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/)
-    .filter((s) => s.trim())
-    .flatMap((sentence, lineIndex) => {
-      // Keep explicit local citations together with their own page/table,
-      // even when several differently cited statements share a sentence.
-      const parts = sentence.split(/(?<=\])\s*(?:[,，;；]|和|与|以及|and\b)\s*/i);
-      const assertions = parts.every((part) => /\[E\d+\b/i.test(part)) ? parts : [sentence];
-      return assertions.map((line) => ({ lineIndex, line }));
-    });
+  const lines = verificationSentences(text).flatMap((sentence, lineIndex) => {
+    // Keep explicit local citations together with their own page/table,
+    // even when several differently cited statements share a sentence.
+    const parts = sentence.split(/(?<=\])\s*(?:[,，;；]|和|与|以及|and\b)\s*/i);
+    const assertions = parts.every((part) => /\[E\d+\b/i.test(part)) ? parts : [sentence];
+    return assertions.map((line) => ({ lineIndex, line }));
+  });
   // A heading and a paragraph are distinct spans, not a synthesized quote.
   const locators = hits.map(() => new Set<string>());
   const spans = hits.map(({ chunk }, i) =>

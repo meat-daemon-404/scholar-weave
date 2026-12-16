@@ -396,7 +396,7 @@ function renderChart(
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
       const val = minY + t * spanY;
       const y = pad.top + plotH - t * plotH;
-      return `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${pad.left + plotW}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1" /><text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#475569">${val.toFixed(1)}</text>`;
+      return `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${pad.left + plotW}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1" /><text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#475569">${spanY < 0.4 ? Number(val.toPrecision(5)) : val.toFixed(1)}</text>`;
     });
 
     const xTicks = (minX === maxX ? [minX] : [minX, minX + spanX / 2, maxX]).map(
@@ -419,19 +419,52 @@ function renderChart(
   }
 
   const extent = columnRange(dataset, yCol, plan?.stats);
-  const maxVal = Math.max(extent.max, 1) * 1.12;
-  const minVal = Math.min(0, extent.min);
-  const range = Math.max(1e-6, maxVal - minVal);
-
+  const span = Math.max(0, extent.max) - Math.min(0, extent.min) || 1;
+  const maxVal = Math.max(0, extent.max) + (extent.max >= 0 ? span * (compact ? 0.18 : 0.12) : 0);
+  const minVal = Math.min(0, extent.min) - (extent.min < 0 ? span * (compact ? 0.2 : 0.12) : 0);
+  const range = maxVal - minVal;
   const barSlot = plotW / dataset.rows.length;
-  const shortLabel = (label: string) => {
-    const limit = compact
-      ? Math.max(3, Math.floor((barSlot - 6) / (/[\u3400-\u9fff]/.test(label) ? 20 : 12)))
-      : 14;
-    return compact && label.length > limit
-      ? label.slice(0, limit - 1) + '…'
-      : label.slice(0, limit);
-  };
+  const names = dataset.rows.map((row, i) => String(row[dataset.labelColumn] ?? i + 1));
+  const needsKey = names.some(
+    (name) =>
+      name.length >
+      Math.min(
+        14,
+        (barSlot - 5) / (/[\u3400-\u9fff]/.test(name) ? (compact ? 20 : 12) : compact ? 12 : 7),
+      ),
+  );
+  const tickLabel = (i: number) => (needsKey ? '[' + (i + 1) + ']' : names[i]!);
+  const fontSize = compact ? 17 : 12;
+  const keyRows: string[] = [];
+  if (needsKey)
+    names.forEach((name, i) => {
+      const limit = Math.floor(
+        (width - pad.left - pad.right - 46) / fontSize / (/[^\p{ASCII}]/u.test(name) ? 1 : 0.65),
+      );
+      const characters = Array.from(name);
+      for (let j = 0; j < Math.max(1, characters.length); j += limit) {
+        const y = height + fontSize + keyRows.length * (fontSize + 7);
+        keyRows.push(
+          (j === 0
+            ? '<text x="' +
+              pad.left +
+              '" y="' +
+              y +
+              '" font-weight="700" fill="#334155">' +
+              tickLabel(i) +
+              '</text>'
+            : '') +
+            '<text x="' +
+            (pad.left + 44) +
+            '" y="' +
+            y +
+            '" fill="#334155">' +
+            escapeXml(characters.slice(j, j + limit).join('')) +
+            '</text>',
+        );
+      }
+    });
+  const totalHeight = height + (keyRows.length ? keyRows.length * (fontSize + 7) + 12 : 0);
   const barW = Math.min(48, barSlot * 0.62);
 
   let marksSvg: string;
@@ -449,17 +482,16 @@ function renderChart(
     marksSvg = [
       `<path d="${pathD}" fill="none" stroke="${palette[0] ?? '#0072B2'}" stroke-width="2.5" stroke-linejoin="round" />`,
       ...pts.map(
-        (pt) =>
+        (pt, i) =>
           `<circle cx="${pt.cx.toFixed(1)}" cy="${pt.cy.toFixed(1)}" r="5" fill="${pt.color}" stroke="#ffffff" stroke-width="1.5" />` +
           `<text x="${pt.cx.toFixed(1)}" y="${(pt.cy - 10).toFixed(1)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#1e293b">${pt.val}</text>` +
-          `<text x="${pt.cx.toFixed(1)}" y="${pad.top + plotH + (compact ? 24 : 18)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#334155">${escapeXml(shortLabel(pt.label))}</text>`,
+          `<text x="${pt.cx.toFixed(1)}" y="${pad.top + plotH + (compact ? 24 : 18)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#334155">${escapeXml(tickLabel(i))}</text>`,
       ),
     ].join('\n  ');
   } else {
     marksSvg = dataset.rows
       .map((row, idx) => {
         const val = Number(row[yCol]);
-        const label = String(row[dataset.labelColumn] ?? idx + 1);
         const zeroY = pad.top + (maxVal / range) * plotH;
         const valueY = pad.top + ((maxVal - val) / range) * plotH;
         const h = Math.abs(zeroY - valueY);
@@ -468,8 +500,8 @@ function renderChart(
         const color = palette[idx % palette.length];
         return [
           `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${color}" rx="2" />`,
-          `<text x="${(x + barW / 2).toFixed(1)}" y="${(val < 0 ? valueY + 13 : y - 6).toFixed(1)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#1e293b">${val}</text>`,
-          `<text x="${(x + barW / 2).toFixed(1)}" y="${pad.top + plotH + (compact ? 24 : 18)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#334155">${escapeXml(shortLabel(label))}</text>`,
+          `<text x="${(x + barW / 2).toFixed(1)}" y="${(val < 0 ? valueY + (compact ? 21 : 14) : y - 6).toFixed(1)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#1e293b">${val}</text>`,
+          `<text x="${(x + barW / 2).toFixed(1)}" y="${pad.top + plotH + (compact ? 24 : 18)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#334155">${escapeXml(tickLabel(idx))}</text>`,
         ].join('');
       })
       .join('\n  ');
@@ -480,12 +512,12 @@ function renderChart(
     const y = pad.top + plotH - t * plotH;
     return [
       `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${pad.left + plotW}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1" />`,
-      `<text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="${compact ? 18 : 10.5}" fill="#475569">${val.toFixed(1)}</text>`,
+      `<text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="${compact ? 18 : 10.5}" fill="#475569">${Number(val.toPrecision(5))}</text>`,
     ].join('');
   });
 
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" style="background:#ffffff;font-family:Helvetica,Arial,sans-serif">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${totalHeight}" width="100%" style="background:#ffffff;font-family:Helvetica,Arial,sans-serif">`,
     `  <text x="${pad.left}" y="26" font-size="${compact ? 21 : 14}" font-weight="700" fill="#0f172a">${escapeXml(compact && title.length > 43 ? title.slice(0, 42) + '…' : title)}</text>`,
     `  ${yTicks.join('\n  ')}`,
     `  <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + plotH}" stroke="#0f172a" stroke-width="1.2" />`,
@@ -493,7 +525,8 @@ function renderChart(
     `  ${marksSvg}`,
     `  <text transform="translate(${compact ? 21 : 17} ${pad.top + plotH / 2}) rotate(-90)" text-anchor="middle" font-size="${compact ? 19 : 12}" fill="#0f172a">${escapeXml(yCol)}</text>`,
     `  <text x="${pad.left + plotW / 2}" y="${height - 12}" text-anchor="middle" font-size="${compact ? 19 : 12}" fill="#0f172a">${escapeXml(dataset.labelColumn)}</text>`,
-    `</svg>`,
+    '<g font-size="' + fontSize + '">' + keyRows.join('') + '</g>',
+    '</svg>',
   ].join('\n');
 }
 

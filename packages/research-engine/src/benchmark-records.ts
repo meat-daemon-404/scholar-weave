@@ -1,4 +1,5 @@
 import type { MeasurementGroup, Observation } from './consistency';
+import { contextLinks, methodLinks } from './context-links';
 import { benchmarkColumns } from './benchmark-columns';
 import { pairedScoreLinks } from './paired-scores';
 import type { PdfPage } from './pdf-dedup';
@@ -13,7 +14,8 @@ export function benchmarkLinks(
   direction?: (text: string) => string,
 ): MeasurementGroup[] {
   // Ordinary prose and long textbooks need no second layout pass.
-  const possible = /^[ \t]*(?:(?:System|Model|Method)s?|Table Experiment)[ \t]+/im;
+  const possible =
+    /^[ \t]*(?:(?:System|Model|Method)s?[ \t]+|Table (?:\d+|Experiment))|\b(?:encoder|decoder|backbone)\b|编码器|解码器|主干网络/im;
   if (!pages.some((p) => !p.ocrStatus && possible.test(p.text.slice(0, 90000)))) return [];
   const native = pages
     .filter((p) => !p.ocrStatus && p.text.trim())
@@ -26,6 +28,8 @@ export function benchmarkLinks(
         .filter((s) => s && s.length <= 2400),
     }));
   return [
+    ...methodLinks(native),
+    ...contextLinks(native, direction),
     ...pairedScoreLinks(native),
     ...benchmarkColumns(native, direction),
     ...versionedLinks(native),

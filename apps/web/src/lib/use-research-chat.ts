@@ -17,6 +17,7 @@ import {
   distillResearchAntibody,
   extractPremiseClaims,
   recallImmuneMemory,
+  verificationSentences,
   verifyClaimAgainstSources,
   type ResearchAntibody,
   type RagSearchHit,
@@ -56,7 +57,26 @@ interface ReviewSource {
   hit: RagSearchHit;
   digest?: string;
 }
+function reviewKeywords(sentence: string, source: string) {
+  // Only reuse terms literally present in the selected source. No isolated
+  // sentence, unsupported number, or text from another paper is sent back.
+  const keywords =
+    sentence.match(
+      /\b(?:F1|BLEU|AUC|EM|SQuAD|precision|recall|accuracy|latency|batch|training|DistilBERT|BERT|Transformer)\b|准确率|精确率|召回率|延迟|训练|参数|样本量|\b\d+(?:\.\d+)?%?/gi,
+    ) ?? [];
+  const allowed = new Set(source.toLowerCase().match(/[\w.]+%?|[\u3400-\u9fff]+/g));
+  return [
+    ...new Set(
+      keywords.filter(
+        (k) => allowed.has(k.toLowerCase()) || (/^[\u3400-\u9fff]/.test(k) && source.includes(k)),
+      ),
+    ),
+  ]
+    .slice(0, 6)
+    .join('、');
+}
 interface ReviewPlan {
+  targets?: string[][];
   question: string;
   items: ReviewIssue[];
   sources: ReviewSource[];
@@ -393,18 +413,26 @@ export function useResearchChat() {
     const pinned = plan?.sources.find((s) => s.source.evidenceId === evidenceId);
     if (!turn.isolated || !plan || !pinned || !plan.items.includes(issue)) return;
     const question = plan.question;
+    const terms = plan.targets?.[plan.items.indexOf(issue)]?.[plan.sources.indexOf(pinned)];
     const prompt = [
-      '原问题「' + question + '」',
+      '只处理一个疑点。研究主题「' + question.slice(0, 200) + '」',
+      issue.sentence ? '待核位置为原稿第 ' + issue.sentence + ' 句。' : '核对所选出处。',
+      '仅摘录一条与疑点相关的原句，保留实验对象、数字与单位。找不到时只回答“本段依据不足 [E1]”。',
+      terms ? '优先核对所选段落里的这些词或数值「' + terms + '」。' : '',
       '单独复核 · ' + issueLabels[issue.reason] + '。',
       '只根据本轮 [E1] 摘录能直接回答的原句并标注 [E1]。不要补全缺失的数值或跨篇推断。',
     ].join('\n');
-    return sendGoal(prompt, 'starter', { question, pinned });
+    return sendGoal(prompt, 'starter', {
+      question,
+      pinned,
+      label: '复核 E' + evidenceId + ' · ' + issueLabels[issue.reason],
+    });
   }
 
   async function sendGoal(
     rawGoal: string,
     source: 'composer' | 'starter',
-    followUp?: { question: string; pinned: ReviewSource },
+    followUp?: { question: string; pinned: ReviewSource; label: string },
   ) {
     const trimmed = rawGoal.trim();
     if (!trimmed || abortControllerRef.current) return;
@@ -431,7 +459,7 @@ export function useResearchChat() {
     const scopeLabel = pinned
       ? '仅限上轮 E' +
         pinned.source.evidenceId +
-        ' · ' +
+        ' → 本轮 E1 · ' +
         pinned.source.label +
         (pinned.source.original
           ? ' · 第 ' + pinned.source.page + ' 页'
@@ -755,7 +783,7 @@ export function useResearchChat() {
       ...prev,
       {
         id: turnId,
-        goal: trimmed,
+        goal: followUp?.label ?? trimmed,
         scopeLabel,
         comparison: comparison
           ? { total: selectedIds.length, count: passages.length, passages }
@@ -924,11 +952,22 @@ export function useResearchChat() {
         !!finalBlockedCitations.length ||
         !!conflicts ||
         !!uncertain);
+    const reviewItems = Array.from(
+      new Map(
+        issues.map((i) => [JSON.stringify([i.sentence, i.reason, i.evidenceIds]), i]),
+      ).values(),
+    );
+    const sentences = isolated ? verificationSentences(finalFullText) : [];
     const review: ReviewPlan | undefined =
       isolated && delivered.length && issues.length
         ? {
             question,
-            items: issues,
+            items: reviewItems,
+            targets: reviewItems.map((i) =>
+              reviewed.map((hit) =>
+                reviewKeywords(sentences[i.sentence - 1] ?? '', hit.chunk.text),
+              ),
+            ),
             sources: delivered.map((source, i) => ({
               source,
               digest: papers.find((p) => p.id === source.paperId)?.sha256,
@@ -1018,23 +1057,27 @@ export function useResearchChat() {
               notice: isolated
                 ? !ragHits.length
                   ? '所选文献中未找到依据，请补充文献后重试。'
-                  : uncertain
-                    ? '请核对两处记录的实验条件。原文信息不全，暂不能判断是否矛盾。'
-                    : conflicts
-                      ? '同一指标在原文中有不同记录。请逐项打开上方数字，确认数据集、型号和统计口径。'
-                      : [
-                          finalBlockedNumbers.length
-                            ? '有 ' + finalBlockedNumbers.length + ' 项数值或归属未获支持'
-                            : '',
-                          finalBlockedCitations.length
-                            ? '有 ' + finalBlockedCitations.length + ' 处引用未匹配'
-                            : '',
-                        ]
-                          .filter(Boolean)
-                          .join('，') +
-                        '。' +
-                        (finalBlockedNumbers.length ? '请核对原句中的实验对象、数值与单位。' : '') +
-                        (finalBlockedCitations.length ? '请核对证据编号和原件页码。' : '')
+                  : pinned
+                    ? '这条疑点仍未解决。原文已保留，请核对所选片段。详细未通过项见下方。'
+                    : uncertain
+                      ? '请核对两处记录的实验条件。原文信息不全，暂不能判断是否矛盾。'
+                      : conflicts
+                        ? '同一指标在原文中有不同记录。请逐项打开上方数字，确认数据集、型号和统计口径。'
+                        : [
+                            finalBlockedNumbers.length
+                              ? '有 ' + finalBlockedNumbers.length + ' 项数值或归属未获支持'
+                              : '',
+                            finalBlockedCitations.length
+                              ? '有 ' + finalBlockedCitations.length + ' 处引用未匹配'
+                              : '',
+                          ]
+                            .filter(Boolean)
+                            .join('，') +
+                          '。' +
+                          (finalBlockedNumbers.length
+                            ? '请核对原句中的实验对象、数值与单位。'
+                            : '') +
+                          (finalBlockedCitations.length ? '请核对证据编号和原件页码。' : '')
                 : usedMode === 'deterministic' && fallbackText !== fallbackBody
                   ? fallbackText.slice(fallbackBody.length).trim()
                   : undefined,
@@ -1052,7 +1095,7 @@ export function useResearchChat() {
     appendAuditLog({
       id: turnId,
       timestamp: new Date().toISOString(),
-      goal: trimmed,
+      goal: followUp?.label ?? trimmed,
       mode: usedMode,
       modelUsed,
       systemPrompt: csvAnswer ? 'CSV 本地计算，无模型请求' : exactSystemPrompt,

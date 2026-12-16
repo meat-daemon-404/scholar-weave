@@ -1,6 +1,6 @@
 import { restorePair } from '../lib/source-pair';
 import { useWritingDraft } from '../lib/use-writing-draft';
-import type { EvidenceNote } from '../lib/inspect-paper';
+import { restoreAutomatic, pointTarget, type EvidenceNote } from '../lib/inspect-paper';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChartColumn,
@@ -467,7 +467,6 @@ export function CopilotVizPage({
         refs.reduce((max, n) => (Number.isSafeInteger(n) ? Math.max(max, n) : max), 0) + 1;
       const cite = note.text
         .trim()
-        .slice(0, 2600)
         .replace(/\[(\d+)\]/g, '〔$1〕')
         .split(/\r?\n/)
         .map((l) => '> ' + l)
@@ -621,7 +620,37 @@ export function CopilotVizPage({
               </section>
             )}
             {Object.entries(notes).map(([key, block]) => {
-              if (!key.startsWith('sw-pair:') || !draft.includes(block)) return null;
+              if (!draft.includes(block)) return null;
+              if (key.startsWith('scholarweave:review:1:')) {
+                const source = library.find((p) => p.sha256 === key.split(':')[3]);
+                const rows = source ? restoreAutomatic(source, key) : [];
+                return (
+                  <div className="draft-pair" key={key}>
+                    {source && rows.length ? (
+                      <>
+                        <span title={source.title}>
+                          回到原页 · {source.arxivId || source.title}
+                        </span>
+                        {rows.map((row, i) => (
+                          <button
+                            data-reader-return="草稿"
+                            type="button"
+                            key={i}
+                            title={row.anchorLine}
+                            onClick={() => openCitationInReader(pointTarget(source.id, row))}
+                          >
+                            {row.location} · 第 {row.page} 页 · {row.value}
+                            {row.unit} ↗
+                          </button>
+                        ))}
+                      </>
+                    ) : (
+                      <span>重新勾选同一份 PDF 可回查原文。若解析位置已改变，请重新核对。</span>
+                    )}
+                  </div>
+                );
+              }
+              if (!key.startsWith('sw-pair:')) return null;
               const source = library.find((p) => p.sha256 === key.split(':')[1]);
               const anchors =
                 source?.pages && source.sha256 ? restorePair(source.pages, source.sha256, key) : [];

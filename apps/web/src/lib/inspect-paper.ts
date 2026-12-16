@@ -74,6 +74,7 @@ export function checkForQuestion(paper: WorkspacePaper | undefined, question: st
     ['延迟', /延迟|latency/i],
     ['样本量', /样本量|sample size/i],
     ['F1', /F1/i],
+    ['EM', /\bEM\b|exact match/i],
     ['AUC', /AUC/i],
   ] as const;
   const metrics = requested.filter(([, pattern]) => pattern.test(question)).map(([name]) => name);
@@ -100,6 +101,13 @@ export function checkForQuestion(paper: WorkspacePaper | undefined, question: st
 }
 
 export function pointTarget(id: string, r: Observation): CitationTarget {
+  if (r.wrappedLines?.length)
+    return {
+      paperId: id,
+      page: r.page,
+      snippet: r.wrappedLines[0]!,
+      referenceLines: r.wrappedLines,
+    };
   return { paperId: id, page: r.page, snippet: r.value, anchorLine: r.anchorLine };
 }
 
@@ -189,4 +197,31 @@ export function directReadout(
     return unit ? x + ' ' + unit[1] : x;
   });
   return items.length || missing.length ? { items, missing: claims } : undefined;
+}
+
+export function reviewKey(check: PaperCheck, group: PaperCheck['groups'][number]) {
+  const signature = JSON.stringify([
+    group.metric,
+    group.scope,
+    group.variant,
+    group.dataset,
+    group.records.map((r) => [r.page, r.location, r.anchorLine, r.unit, r.value]),
+  ]);
+  let hash = 2166136261;
+  for (const char of signature) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return 'scholarweave:review:1:' + (check.digest || check.id) + ':' + hash.toString(36);
+}
+
+// A saved block links only to the identical PDF and the same ordered sources.
+// Recompute observations instead of persisting article text or stale coordinates.
+export function restoreAutomatic(paper: WorkspacePaper, key: string) {
+  const check = checkPaper(paper);
+  if (!check?.digest || check.demo) return [];
+  const [base, subset] = key.split('/');
+  const hits = check.groups.filter((g) => reviewKey(check, g) === base);
+  if (hits.length !== 1) return [];
+  const group = hits[0]!;
+  const indexes = subset ? subset.split(',').map(Number) : group.records.map((_, i) => i);
+  if (indexes.some((i) => !Number.isInteger(i) || !group.records[i])) return [];
+  return indexes.map((i) => group.records[i]!);
 }

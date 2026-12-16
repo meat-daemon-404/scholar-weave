@@ -1131,6 +1131,13 @@
 }
 
 .sw-net-scope {
+  scroll-margin-top: 6px;
+  position: sticky;
+  z-index: 6;
+  top: 0;
+  background: var(--card);
+  padding: 4px 9px;
+  border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
