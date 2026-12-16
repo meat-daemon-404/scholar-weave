@@ -107,26 +107,26 @@ export function InspectionLaunch({
   );
 }
 
-function quote(o: Observation) {
+function quote(o: Observation, focusValue: boolean) {
   const text = o.excerpt ?? o.anchorLine;
   const start = text.indexOf(o.value);
-  if ((text.length <= 108 || o.conditions?.陈述 || o.metric === '参数更新') && start >= 0)
-    return (
-      <>
-        {text.slice(0, start)}
-        <mark>{o.value}</mark>
-        {text.slice(start + o.value.length)}
-      </>
-    );
   if (start < 0) return text;
+  const full = text.length <= 108 || o.conditions?.陈述 || o.metric === '参数更新';
   const left = text.slice(0, start);
   const right = text.slice(start + o.value.length);
-  // Keep the score visible even when a long PDF line wraps on a phone.
+  const prefix =
+    !full && left.length > 46
+      ? '…' + left.slice(-44).replace(/^(?:[a-z]+[,;:]?\s+)?…?\s*/i, '')
+      : left;
+  // On phones the card clamps to two lines. Elide only the lead-in, never the measured token.
+  const keep = /[\u3400-\u9fff]/.test(prefix.slice(-24)) ? 10 : 24;
+  const split = focusValue && prefix.length > keep ? prefix.length - keep : 0;
   return (
     <>
-      {left.length > 46 ? '…' + left.slice(-44).replace(/^(?:[a-z]+[,;:]?\s+)?…?\s*/i, '') : left}
+      {split > 0 && <span className="cons-lead">{prefix.slice(0, split)}</span>}
+      {prefix.slice(split)}
       <mark>{o.value}</mark>
-      {right.length > 22 ? right.slice(0, 21) + '…' : right}
+      {!full && right.length > 22 ? right.slice(0, 21) + '…' : right}
     </>
   );
 }
@@ -322,6 +322,20 @@ export function ConsistencyPanel({
       ].join('\n')
     : '';
   const values = group?.normalized ?? [];
+  // Match the detector's grouping; a reader's selection is not a vote on correctness.
+  const numericDiff =
+    !!group?.differs &&
+    !method &&
+    !limitation &&
+    !unaligned &&
+    review !== '实验条件不同' &&
+    review !== '需核对解析';
+  const pair =
+    numericDiff &&
+    !multiple &&
+    !group.conversion &&
+    values.length === group.records.length &&
+    new Set(values).size === 2;
   const fetchIndex = Math.max(
     0,
     values.findIndex((v) => v !== values[0]),
@@ -434,6 +448,11 @@ export function ConsistencyPanel({
         )}
         <div className="cons-result">
           <h3 aria-live="polite">{summary}</h3>
+          {pair && !review && (
+            <span className="cons-caution">
+              {values.length === 3 ? '两处相同也不能定论' : '差值不代表对错'}
+            </span>
+          )}
           {group && fullCheck && onScan && (
             <button
               type="button"
@@ -567,10 +586,16 @@ export function ConsistencyPanel({
             <div
               className="cons-grid"
               data-many={multiple}
+              data-pair={pair}
               data-count={Math.min(3, group.records.length)}
             >
               {group.records.map((o, i) => (
                 <div className="cons-entry" key={i} data-chosen={choice.includes(i)}>
+                  {pair && i > 0 && (
+                    <span className="cons-relation" aria-hidden="true">
+                      {values[i - 1] === values[i] ? '=' : '≠'}
+                    </span>
+                  )}
                   <button
                     type="button"
                     disabled={upload.importing || (!paper && !check.demo)}
@@ -584,13 +609,7 @@ export function ConsistencyPanel({
                     onClick={() => open(o, i)}
                     data-selected={picked === i}
                     data-fetch-target={i === fetchIndex ? true : undefined}
-                    data-secondary={
-                      check.demo &&
-                      group.differs &&
-                      review !== '实验条件不同' &&
-                      review !== '需核对解析' &&
-                      values[i] !== values[0]
-                    }
+                    data-secondary={pair && values[i] !== values[0]}
                     title={o.anchorLine}
                   >
                     <span>
@@ -612,7 +631,7 @@ export function ConsistencyPanel({
                             : o.unit || o.metric}
                       </small>
                     </strong>
-                    <span className="cons-excerpt">{quote(o)}</span>
+                    <span className="cons-excerpt">{quote(o, numericDiff)}</span>
                     {!protocol &&
                       differences.map((k) => (
                         <span className="cons-split" key={k}>
@@ -661,7 +680,7 @@ export function ConsistencyPanel({
               <p className="cons-source">
                 {upload.importing
                   ? upload.busyMsg || '正在载入原件…'
-                  : '点数字可定位原页，请核对实验条件。'}{' '}
+                  : '点读数载入原件，核对原句与实验条件。'}{' '}
               </p>
             ) : (
               <p className="cons-explain">
@@ -671,9 +690,11 @@ export function ConsistencyPanel({
                     ? '点击任一陈述可回到原文，请核对实验对象、阶段和适用范围。'
                     : limitation
                       ? '点击数值回看原句，确认两处实验设置后再引用。'
-                      : group.differs
-                        ? '引用前请核对数据集、统计口径和实验条件。'
-                        : '仅比较以上数值，实验条件和结论仍需人工复核。'}
+                      : numericDiff && backed && !review
+                        ? '点读数核对原句和实验条件。仍难判断，可在「待复核」中选「保留分歧」。'
+                        : group.differs
+                          ? '引用前请核对数据集、统计口径和实验条件。'
+                          : '仅比较以上数值，实验条件和结论仍需人工复核。'}
               </p>
             )}
             {!check.demo && !paper && (

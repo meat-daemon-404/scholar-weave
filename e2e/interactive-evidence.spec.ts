@@ -1,0 +1,90 @@
+import { test, expect, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+test.use({ serviceWorkers: 'block' });
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+test.beforeEach(async ({ page, isMobile }) => {
+  if (!isMobile) await page.setViewportSize({ width: 1366, height: 768 });
+  await page.route('**/api/research/health', (route) =>
+    route.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'controlled' } }),
+  );
+});
+test('the front page follows the selected evidence and opens its exact passage', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const hero = page.locator('.case-study');
+  const next = button(page, '下一条证据');
+  await expect(hero).toContainText('41.0');
+  for (const [title, value, cta] of [
+    ['英译德', '28.4 BLEU', '定位英译德原句'],
+    ['训练', '3.5 days', '定位训练原句'],
+  ] as const) {
+    await next.click();
+    await expect(hero.getByRole('heading')).toContainText(title);
+    await expect(hero.locator('strong')).toHaveText(value);
+    await expect(hero).not.toContainText('41.8');
+    await button(page, cta).click();
+    await expect(page.locator('[aria-current=location] mark')).toContainText(value);
+    await page.keyboard.press('Escape');
+    await expect(button(page, '查看示例原文')).toBeFocused();
+  }
+  await next.click();
+  await expect(hero.getByRole('heading')).toContainText('该引用哪个数');
+  await expect(hero.locator('strong')).toHaveText(['41.8', '41.0']);
+  await button(page, '论文矛盾检测 · 核对三处原文').click();
+  const panel = page.locator('.consistency').last();
+  await expect(panel).toContainText('0.8 BLEU');
+  await expect(panel.locator('.cons-relation')).toHaveText(['=', '≠']);
+  await expect(panel.locator('.cons-excerpt mark')).toHaveText(['41.8', '41.8', '41.0']);
+});
+
+test('compare excerpts and inspect the actual counterexample without changing workspace or sending data', async ({
+  page,
+  isMobile,
+}) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 640 });
+  const calls: string[] = [];
+  await page.route('**/api/research/{agent,arxiv,models}/**', (route) => {
+    calls.push(route.request().url());
+    return route.abort();
+  });
+  await page.goto('/');
+  const draft = page.getByLabel('输入科研目标或问题');
+  await draft.fill('保留这条问题');
+  const opener = page.locator('.case-explore');
+  await opener.click();
+  const dialog = page.getByRole('dialog', { name: '证据对照室' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('tbody td b')).toHaveText(['41.8', '41.8', '41.0']);
+  await expect(dialog.getByText('未变')).toBeVisible();
+  await expect(dialog.getByText(/非全文检测/)).toBeVisible();
+  await expect(dialog.getByRole('link')).toHaveCount(6);
+  for (const version of [1, 7]) {
+    const links = dialog.getByRole('link', { name: new RegExp('打开 v' + version + ' 原件') });
+    for (const [index, pageNumber] of [1, 8, 8].entries()) {
+      await expect(links.nth(index)).toHaveAttribute(
+        'href',
+        'https://arxiv.org/pdf/1706.03762v' + version + '#page=' + pageNumber,
+      );
+    }
+  }
+  await button(page, '分辨率反例').click();
+  await expect(dialog).toContainText('实验条件不同');
+  await expect(dialog.locator('.resolution-pair strong')).toHaveText(['224 × 224', '384 × 384']);
+  await expect(dialog.locator('.resolution-pair b')).toHaveText(['81.2%', '84.5%']);
+  await dialog.getByText('核对两页原句').click();
+  await expect(dialog.locator('blockquote').first()).toContainText('81.2');
+  await expect(dialog.locator('blockquote').last()).toContainText('84.5');
+  expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  const saved = page.waitForEvent('download');
+  await dialog.getByRole('link', { name: '下载 J12.pdf' }).click();
+  const file = await saved;
+  expect(readFileSync(await file.path()).equals(readFileSync('examples/J12.pdf'))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(dialog).not.toBeVisible();
+  await expect(opener).toBeFocused();
+  await expect(draft).toHaveValue('保留这条问题');
+  await expect(page.getByText(/已入库「/)).toHaveCount(0);
+  expect(calls).toEqual([]);
+});

@@ -358,7 +358,7 @@ test('a long model name stays accessible on a narrow screen and the browser tint
   await expect(tint).toHaveAttribute('content', light);
   await button(page, '下一条证据').click();
   await button(page, '查看示例原文').click();
-  await expect(page.locator('[aria-current=location]')).toContainText('41.8 BLEU');
+  await expect(page.locator('[aria-current=location] mark')).toContainText('28.4 BLEU');
   await button(page, '图谱').click();
   await button(page, '查看示例图谱').click();
   await button(page, '写作与制图').click();

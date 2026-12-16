@@ -183,6 +183,25 @@
   color: var(--ink);
   letter-spacing: 0.01em;
 }
+.cons-caution {
+  color: var(--ink-2);
+  font-size: 13px;
+  margin-inline-end: auto;
+  border-inline-start: 1px solid var(--line-field);
+  margin-inline-start: 6px;
+  padding-inline-start: 12px;
+  line-height: 1.35;
+}
+@container report (max-width: 740px) {
+  .cons-caution {
+    font-size: 12px;
+    padding-inline-start: 8px;
+    margin-inline-start: 2px;
+  }
+  .cons-result:has(button) .cons-caution {
+    display: none;
+  }
+}
 .cons-nav {
   gap: 6px;
   font: 550 12px/1 var(--font-sans);
@@ -250,6 +269,26 @@
   color: var(--gold);
   background: color-mix(in srgb, var(--gold-wash) 70%, var(--bg));
   border-color: color-mix(in srgb, var(--gold) 22%, var(--line));
+}
+.cons-relation {
+  display: none;
+  pointer-events: none;
+}
+@container report (min-width: 720px) {
+  .cons-grid[data-pair='true'] {
+    column-gap: 28px;
+  }
+  .cons-relation {
+    position: absolute;
+    display: block;
+    width: 28px;
+    inset-inline-end: 100%;
+    top: 50%;
+    transform: translateY(-50%);
+    color: var(--ink-2);
+    text-align: center;
+    font: 600 21px/1 var(--font-sans);
+  }
 }
 .cons-grid button:is(:hover, :focus-visible, [data-selected='true']) {
   border-color: currentColor;
@@ -481,6 +520,31 @@
   color: inherit;
   background: none;
   border-bottom: 1px solid currentColor;
+}
+.cons-grid[data-pair='true'] button {
+  --reading-color: var(--accent);
+}
+.cons-grid[data-pair='true'] button[data-secondary='true'] {
+  --reading-color: var(--gold);
+}
+.cons-grid[data-pair='true'] button[data-selected='true'] {
+  --reading-color: var(--cta-ink);
+}
+.consistency .cons-grid[data-pair='true'] .cons-excerpt mark {
+  color: var(--reading-color);
+  background: color-mix(in srgb, var(--reading-color) 13%, transparent);
+  border-color: var(--reading-color);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+@container report (max-width: 540px) {
+  .cons-excerpt .cons-lead {
+    font-size: 0;
+  }
+  .cons-excerpt .cons-lead::before {
+    content: '…';
+    font-size: 12px;
+  }
 }
 @container report (max-width:500px) {
   .consistency .cons-caption span {

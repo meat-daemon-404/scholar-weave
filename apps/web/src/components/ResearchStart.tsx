@@ -29,6 +29,7 @@ import { checkPaper, type PaperCheck } from '../lib/inspect-paper';
 import { InspectionLaunch } from './ConsistencyPanel';
 import { PaperCover } from './PaperCover';
 import { EvidenceSky } from './EvidenceSky';
+import { CaseComparison } from './CaseComparison';
 import './research-cover.css';
 
 // Match numbers and units in the offline teaching example for the local reader.
@@ -40,20 +41,26 @@ function trainingExamples(paper?: WorkspacePaper) {
     {
       label: 'WMT 2014 · 英译法',
       short: '英译法',
+      headline: ['同一篇论文，', '该引用哪个数？'],
+      quote: ['English-to-French · ', ''],
       re: /(and )(\d+(?:\.\d+)?) (BLEU)( on WMT 2014 English-to-French)\b/,
     },
     {
       label: 'WMT 2014 · 英译德',
       short: '英译德',
+      headline: ['换成英译德，', '得分是多少？'],
+      quote: ['… achieves ', ' on WMT 2014…'],
       re: /(Our big Transformer model achieves )(\d+(?:\.\d+)?) (BLEU)( on WMT 2014 English-to-German)\b/,
     },
     {
       label: '训练时长 · 8 张 P100',
       short: '训练时长',
+      headline: ['训练这个模型，', '用了多久？'],
+      quote: ['… after training for ', ' on 8 P100 GPUs…'],
       re: /(after training for )(\d+(?:\.\d+)?) (days)( on 8 P100 GPUs)\b/,
     },
   ];
-  return metrics.flatMap(({ label, short, re }) => {
+  return metrics.flatMap(({ label, short, re, headline, quote }) => {
     for (const page of pages) {
       for (const line of page.lines) {
         const match = line.str.match(re);
@@ -63,6 +70,8 @@ function trainingExamples(paper?: WorkspacePaper) {
           {
             label,
             short,
+            headline,
+            quote,
             title: paper.title.replace(/^示例节选 · /, ''),
             target: { paperId: paper.id, page: page.num, snippet },
             score,
@@ -208,37 +217,66 @@ export function Welcome({
                 <div className="case-intro">
                   <p className="case-source">
                     <ScanSearch size={16} aria-hidden />
-                    论文矛盾检测 · 示例 <cite lang="en">{example.title}</cite>
+                    {showSources ? '论文矛盾检测 · 示例' : '原文定位 · 示例节选'}{' '}
+                    <cite lang="en">{example.title}</cite>
                   </p>
                   <h1>
-                    同一篇论文，<em>该引用哪个数？</em>
+                    {example.headline[0]}
+                    <em>{example.headline[1]}</em>
                   </h1>
                   <p className="case-context">
-                    {discrepancy.dataset} · {discrepancy.scope} {discrepancy.metric} ·
-                    摘要、表格与正文
+                    {showSources ? (
+                      <>
+                        {discrepancy.dataset} · {discrepancy.scope} {discrepancy.metric} ·
+                        摘要、表格与正文
+                      </>
+                    ) : (
+                      <>{example.label} · Transformer (big)</>
+                    )}
                   </p>
                 </div>
                 <div className="case-spread">
                   <EvidenceSky />
-                  <div className="case-values">
-                    {Array.from(scores, ([value, locations]) => (
-                      <div key={value}>
-                        <span>{locations.join(' · ')}</span>
-                        <strong>{value}</strong>
+                  <div className="case-values" data-solo={!showSources}>
+                    {showSources ? (
+                      Array.from(scores, ([value, locations]) => (
+                        <div key={value}>
+                          <span>{locations.join(' · ')}</span>
+                          <strong>{value}</strong>
+                        </div>
+                      ))
+                    ) : (
+                      <div>
+                        <span>{example.short}</span>
+                        <strong>
+                          {example.score} <small>{example.unit}</small>
+                        </strong>
                       </div>
-                    ))}
+                    )}
                   </div>
+                  {showSources && <CaseComparison group={showSources} />}
                 </div>
                 <div className="case-actions">
-                  <button
-                    className="cover-link"
-                    type="button"
-                    disabled={upload.importing}
-                    aria-label="论文矛盾检测 · 核对三处原文"
-                    onClick={() => runScan(demo)}
-                  >
-                    核对三处原文 <ArrowRight size={17} />
-                  </button>
+                  {showSources ? (
+                    <button
+                      className="cover-link"
+                      type="button"
+                      disabled={upload.importing}
+                      aria-label="论文矛盾检测 · 核对三处原文"
+                      onClick={() => runScan(demo)}
+                    >
+                      核对三处原文 <ArrowRight size={17} />
+                    </button>
+                  ) : (
+                    <button
+                      className="cover-link case-read"
+                      type="button"
+                      onClick={() => openCitationInReader(example.target)}
+                    >
+                      {example.short === '英译德' ? '定位英译德原句' : '定位训练原句'}{' '}
+                      <ArrowRight size={17} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="case-upload"
@@ -295,11 +333,7 @@ export function Welcome({
                 lang={showSources ? 'zh-CN' : 'en'}
                 className={showSources ? 'proof-locations' : undefined}
               >
-                <span>
-                  {showSources
-                    ? '摘要'
-                    : ['English-to-French · ', '… achieves ', '…after training for '][current]}
-                </span>
+                <span>{showSources ? '摘要' : example.quote[0]}</span>
                 <button
                   type="button"
                   className="cover-quote-link"
@@ -319,7 +353,7 @@ export function Welcome({
                       </span>
                     ))
                 ) : (
-                  <span>{['', ' on WMT 2014…', ' on eight GPUs…'][current]}</span>
+                  <span>{example.quote[1]}</span>
                 )}
               </blockquote>
               <div className="proof-actions">

@@ -215,16 +215,20 @@ export function ResearchHomePage({
           onClickCapture={(event) => {
             if (!(event.target instanceof Element)) return;
             const button = event.target.closest<HTMLButtonElement>(
-              '.cons-grid button, .manual-source, .repair-source, .scan-candidate, .cons-unmatched button, .cons-fetch, .cons-open-source, .quick-readout button, .cover-proof :is(.proof-read, .cover-quote-link), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
+              '.cons-grid button, .manual-source, .repair-source, .scan-candidate, .cons-unmatched button, .cons-fetch, .cons-open-source, .quick-readout button, .cover-proof :is(.proof-read, .cover-quote-link, .case-read), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
             );
             if (!button) return;
             if (citationOrigin.current) delete citationOrigin.current.dataset.citationActive;
-            // The fetch action disappears once the original PDF is available.
-            const origin = button.matches('.cons-fetch')
-              ? (button
-                  .closest('.consistency')
-                  ?.querySelector<HTMLButtonElement>('[data-fetch-target]') ?? button)
-              : button;
+            // A reader hides the hero; an import replaces the fetch action.
+            // Return focus to the matching persistent source in either case.
+            const origin = button.matches('.case-read')
+              ? (button.closest('.cover-proof')?.querySelector<HTMLButtonElement>('.proof-read') ??
+                button)
+              : button.matches('.cons-fetch')
+                ? (button
+                    .closest('.consistency')
+                    ?.querySelector<HTMLButtonElement>('[data-fetch-target]') ?? button)
+                : button;
             citationOrigin.current = origin;
             origin.dataset.citationActive = 'true';
           }}

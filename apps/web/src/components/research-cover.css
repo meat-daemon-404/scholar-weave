@@ -656,7 +656,8 @@
 .case-spread {
   position: absolute;
   inset: 0 0 0 51%;
-  z-index: -1;
+  z-index: 1;
+  pointer-events: none;
   overflow: hidden;
 }
 .case-spread .evidence-sky {
@@ -1048,5 +1049,43 @@
   }
   .research-cover[data-compact='false'] .proof-actions svg {
     display: block;
+  }
+}
+
+.case-values[data-solo='true'] {
+  grid-template-columns: 1fr;
+}
+.case-values small {
+  font-size: 0.48em;
+  letter-spacing: 0;
+}
+.case-values div + div strong {
+  position: relative;
+  width: fit-content;
+  margin: auto;
+}
+.case-values div + div strong::after {
+  content: '';
+  position: absolute;
+  left: -3%;
+  right: -6%;
+  bottom: -0.09em;
+  height: 0.09em;
+  border-top: max(2px, 0.05em) solid currentColor;
+  border-radius: 50%;
+  transform: rotate(-4deg);
+}
+@container (max-width:680px) {
+  .case-values div + div strong {
+    margin: 0;
+  }
+  .case-values[data-solo='true'] div {
+    flex-direction: column;
+    align-items: start;
+    gap: 2px;
+  }
+  .case-values[data-solo='true'] strong {
+    font-size: clamp(31px, 9.8cqi, 44px);
+    white-space: nowrap;
   }
 }
