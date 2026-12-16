@@ -80,6 +80,10 @@ const cohortFacets: Record<string, Record<string, RegExp>> = {
     老年: /\b(?:elderly|seniors?|geriatrics?)\b|老年/i,
     新生儿: /\b(?:neonates?|newborns?)\b|新生儿/i,
   },
+  性别亚组: {
+    女性: /\b(?:women|female (?:patients?|participants?|subjects?|cohort|arm|group|adults?)|females)\b|女性|女患者|女受试者/i,
+    男性: /\b(?:men|male (?:patients?|participants?|subjects?|cohort|arm|group|adults?)|males)\b|男性|男患者|男受试者/i,
+  },
   实验阶段: {
     微调前:
       /\b(?:(?:prior to|before|without|pre[- ])\s*(?:task[- ]specific )?fine[- ]?tuning|not fine[- ]?tuned)\b|微调(?:之)?前|未经微调|未微调/i,
@@ -276,7 +280,7 @@ export function conditions(text: string) {
   capture('随机种子', /(?:\bseed|随机种子)\s*(?:of|is|为|=|:|：)?\s*(\d+)/i);
   capture(
     '实验组',
-    /\b(?:control|intervention|treatment|placebo|experimental|adult|child|pediatric|female|male)\s+(?:group|cohort|arm|participants?)\b|对照组|实验组|干预组|成人组|儿童组/i,
+    /\b(?:control|intervention|treatment|placebo|experimental|adult|child|pediatric)\s+(?:group|cohort|arm|participants?)\b|对照组|实验组|干预组|成人组|儿童组/i,
   );
   capture('年份', /(?:\b(?:in|during|for|year)\s+|于)((?:19|20)\d{2})\b/i);
   capture('数据划分', splitRule);
@@ -381,6 +385,20 @@ export function claimContext(
   datasetNamed: boolean,
 ) {
   const fields = conditions(sentence);
+  // Design targets belong to the count, not to other metrics in the same
+  // paragraph. An unqualified figure is unknown, not automatically observed.
+  if (metric === '样本量') {
+    const design = sentence.match(
+      /\b(minimum required|required|minimum|target|planned|anticipated|expected|calculated|estimated|projected|desired)\s+sample size\b|(?:最低所需|最小|所需|目标|计划|预期|预计|估算|拟定|设计)(?:的)?样本量/i,
+    );
+    if (design) {
+      fields['样本口径'] = /minimum|required|最低|最小|所需/i.test(design[0])
+        ? '最低要求'
+        : /estimated|calculated|估算/i.test(design[0])
+          ? '估算值'
+          : '计划值';
+    }
+  }
   const current = /(?:with and without|without and with)\s+post[ -]?processing/i.test(sentence)
     ? '后处理'
     : precisionModes(sentence).size > 1
@@ -406,6 +424,7 @@ export function claimContext(
   const setup = conditions(previous);
   const keys = [
     '人群',
+    '性别亚组',
     '实验阶段',
     '样本阶段',
     '数据划分',
