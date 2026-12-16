@@ -6,6 +6,7 @@ import {
   objectiveAnchor,
   searchWithCoverage,
   sentenceAround,
+  type EvidenceRetrieval,
 } from './evidence-search';
 import { focusTerms, focusLine, excerptWindow } from './excerpt-focus';
 import { useLibrary, useRuntime } from './workspace-store';
@@ -91,6 +92,7 @@ export interface ChatTurn {
   steps: TraceStep[];
   recalledAntibodies: ResearchAntibody[];
   evidenceSnippets: EvidenceRef[];
+  goals?: EvidenceRetrieval['goals'];
   streaming: boolean;
   mode: 'llm-grounded' | 'deterministic';
   modelUsed: string;
@@ -506,6 +508,12 @@ export function useResearchChat() {
     // Compute attachment statistics locally and restrict evidence to selected documents.
     const question = followUp?.question ?? trimmed;
     const scope = followUp ? undefined : requestedScope(question);
+    // An offline request is stricter than an original-only request: no
+    // inference service may receive the text, even if a model is configured.
+    const offline =
+      /(?:不(?:要|可|允许|得)?|禁止|请勿|无需)\s*(?:联网|上网|调用(?:云端|在线)?模型)|(?:仅|只|请)?离线(?:核对|检索|分析|回答|处理|模式|查找|查询)|\boffline only\b|\b(?:do not|don't) (?:go online|use (?:the )?internet)\b/i.test(
+        question,
+      );
     const originalsOnly =
       !!scope ||
       /(?:仅|只|限于)[^。！？\n]{0,18}(?:原文|原件|已选论文)|only (?:the )?(?:original|selected) papers/i.test(
@@ -518,7 +526,7 @@ export function useResearchChat() {
     const pinned = followUp?.pinned;
     const restricted = !!pinned || originalsOnly;
     const comparison = !pinned && isPaperComparison(question, selectedIds);
-    const scopeLabel = pinned
+    const sourceScope = pinned
       ? '仅限上轮 E' +
         pinned.source.evidenceId +
         ' → 本轮 E1 · ' +
@@ -531,6 +539,7 @@ export function useResearchChat() {
         : originalsOnly
           ? '仅限已选原件'
           : undefined;
+    const scopeLabel = offline ? '离线检索 · ' + (sourceScope ?? '仅当前所选文献') : sourceScope;
     const csvQuery =
       !restricted &&
       attachedCsv &&
@@ -570,7 +579,7 @@ export function useResearchChat() {
         csvAnswer = '无法读取这份 CSV，请检查分隔符、表头及数据格式。';
       }
     }
-    const retrieval = csvAnswer
+    const retrieval: EvidenceRetrieval = csvAnswer
       ? { hits: [], trace: '' }
       : pinned
         ? {
@@ -593,11 +602,19 @@ export function useResearchChat() {
                 selectedIds.includes(hit.chunk.paperId),
               ),
             );
-    const { hits: candidates, trace: coverage } = retrieval;
-    const work = 'work' in retrieval && Array.isArray(retrieval.work) ? retrieval.work : [];
+    const { hits: candidates, trace: coverage, goals } = retrieval;
+    const work = goals?.rows ?? [];
+    // An explicit request for external discovery is different from a local
+    // measurement check. Never fall through to a general model answer for the latter.
+    const noCandidates =
+      work.length > 0 &&
+      work.every((w) => !w.refs.length) &&
+      (offline ||
+        restricted ||
+        !/联网|外部检索|搜索\s*arxiv|web search|search (?:online|arxiv)/i.test(question));
     const ragHits = candidates.slice(0, 5);
     const recalled =
-      !restricted && memoryEnabled && ragHits.length
+      !offline && !restricted && memoryEnabled && ragHits.length
         ? recallImmuneMemory(
             trimmed,
             antibodies.filter(
@@ -637,14 +654,17 @@ export function useResearchChat() {
     });
 
     const evidenceSnippets = allSnippets.slice(0, ragHits.length);
+    const candidatesByGoal = evidenceSnippets.filter(
+      (source) => !work.length || work.some((w) => w.refs.includes('E' + source.evidenceId)),
+    );
     const passages = comparison
-      ? evidenceSnippets.flatMap((source, i) =>
-          evidenceSnippets.findIndex((s) => s.paperId === source.paperId) === i
+      ? candidatesByGoal.flatMap((source, i) =>
+          candidatesByGoal.findIndex((s) => s.paperId === source.paperId) === i
             ? [
                 {
                   source,
                   title: selected.find((p) => p.id === source.paperId)?.title || source.label,
-                  text: sentenceAround(evidence[i]!.text, source.snippet),
+                  text: sentenceAround(evidence[source.evidenceId - 1]!.text, source.snippet),
                 },
               ]
             : [],
@@ -713,7 +733,11 @@ export function useResearchChat() {
         index: initialSteps.length + 1,
         phase: 'reflection',
         title: '待补证 · ' + gaps.map((w) => w.name).join(' / '),
-        detail: '首批证据未覆盖全部目标，不能从其他论文推断。请缩小文献范围或指定页码后复查。',
+        detail: noCandidates
+          ? '本轮未命中可用于回答的目标片段，未请求模型。请指定页码或补充原文。'
+          : comparison
+            ? '缺失项不能由其他论文代替。请缩小范围后复查。'
+            : '未命中不代表全文缺失。可指定页码再查。',
         passed: false,
       });
     if (analysis)
@@ -780,7 +804,9 @@ export function useResearchChat() {
       `研究者画像：专业=${researchProfile.major}；方向=${researchProfile.direction}；核心课程=${researchProfile.courseTopics.join('、')}。`,
       immuneBlock,
       work.length
-        ? '分项检索记录：' + coverage + ' 逐项回答。未命中时只说明证据缺口，不得跨文献替代。'
+        ? '分项检索记录：' +
+          coverage +
+          ' 逐项回答。未命中时只说明证据缺口，不得跨文献替代。缺报线索和未达线索不能用作实测结果。'
         : '',
       conflicts
         ? '本地原文对照发现有分歧的数值。分别保留每一项来源和数值，任何一处都不能代替全文结论。'
@@ -812,7 +838,12 @@ export function useResearchChat() {
         .replaceAll('|', '／');
     const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
     const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
-    const hasLiveLlm = !csvAnswer && (!restricted || ragHits.length > 0) && (hasByok || hasCloud);
+    const hasLiveLlm =
+      !csvAnswer &&
+      !offline &&
+      !noCandidates &&
+      (!restricted || ragHits.length > 0) &&
+      (hasByok || hasCloud);
     // Keep local provenance in the exported answer, not in the model request.
     const evidenceTable = (target: 'request' | 'copy') =>
       [
@@ -829,8 +860,14 @@ export function useResearchChat() {
           return `| [E${idx + 1}] | ${quote(source?.label ?? '')} | ${position}${note} | ${quote(chunk.text)} |`;
         }),
       ].join('\n');
+    const gapNotice =
+      '没有找到能回答这些目标的候选片段，未请求模型。未命中不代表全文没有报告，请指定页码或补充原文。';
     const fallbackBody =
       csvAnswer ||
+      (noCandidates && !ragHits.length ? gapNotice : '') ||
+      (offline && !ragHits.length
+        ? '离线检索未找到相关原文，未请求模型。请核对文献范围或指定页码。'
+        : '') ||
       (ragHits.length > 0
         ? evidenceTable(hasLiveLlm ? 'request' : 'copy')
         : pinned
@@ -840,7 +877,10 @@ export function useResearchChat() {
               (scope?.label ?? '相关原文') +
               '」内未找到可用文本。请核对页码、摘要标题或导入原件。本次没有扩大检索范围，也没有请求模型。'
             : '文献检索：已勾选的本地文献中未找到直接匹配该问题的原文证据，请在右上角切换云端模型或补充上传相关 PDF。');
-    const withNotice = (body: string) => (premiseNotice ? `${body}\n\n${premiseNotice}` : body);
+    const withNotice = (body: string) =>
+      [body, noCandidates && ragHits.length ? gapNotice : '', premiseNotice]
+        .filter(Boolean)
+        .join('\n\n');
     const fallbackText = withNotice(fallbackBody);
 
     const turnId = createTurnId(turns.length);
@@ -864,6 +904,7 @@ export function useResearchChat() {
         goal: followUp?.label ?? trimmed,
         restorable: !followUp,
         scopeLabel,
+        goals,
         comparison: comparison
           ? { total: selectedIds.length, count: passages.length, passages }
           : undefined,
@@ -876,11 +917,13 @@ export function useResearchChat() {
         evidenceSnippets,
         streaming: true,
         mode: hasLiveLlm ? 'llm-grounded' : 'deterministic',
-        modelUsed: hasByok
-          ? llmConfig.model
-          : hasCloud
-            ? serverLlm.model
-            : 'deterministic-grounded',
+        modelUsed: !hasLiveLlm
+          ? 'deterministic-grounded'
+          : hasByok
+            ? llmConfig.model
+            : hasCloud
+              ? serverLlm.model
+              : 'deterministic-grounded',
         blockedNumbers: initialBlockedNumbers,
         blockedCitations: initialBlockedCitations,
       },
@@ -1075,7 +1118,7 @@ export function useResearchChat() {
       ? '已停止 · 未核验'
       : csvAnswer
         ? '本地 CSV 计算'
-        : !ragHits.length
+        : noCandidates || !ragHits.length
           ? '缺少本地证据'
           : isolated
             ? uncertain
@@ -1192,7 +1235,13 @@ export function useResearchChat() {
       goal: followUp?.label ?? trimmed,
       mode: usedMode,
       modelUsed,
-      systemPrompt: csvAnswer ? 'CSV 本地计算，无模型请求' : exactSystemPrompt,
+      systemPrompt: offline
+        ? '离线检索，未请求模型'
+        : csvAnswer
+          ? 'CSV 本地计算，无模型请求'
+          : noCandidates
+            ? gapNotice
+            : exactSystemPrompt,
       memoryEnabled,
       evidenceStatus: status,
       isolatedDraft: isolated || stopped ? finalFullText : undefined,

@@ -121,3 +121,121 @@ it('does not count matches in an omitted tail or exceed the local search budget'
   expect(trace).toContain('20 篇待补证');
   expect(s).toHaveBeenCalledTimes(13);
 });
+
+it('shares twelve probes across both axes even when the first metric is missing everywhere', () => {
+  const ids = Array.from({ length: 12 }, (_, i) => 'paper-' + i);
+  const probes: { goal: string; id: string }[] = [];
+  const result = searchWithCoverage('比较各篇准确率、召回率与延迟', ids, (q, _n, id) => {
+    if (!id) return [];
+    const goal = q.split(' ')[0]!;
+    probes.push({ goal, id });
+    return goal === 'accuracy'
+      ? []
+      : [hit(id, goal, goal === 'recall' ? 'Recall 79%.' : 'Latency 8 ms.')];
+  });
+  expect(probes).toHaveLength(12);
+  expect(new Set(probes.map((p) => p.id)).size).toBe(12);
+  expect(
+    ['accuracy', 'recall', 'inference'].map((g) => probes.filter((p) => p.goal === g).length),
+  ).toEqual([4, 4, 4]);
+  expect(result.trace).toMatch(/召回率：E\d/);
+  expect(result.trace).toMatch(/延迟：E\d/);
+  expect(result.trace).toContain('准确率：未命中，12 篇待补证');
+});
+it('does not turn negative mentions into reported results or stop a later local lookup', () => {
+  const initial = hit('a', '0', 'Accuracy was 89%. Recall was not reported. 未评估延迟。');
+  const s = vi.fn((q: string) =>
+    q.startsWith('recall') ? [hit('a', '1', 'The held-out recall was 77%.')] : [initial],
+  );
+  const result = searchWithCoverage('核对准确率、召回率、延迟', ['a'], s);
+  expect(result.hits.map((h) => h.chunk.id)).toEqual(['0', '1']);
+  expect(result.trace).toContain('准确率：E1');
+  expect(result.trace).toContain('召回率：E2');
+  expect(result.trace).toContain('延迟：未命中');
+  expect(result.trace).toContain('缺报线索 E1');
+});
+it('respects the evidence boundary for one goal and keeps local keys separate across papers', () => {
+  const list = [
+    hit('a', 'row', 'x'.repeat(1160) + ' Accuracy 97%.'),
+    hit('b', 'row', 'Accuracy 80%.'),
+    hit('other', 'z', 'Accuracy 99%.'),
+  ];
+  const { hits, trace } = searchWithCoverage('比较准确率', ['a', 'b'], () => list);
+  expect(hits.map((h) => h.chunk.paperId)).toEqual(['b']);
+  expect(trace).toContain('1 / 2');
+  const generic = searchWithCoverage('比较方法', ['a', 'b'], () => list);
+  expect(generic.hits.map((h) => h.chunk.paperId)).toEqual(['a', 'b']);
+});
+it('does not ask about TPUs in output, or treat inaccuracy and imprecision as metric records', () => {
+  const s = () => [
+    hit('a', 'r', 'Output inaccuracy and imprecision were discussed. Latency was 6 ms.'),
+  ];
+  const { trace } = searchWithCoverage(
+    'Compare output accuracy, precision and latency',
+    ['a', 'b'],
+    s,
+  );
+  expect(trace).not.toContain('训练设备');
+  expect(trace).toContain('准确率：未命中');
+  expect(trace).toContain('精确率：未命中');
+});
+it('keeps the first five requested goals rather than rule registration order', () => {
+  const { trace } = searchWithCoverage(
+    '检查延迟、F1、精确率、召回率、准确率、样本量',
+    ['a'],
+    () => [],
+  );
+  expect(trace).toContain('延迟：未命中');
+  expect(trace).not.toContain('样本量：未命中');
+  expect(trace).toContain('拆分');
+});
+
+it('keeps a new goal visible even when many papers already have the first metric', () => {
+  const ids = ['a', 'b', 'c', 'd', 'e'];
+  const initial = [
+    ...ids.map((id) => hit(id, '1', 'Accuracy 82%.')),
+    hit('a', '2', 'Latency 9 ms.'),
+  ];
+  const plan = searchWithCoverage('比较每篇论文的准确率与延迟', ids, (_q, _k, id) =>
+    id ? [] : initial,
+  );
+  expect(plan.trace).toMatch(/延迟：E[1-5]/);
+  expect(plan.hits.slice(0, 5).map((h) => h.chunk.text)).toContain('Latency 9 ms.');
+});
+it.each([
+  'We did not report precision or recall.',
+  'Precision and recall were not reported.',
+  '精确率和召回率均未提供。',
+  '没有报告精确率和召回率。',
+])('does not convert a coordinated gap into a second measurement: %s', (text) => {
+  const plan = searchWithCoverage('核对精确率与召回率', ['a'], () => [hit('a', 'a', text)]);
+  expect(plan.trace).toContain('精确率：未命中');
+  expect(plan.trace).toContain('召回率：未命中');
+});
+it('keeps affirmative readings separate from negative mentions in the same sentence', () => {
+  const plan = searchWithCoverage('核对精确率与召回率', ['a'], () => [
+    hit('a', 'a', 'Precision was 83% but recall was not measured.'),
+  ]);
+  expect(plan.trace).toContain('精确率：E1');
+  expect(plan.trace).toContain('召回率：未命中');
+});
+
+it('uses spare local budget for a later paper instead of treating the first twelve IDs as a hard boundary', () => {
+  const ids = Array.from({ length: 13 }, (_, i) => 'p' + i);
+  const initial = ids.slice(0, 12).map((id) => hit(id, 'r', 'Accuracy 78%. Recall 83%.'));
+  const probes: string[] = [];
+  searchWithCoverage('比较准确率和召回率', ids, (_q, _k, id) => {
+    if (!id) return initial;
+    probes.push(id);
+    return [hit(id, 'r', 'Accuracy 91%. Recall 89%.')];
+  });
+  expect(probes).toEqual(['p12']);
+});
+it('does not turn a negative noun into missing data or treat missed thresholds as results', () => {
+  const list = [
+    hit('a', 'a', 'No change in accuracy was seen. The model did not reach 89% recall.'),
+  ];
+  const { trace } = searchWithCoverage('核对准确率和召回率', ['a'], () => list);
+  expect(trace).toContain('准确率：E1');
+  expect(trace).toContain('召回率：未命中');
+});

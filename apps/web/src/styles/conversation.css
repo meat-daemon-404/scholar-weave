@@ -425,6 +425,56 @@
   cursor: pointer;
   font-weight: 600;
 }
+.goal-readings {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.goal-readings li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  border-top: 1px solid var(--line);
+  padding: 6px 0;
+  min-height: 40px;
+}
+.goal-readings li > span:first-child {
+  min-width: 5em;
+  font-weight: 600;
+}
+.goal-readings button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 34px;
+  padding: 3px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.goal-readings button[data-gap='true'] {
+  background: transparent;
+  border: 1px dashed var(--line-field);
+  color: var(--ink);
+}
+.goal-readings button:hover {
+  text-decoration: underline;
+}
+.goal-readings small,
+.goal-empty {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.goal-readings small {
+  margin-inline-start: auto;
+}
+@media (pointer: coarse) {
+  .goal-readings button {
+    min-height: 44px;
+  }
+}
 .goal-coverage p {
   margin-top: 8px;
   color: var(--ink-2);
@@ -435,10 +485,13 @@
   margin-inline-start: 8px;
   color: var(--accent);
 }
+.goal-coverage summary strong {
+  display: inline-block;
+  text-decoration: none;
+}
 .goal-coverage[data-gap='true'] strong {
   color: var(--ink);
-  text-decoration: underline dotted;
-  text-underline-offset: 3px;
+  font-weight: 600;
 }
 .resume-draft {
   display: flex;

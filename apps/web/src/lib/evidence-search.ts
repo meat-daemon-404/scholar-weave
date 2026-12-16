@@ -38,7 +38,7 @@ export function objectiveAnchor(query: string, text: string) {
 export function isPaperComparison(query: string, ids: string[]) {
   return (
     ids.length > 1 &&
-    /比较|有何不同|不同论文|各篇|逐篇|对比|差异|跨文献|compare|contrast/i.test(query)
+    /比较|有何不同|不同论文|各篇|逐篇|分别|对比|差异|跨文献|compare|contrast/i.test(query)
   );
 }
 
@@ -81,7 +81,7 @@ const followUps = [
   { ...objective, label: '训练目标' },
   {
     label: '训练设备',
-    ask: /硬件|显卡|训练设备|TPU|GPU/i,
+    ask: /硬件|显卡|训练设备|\b(?:TPUs?|GPUs?)\b/i,
     query: 'hardware training GPU GPUs TPU TPUs',
     matches: /\b(?:GPUs?|TPUs?)\b|显卡|加速卡/i,
   },
@@ -105,23 +105,28 @@ const followUps = [
   },
   {
     label: '准确率',
-    ask: /准确率|accuracy/i,
+    ask: /准确率|\baccuracy\b/i,
     query: 'accuracy 准确率',
-    matches: /accuracy|准确率/i,
+    matches: /\baccuracy\b|准确率/i,
   },
-  { label: '召回率', ask: /召回率|recall/i, query: 'recall 召回率', matches: /recall|召回率/i },
+  {
+    label: '召回率',
+    ask: /召回率|\brecall\b/i,
+    query: 'recall 召回率',
+    matches: /\brecall\b|召回率/i,
+  },
   {
     label: '精确率',
-    ask: /精确率|precision/i,
+    ask: /精确率|\bprecision\b/i,
     query: 'precision 精确率',
-    matches: /precision|精确率/i,
+    matches: /\bprecision\b|精确率/i,
   },
-  { label: 'F1', ask: /F1(?!\d)/i, query: 'F1 F1-score', matches: /F1(?!\d)/i },
+  { label: 'F1', ask: /\bF1\b/i, query: 'F1 F1-score', matches: /\bF1\b/i },
   {
     label: '延迟',
-    ask: /延迟|latency/i,
+    ask: /延迟|\blatency\b/i,
     query: 'inference latency 延迟',
-    matches: /latency|延迟/i,
+    matches: /\blatency\b|延迟/i,
   },
   {
     label: '英译法',
@@ -131,8 +136,70 @@ const followUps = [
   },
 ];
 
-// A goal is a retrieval target, not a verified claim. Check the text the
-// model actually receives, not a match elsewhere in a long chunk.
+export interface EvidenceRetrieval {
+  hits: RagSearchHit[];
+  trace: string;
+  goals?: { rows: GoalEvidence[]; summary: string };
+}
+type Mention = { snippet: string; caveat: '' | '缺报线索' | '未达线索' };
+export interface GoalEvidence {
+  refs: string[];
+  name: string;
+  missing: number;
+  matches: (Mention & { id: number })[];
+}
+
+const chunkKey = (h: RagSearchHit) => JSON.stringify([h.chunk.paperId, h.chunk.id]);
+const visible = (hit: RagSearchHit) => hit.chunk.text.slice(0, 1150);
+
+// A missing measurement can be valuable evidence, but must not close a task.
+// Keep the literal matched line for the reader, even when E1 serves two tasks.
+function goalMention(text: string, pattern: RegExp): Mention | undefined {
+  let gap: Mention | undefined;
+  const all = new RegExp(pattern.source, 'gi');
+  for (const raw of text.split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/)) {
+    const line = raw.trim();
+    for (const match of line.matchAll(all)) {
+      const at = match.index;
+      // Only inherit a denial across an explicit list of metric labels;
+      // never carry it past a number, a sentence boundary or "but".
+      const before = line
+        .slice(Math.max(0, at - 95), at)
+        .replace(
+          /(?:(?:\b(?:precision|recall|accuracy|latency|F1)\b|精确率|召回率|准确率|延迟)\s*(?:\band\b|\bor\b|和|与|或|、|,)\s*){1,4}$/i,
+          '',
+        );
+      const after = line
+        .slice(at + match[0].length, at + match[0].length + 95)
+        .replace(
+          /^(?:\s*(?:\band\b|\bor\b|和|与|或|、|,)\s*(?:\b(?:precision|recall|accuracy|latency|F1)\b|精确率|召回率|准确率|延迟)){1,4}/i,
+          '',
+        );
+      const missed =
+        /(?:\b(?:did not|failed to|never)\s+(?:reach|attain|achieve)|未能?达到?)\s*\d+(?:\.\d+)?\s*%?\s*(?:的)?$/i.test(
+          before,
+        ) ||
+        /^\s*(?:did not (?:reach|attain|achieve)|failed to (?:reach|attain|achieve)|未能?达到?)\s*\d/i.test(
+          after,
+        );
+      const unavailable =
+        /(?:\b(?:not|never)\s+(?:report|provide|measure|evaluate|include|disclose)(?:d|ed)?(?:\s+the)?\s+|\bno\s+(?:data (?:on|for)\s+)?|(?:未|没有)(?:报告|给出|提供|测量|评估|披露|公布)(?:了|其|该)?\s*)$/i.test(
+          before,
+        ) ||
+        /^(?:\s*(?::|：|=)?\s*(?:(?:was|is|were|are|has been)\s+)?(?:not\s+(?:reported|provided|available|evaluated|measured|given|disclosed)|unavailable|n\/a)\b|\s*[:：]?\s*(?:均|都)?(?:未(?:报告|提供|给出|披露|测量|评估|公布)|暂无|缺失))/i.test(
+          after,
+        );
+      const start = Math.max(0, Math.min(at - 80, line.length - 300));
+      const snippet = line.slice(start, start + 300);
+      if (!unavailable && !missed) return { snippet, caveat: '' };
+      gap ??= { snippet, caveat: missed ? '未达线索' : '缺报线索' };
+    }
+  }
+  return gap;
+}
+
+// A goal is a retrieval target, not a verified claim. Only count the excerpt
+// actually shown to the model, never a match in the omitted tail.
 function planEvidence(
   initial: RagSearchHit[],
   ids: string[],
@@ -140,29 +207,48 @@ function planEvidence(
   search: Search,
   compare: boolean,
 ) {
+  const tasks = goals.slice(0, 5);
+  // Initial hits can cover an entire paper without spending a probe.
+  // At most one such skip per initial hit; no need to scan unbounded IDs.
+  const budget = 12;
+  const targets = compare ? ids.slice(0, budget + initial.length) : [undefined];
   const pool = new Map<string, RagSearchHit>();
-  const take = (hit: RagSearchHit, id?: string) => {
-    if (!ids.includes(hit.chunk.paperId) || (id && id !== hit.chunk.paperId)) return;
-    pool.set(JSON.stringify([hit.chunk.paperId, hit.chunk.id]), hit);
+  const mentions = new Map<RagSearchHit, ReturnType<typeof goalMention>[]>();
+  const take = (hit: RagSearchHit, id?: string, requested?: number) => {
+    if (!ids.includes(hit.chunk.paperId) || (id !== undefined && id !== hit.chunk.paperId)) return;
+    const key = chunkKey(hit);
+    if (pool.has(key)) return;
+    const found = tasks.map((g) => goalMention(visible(hit), g.matches));
+    if (requested !== undefined && !found[requested]) return;
+    if (!found.some(Boolean)) return;
+    mentions.set(hit, found);
+    pool.set(key, hit);
   };
   for (const hit of initial) take(hit);
-  const tasks = goals.slice(0, 5);
-  const targets = compare ? ids.slice(0, 12) : [undefined];
   const covers = (hit: RagSearchHit, goal: (typeof tasks)[number], id?: string) =>
-    (!id || hit.chunk.paperId === id) &&
-    goal.matches.test(hit.chunk.text.slice(0, 1150).replace(/\s+/g, ' '));
+    (id === undefined || hit.chunk.paperId === id) &&
+    mentions.get(hit)?.[tasks.indexOf(goal)]?.caveat === '';
+  // Balance attempts on both axes. With 12 papers, an absent first goal must
+  // not consume every probe before the second goal gets a single chance.
+  const pending = tasks.flatMap((goal, g) => targets.map((id, p) => ({ goal, g, id, p })));
+  const byGoal = tasks.map(() => 0),
+    byPaper = targets.map(() => 0);
   let calls = 0;
-  // Fill only empty cells. Limited CPU work; this does not issue LLM calls.
-  for (const goal of tasks) {
-    for (const id of targets) {
-      if (calls >= 12 || [...pool.values()].some((h) => covers(h, goal, id))) continue;
-      calls++;
-      for (const h of search(goal.query, 8, id)) if (covers(h, goal, id)) take(h, id);
-    }
+  while (calls < budget && pending.length) {
+    pending.sort((a, b) => byGoal[a.g]! - byGoal[b.g]! || byPaper[a.p]! - byPaper[b.p]!);
+    const { goal, g, id, p } = pending.shift()!;
+    if ([...pool.values()].some((h) => covers(h, goal, id))) continue;
+    calls++;
+    byGoal[g]!++;
+    byPaper[p]!++;
+    for (const h of search(goal.query, 8, id)) take(h, id, g);
   }
   const remaining = [...pool.values()];
   const hits: RagSearchHit[] = [];
-  // Score marginal coverage, preferring previously unseen papers and goals.
+  // A new goal must outrank even a new paper with every already-seen
+  // goal (paper bonus 3, plus at most one point per task). Otherwise a
+  // single common metric can crowd every other one out of the visible five.
+  const newGoalWeight = tasks.length + 4;
   // On ties preserve the retriever's ranking.
   while (hits.length < 16 && remaining.length) {
     let best = -1,
@@ -175,7 +261,7 @@ function planEvidence(
         matches.reduce(
           (sum, g) =>
             sum +
-            Number(!hits.some((x) => covers(x, g))) * 2 +
+            Number(!hits.some((x) => covers(x, g))) * newGoalWeight +
             Number(!hits.some((x) => covers(x, g, compare ? h.chunk.paperId : undefined))),
           0,
         );
@@ -187,21 +273,38 @@ function planEvidence(
     if (at < 0) break;
     hits.push(remaining.splice(at, 1)[0]!);
   }
+  // Never displace a candidate with a negative mention. Surface the latter
+  // as reviewable source material when there is still room.
+  hits.push(...remaining.slice(0, 16 - hits.length));
   const top = hits.slice(0, 5);
-  const work = tasks.map((g) => {
-    const refs = top.flatMap((h, i) => (covers(h, g) ? ['E' + (i + 1)] : []));
+  const work = tasks.map((g, index) => {
+    const matches = top
+      .flatMap((h, i) => {
+        const match = mentions.get(h)?.[index];
+        return match ? [{ id: i + 1, ...match }] : [];
+      })
+      .sort((a, b) => Number(!!a.caveat) - Number(!!b.caveat));
+    const refs = matches.filter((m) => !m.caveat).map((m) => 'E' + m.id);
+    const negative = matches.filter((m) => m.caveat).map((m) => m.caveat + ' E' + m.id);
     const missing = compare ? ids.filter((id) => !top.some((h) => covers(h, g, id))).length : 0;
     return {
       name: g.label,
+      matches,
       refs,
       missing,
       description:
         g.label +
         '：' +
         (refs.join('、') || '未命中') +
-        (missing ? '，' + missing + ' 篇待补证' : ''),
+        (missing ? '，' + missing + ' 篇待补证' : '') +
+        (negative.length ? '，' + negative.join('、') : ''),
     };
   });
+  const summary =
+    '本地补查 ' +
+    calls +
+    ' 次 · 首批候选仍需核对原文。' +
+    (goals.length > tasks.length ? '其余目标请拆分提问。' : '');
   const trace =
     '本地补查 ' +
     calls +
@@ -209,18 +312,25 @@ function planEvidence(
     work.map((w) => w.description).join('；') +
     (goals.length > tasks.length ? '；其余目标请拆分提问' : '') +
     '。首批只统计关键词命中，不能代替原文核验。';
-  return { hits, trace, work };
+  return { hits, trace, goals: { rows: work, summary } };
 }
 
 /** A second, local pass where the initial evidence is missing, or per
  * paper for comparisons where model names can drown out the actual topic.
  * Restrict re-queries to the same library selection. Counts describe retrieval,
  * never whether the passages support the user's claim. */
-export function searchWithCoverage(query: string, ids: string[], search: Search) {
+export function searchWithCoverage(
+  query: string,
+  ids: string[],
+  search: Search,
+): EvidenceRetrieval {
   if (!ids.length) return { hits: [], trace: '' };
-  const initial = search(query, 16);
-  const compare = isPaperComparison(query, ids) || (ids.length > 1 && /分别/.test(query));
-  const goals = followUps.filter((rule) => rule.ask.test(query));
+  const selected = new Set(ids);
+  const initial = search(query, 16).filter((h) => selected.has(h.chunk.paperId));
+  const compare = isPaperComparison(query, ids);
+  const goals = followUps
+    .filter((rule) => rule.ask.test(query))
+    .sort((a, b) => query.search(a.ask) - query.search(b.ask));
   if (goals.length > 1) return planEvidence(initial, ids, goals, search, compare);
   const intent = goals[0];
   if (intent && (compare || intent.label === '训练目标')) {
@@ -228,7 +338,9 @@ export function searchWithCoverage(query: string, ids: string[], search: Search)
       const pool = new Map<string, RagSearchHit>();
       for (const hit of [...search(intent.query, 24, id), ...initial]) {
         if (hit.chunk.paperId !== id || pool.has(hit.chunk.id)) continue;
-        const text = hit.chunk.text.replace(/-\s*\n/g, '').replace(/\s+/g, ' ');
+        const text = visible(hit)
+          .replace(/-\s*\n/g, '')
+          .replace(/\s+/g, ' ');
         if (intent.matches.test(text)) pool.set(hit.chunk.id, hit);
       }
       const ranked = [...pool.values()];
@@ -236,8 +348,8 @@ export function searchWithCoverage(query: string, ids: string[], search: Search)
       if (intent.label === '训练目标') {
         ranked.sort(
           (a, b) =>
-            objectiveScore(b.chunk.text.replace(/\s+/g, ' ')) -
-            objectiveScore(a.chunk.text.replace(/\s+/g, ' ')),
+            objectiveScore(visible(b).replace(/\s+/g, ' ')) -
+            objectiveScore(visible(a).replace(/\s+/g, ' ')),
         );
       }
       return ranked;
@@ -263,13 +375,15 @@ export function searchWithCoverage(query: string, ids: string[], search: Search)
         (n < ids.length ? '未覆盖的文献需补证，不能据此推断差异。' : '候选片段请逐篇核对。'),
     };
   }
-  const index = new Map(initial.map((h) => [h.chunk.id, h]));
+  const index = new Map(initial.map((h) => [chunkKey(h), h]));
   const front: RagSearchHit[] = [];
   const trace: string[] = [];
-  if (intent && !initial.slice(0, 5).some((h) => intent.matches.test(h.chunk.text))) {
-    const extra = search(intent.query, 10).filter((h) => intent.matches.test(h.chunk.text));
+  if (intent && !initial.slice(0, 5).some((h) => intent.matches.test(visible(h)))) {
+    const extra = search(intent.query, 10).filter(
+      (h) => selected.has(h.chunk.paperId) && intent.matches.test(visible(h)),
+    );
     if (extra[0]) front.push(extra[0]);
-    for (const h of extra) if (!index.has(h.chunk.id)) index.set(h.chunk.id, h);
+    for (const h of extra) if (!index.has(chunkKey(h))) index.set(chunkKey(h), h);
     trace.push('改用「' + intent.query + '」补查，找到 ' + extra.length + ' 条包含目标词的片段');
   }
   if (compare) {
@@ -278,7 +392,7 @@ export function searchWithCoverage(query: string, ids: string[], search: Search)
       if (covered.has(id)) continue;
       const hit = initial.find((h) => h.chunk.paperId === id) ?? search(query, 1, id)[0];
       if (hit && hit.chunk.paperId === id) {
-        index.set(hit.chunk.id, hit);
+        index.set(chunkKey(hit), hit);
         covered.add(id);
       }
     }
@@ -297,7 +411,7 @@ export function searchWithCoverage(query: string, ids: string[], search: Search)
     );
   }
   const hits = Array.from(
-    new Map([...front, ...index.values()].map((h) => [h.chunk.id, h])).values(),
+    new Map([...front, ...index.values()].map((h) => [chunkKey(h), h])).values(),
   ).slice(0, 16);
   return { hits, trace: trace.join('。') };
 }

@@ -107,3 +107,63 @@ describe('quantitative evidence', () => {
     expect(scoped('英译法 17.6 BLEU [E1]').unverifiedCitations).toContain('[E1]');
   });
 });
+
+it('checks the named bilingual metric even when the same numeral is present under the other metric', () => {
+  const sources = [
+    ...searchChunks(
+      hierarchicalChunk('a', 'Accuracy was 87%. Recall was not reported.'),
+      'Accuracy',
+    ),
+    ...searchChunks(hierarchicalChunk('b', 'The system reached 87% recall.'), 'recall'),
+  ];
+  const check = (claim: string) =>
+    verifyClaimAgainstSources(claim, sources, { evidenceIds: [3, 7] }).unverifiedNumbers;
+  expect(check('准确率为 87% [E3]。')).toEqual([]);
+  expect(check('召回率为 87% [E7]。')).toEqual([]);
+  expect(check('召回率为 87% [E3]。')).toEqual(['87%']);
+  expect(check('准确率为 87% [E7]。')).toEqual(['87%']);
+  expect(check('精确率为 87% [E7]。')).toEqual(['87%']);
+});
+it.each([
+  ['模型召回率为 91%。', 'Accuracy was 91% [E1].'],
+  ['The latency was 83 ms.', '吞吐量为 83 ms [E1]。'],
+  ['The recall was not 94%.', '召回率为 94% [E1]。'],
+  ['准确率并非 75%。', 'Accuracy was 75% [E1].'],
+])('does not use a different or explicitly negated measure as support: %s', (text, claim) => {
+  const corpus = hierarchicalChunk('sample', text);
+  const source = corpus.map((chunk) => ({ chunk, score: 1, matchedTerms: [] }));
+  expect(
+    verifyClaimAgainstSources(claim, source, { evidenceIds: [1] }).unverifiedNumbers.length,
+  ).toBeGreaterThan(0);
+});
+
+it.each([
+  ['We did not reach 87% accuracy.', '87% accuracy [E1]'],
+  ['The model did not achieve 87% recall.', '召回率为 87% [E1]。'],
+  ['本研究未达到 87% 准确率。', '87% 准确率 [E1]'],
+])(
+  'does not turn an explicitly missed target into support by clipping the original: %s',
+  (text, claim) => {
+    const hits = hierarchicalChunk('test', text).map((chunk) => ({
+      chunk,
+      score: 1,
+      matchedTerms: [],
+    }));
+    expect(
+      verifyClaimAgainstSources(claim, hits, { evidenceIds: [1] }).unverifiedNumbers,
+    ).toContain('87%');
+    expect(
+      verifyClaimAgainstSources(text + ' [E1]', hits, { evidenceIds: [1] }).unverifiedNumbers,
+    ).toEqual([]);
+  },
+);
+it('does not let an unrelated same-language paper veto a correctly cited translated metric', () => {
+  const hits = [
+    ...hierarchicalChunk('en', 'Accuracy was 70%.'),
+    ...hierarchicalChunk('zh', '准确率为 83%。'),
+  ].map((chunk) => ({ chunk, score: 1, matchedTerms: [] }));
+  expect(
+    verifyClaimAgainstSources('Accuracy was 83% [E2].', hits, { evidenceIds: [1, 2] })
+      .unverifiedNumbers,
+  ).toEqual([]);
+});

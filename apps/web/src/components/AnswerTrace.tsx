@@ -38,6 +38,13 @@ export function AnswerTrace({ turn, onReview, onOpenCitation }: Props) {
     (s) => s.phase === 'observation' && s.title.startsWith('分项检索 · '),
   );
   const gaps = turn.steps.find((s) => s.phase === 'reflection' && s.title.startsWith('待补证 · '));
+  const missing = turn.goals?.rows.filter((row) => row.missing || !row.refs.length);
+  const gapLabel =
+    missing?.length === 1
+      ? missing[0]!.name + '待补证'
+      : missing?.length
+        ? missing.length + ' 项待补证'
+        : gaps?.title;
   const tools = turn.steps.filter((s) => s.phase === 'tool_call');
   const auditLink = onReview && !turn.streaming && (
     <button type="button" className="turn-audit" onClick={() => onReview(turn.id)}>
@@ -69,9 +76,43 @@ export function AnswerTrace({ turn, onReview, onOpenCitation }: Props) {
       {tasks && (
         <details className="goal-coverage" data-gap={!!gaps}>
           <summary>
-            {tasks.title} <strong>{gaps?.title ?? '首批均有候选'}</strong>
+            {turn.goals ? '分项检索 · ' + turn.goals.rows.length + ' 项' : tasks.title}{' '}
+            <strong>{gapLabel ?? '首批均有候选'}</strong>
           </summary>
-          <p>{tasks.detail}</p>
+          {turn.goals ? (
+            <>
+              <ul className="goal-readings">
+                {turn.goals.rows.map((row) => (
+                  <li key={row.name}>
+                    <span>{row.name}：</span>
+                    {!row.refs.length && <span className="goal-empty">未命中</span>}
+                    {row.matches.map((match) => {
+                      const source = turn.evidenceSnippets.find((s) => s.evidenceId === match.id);
+                      if (!source) return null;
+                      const ref = (match.caveat ? match.caveat + ' ' : '') + 'E' + match.id;
+                      return (
+                        <button
+                          type="button"
+                          key={match.id}
+                          data-gap={!!match.caveat}
+                          aria-label={row.name + ' · ' + ref + ' · ' + source.label}
+                          title={source.label + ' · ' + match.snippet}
+                          onClick={() => onOpenCitation({ ...source, snippet: match.snippet })}
+                        >
+                          {ref}
+                          <ArrowUpRight size={12} aria-hidden />
+                        </button>
+                      );
+                    })}
+                    {!!row.missing && <small>{row.missing} 篇待补证</small>}
+                  </li>
+                ))}
+              </ul>
+              <p>{turn.goals.summary}</p>
+            </>
+          ) : (
+            <p>{tasks.detail}</p>
+          )}
           {gaps && <p>{gaps.detail}</p>}
         </details>
       )}

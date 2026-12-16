@@ -787,6 +787,38 @@ const UNIT_NAMES: Record<string, string> = {
   个果实: 'fruits',
   枚果实: 'fruits',
 };
+// Treat a directly bound metric like a unit. Literal word overlap is
+// language-dependent: a Chinese claim can cite an English paper, and two
+// different metrics can have exactly the same percentage.
+const measurementNames = new Map([
+  ['准确率', 'accuracy'],
+  ['精确率', 'precision'],
+  ['召回率', 'recall'],
+  ['延迟', 'latency'],
+  ['吞吐量', 'throughput'],
+]);
+const metricPattern =
+  '(?:\\b(?:' +
+  [...measurementNames.values()].join('|') +
+  ')\\b|' +
+  [...measurementNames.keys()].join('|') +
+  ')';
+const prefixMetric = new RegExp(
+  '(' +
+    metricPattern +
+    ')' +
+    '(?:\\s+(?:rate|score|value))?\\s*(?:was|is|of|reached|achieved|equal(?:s|ed)|达到|达到了|为|是|达到过|为约|约为|[:=：])?\\s*$',
+  'i',
+);
+const suffixMetric = new RegExp('^\\s*%?\\s*(?:的)?(' + metricPattern + ')', 'i');
+// A literal substring after "did not reach" loses the polarity of the
+// original. Apply the same veto in both the literal and numeric paths.
+const deniedReading =
+  /(?:\b(?:not|never|no|failed to)(?:\s+(?:reach|attain|achieve|obtain|record|report))?(?:\s+an?)?|并非|不是|未能?达到?|未取得|未获得)\s*$/i;
+function measurementKey(label: string) {
+  return measurementNames.get(label) ?? label.toLowerCase();
+}
+
 // Only bind an explicit metric to its own value. A nearby BLEU score, even in
 // the same sentence, cannot turn the training duration into another score.
 function boundUnits(text: string, num: string): string[] {
@@ -797,6 +829,11 @@ function boundUnits(text: string, num: string): string[] {
   const units: string[] = [];
   for (const match of text.matchAll(values)) {
     const after = text.slice(match.index + num.length);
+    const before = text.slice(Math.max(0, match.index - 55), match.index);
+    const prefix = before.match(prefixMetric);
+    const label = prefix?.[1] ?? after.match(suffixMetric)?.[1];
+    const lead = prefix ? before.slice(0, prefix.index) : before;
+    if (label && !deniedReading.test(lead)) units.push('metric:' + measurementKey(label));
     // A hidden dimension of 512 cannot support 512 TPUs. Normalize the
     // classifier and number separately from the device and optional model.
     const device = after.match(
@@ -856,6 +893,8 @@ function translationTasks(clause: string) {
 function includesLiteral(source: string, literal: string) {
   const start = source.indexOf(literal);
   if (start < 0) return false;
+  if (/\d/.test(literal) && deniedReading.test(source.slice(Math.max(0, start - 50), start)))
+    return false;
   if (/^-?\d/.test(literal) && /[a-z0-9.+-]/.test(source[start - 1] ?? '')) return false;
   const end = start + literal.length;
   return !/\d$/.test(literal) || !/^(?:[\d%]|\.\d)/.test(source.slice(end, end + 2));
@@ -1021,7 +1060,12 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
             }
             if (bindTask && (pairs.size !== 1 || actualPairs.size !== 1 || !actualPairs.has(task)))
               return false;
-            return anchors.every((a) => lower.includes(a.toLowerCase()));
+            // A metric already matched as a bilingual binding above must
+            // not also match the spelling used by an unrelated paper.
+            return anchors.every(
+              (a) =>
+                units.includes('metric:' + measurementKey(a)) || lower.includes(a.toLowerCase()),
+            );
           });
         });
         if (!matched) {

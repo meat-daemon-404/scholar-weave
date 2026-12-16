@@ -171,3 +171,61 @@ it('does not release a follow-up that omits its only citation', async () => {
   expect(result.current.turns[1]!.isolated).toBe(true);
   expect(result.current.turns[1]!.renderedAnswer).not.toContain('Uncited answer');
 });
+
+it.each(['The encoder uses attention.', 'We did not report precision. Recall was not measured.'])(
+  'stops before the model when every requested goal lacks a candidate: %s',
+  async (text) => {
+    state.papers = [paper('r', [text])];
+    state.selected = ['r'];
+    const { result } = renderHook(() => useResearchChat());
+    await act(() => result.current.sendGoal('核对文中精确率和召回率', 'composer'));
+    expect(requests).toHaveLength(0);
+    const turn = result.current.turns[0]!;
+    expect(turn.mode).toBe('deterministic');
+    expect(turn.renderedAnswer).toContain('未请求模型');
+    expect(turn.steps.find((s) => s.title.startsWith('待补证'))?.title).toContain(
+      '精确率 / 召回率',
+    );
+    if (text.includes('Recall')) expect(turn.evidenceSnippets[0]?.paperId).toBe('r');
+  },
+);
+it('checks separate-paper wording in the citation gate as well as the retrieval plan', async () => {
+  state.papers = [paper('a', ['The accuracy was 81%.']), paper('b', ['The accuracy was 72%.'])];
+  state.selected = ['a', 'b'];
+  vi.stubGlobal('fetch', async () => stream('The accuracy was 81% [E1].'));
+  const { result } = renderHook(() => useResearchChat());
+  await act(() => result.current.sendGoal('两篇论文的准确率分别是多少？', 'composer'));
+  const turn = result.current.turns[0]!;
+  expect(turn.blockedCitations).toContain('缺少逐篇对应的引文');
+  expect(turn.isolated).toBe(true);
+  expect(turn.comparison).toMatchObject({ count: 2, total: 2 });
+});
+
+it('quarantines a translated value copied from another metric when recall is missing', async () => {
+  state.papers = [paper('a', ['Accuracy was 87%. Recall was not measured.'])];
+  state.selected = ['a'];
+  vi.stubGlobal('fetch', async () => stream('召回率为 87% [E1]。'));
+  const { result } = renderHook(() => useResearchChat());
+  await act(() => result.current.sendGoal('核对准确率和召回率', 'composer'));
+  const turn = result.current.turns[0]!;
+  expect(turn.isolated).toBe(true);
+  expect(turn.blockedNumbers).toContain('87%');
+  expect(turn.renderedAnswer).not.toContain('召回率为 87%');
+  expect(turn.canCopy).toBe(false);
+});
+
+it.each([
+  '不要联网，核对准确率和召回率',
+  '请离线核对准确率与召回率',
+  'Check accuracy and recall, offline only.',
+])('does not upload a local-only request, even with matching text: %s', async (goal) => {
+  state.papers = [paper('a', ['Accuracy was 87%. Recall was 76%.'])];
+  state.selected = ['a'];
+  const { result } = renderHook(() => useResearchChat());
+  await act(() => result.current.sendGoal(goal, 'composer'));
+  expect(requests).toHaveLength(0);
+  const turn = result.current.turns[0]!;
+  expect(turn.mode).toBe('deterministic');
+  expect(turn.scopeLabel).toContain('离线');
+  expect(turn.evidenceSnippets[0]?.paperId).toBe('a');
+});
