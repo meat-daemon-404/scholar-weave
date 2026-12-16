@@ -208,3 +208,14 @@
     animation: sw-enter 0.18s ease-out both;
   }
 }
+
+@media (max-width: 680px) {
+  .reader-layout[data-evidence='true'] .reader-canvas[data-lens='true'] .pdf-window {
+    height: clamp(164px, calc(42dvh - 126px), 276px);
+  }
+  .reader-layout[data-evidence='true']
+    .reader-context:has(.reader-canvas[data-lens='true'])
+    .reader-lines {
+    max-height: clamp(150px, calc(50dvh - 195px), 290px);
+  }
+}

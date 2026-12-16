@@ -136,6 +136,9 @@ export const ResearchTurn = memo(function ResearchTurn({
       )}
       {!turn.check?.explicit && (
         <>
+          {turn.scopeLabel && (
+            <p className="excerpt-warn">检索范围 · {turn.scopeLabel} · 仅限已选原件</p>
+          )}
           {turn.readout && !turn.stopped && (
             <QuickReadout
               result={turn.readout}

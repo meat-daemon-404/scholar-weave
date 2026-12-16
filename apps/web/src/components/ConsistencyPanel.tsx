@@ -28,6 +28,7 @@ import {
 } from '../lib/inspect-paper';
 import type { PaperImports } from '../lib/use-paper-imports';
 import type { Observation } from '@scholarweave/research-engine';
+import { ManualComparison } from './ManualComparison';
 import './consistency.css';
 
 export function InspectionLaunch({
@@ -48,7 +49,7 @@ export function InspectionLaunch({
   if (!paper || !check) return null;
   const target = check.groups.find((g) => g.differs);
   const record = target?.records[0];
-  const other = target?.records.find((r) => Number(r.value) !== Number(record?.value));
+  const other = target?.records.find((_, i) => target.normalized?.[i] !== target.normalized?.[0]);
   if (compact)
     return (
       <button
@@ -103,10 +104,11 @@ export function InspectionLaunch({
 }
 
 function quote(o: Observation) {
-  const start = o.anchorLine.indexOf(o.value);
-  if (start < 0) return o.anchorLine;
-  const left = o.anchorLine.slice(0, start);
-  const right = o.anchorLine.slice(start + o.value.length);
+  const text = o.excerpt ?? o.anchorLine;
+  const start = text.indexOf(o.value);
+  if (start < 0) return text;
+  const left = text.slice(0, start);
+  const right = text.slice(start + o.value.length);
   // Keep the score visible even when a long PDF line wraps on a phone.
   return (
     <>
@@ -116,8 +118,28 @@ function quote(o: Observation) {
     </>
   );
 }
+function objectLabel(scope: string) {
+  return scope.replace(
+    /^(model|method) ([a-z])\b/i,
+    (_match, name: string, id: string) =>
+      name.charAt(0).toUpperCase() + name.slice(1) + ' ' + id.toUpperCase(),
+  );
+}
 function recordLabel(o: Observation) {
-  return [o.location, '第 ' + o.page + ' 页'].join(' · ');
+  return [o.location, '第 ' + o.page + ' 页', o.tablePosition].filter(Boolean).join(' · ');
+}
+const opinions = ['保留分歧', '实验条件不同', '需核对解析'];
+function reviewKey(check: PaperCheck, group: PaperCheck['groups'][number]) {
+  const signature = JSON.stringify([
+    group.metric,
+    group.scope,
+    group.variant,
+    group.dataset,
+    group.records.map((r) => [r.page, r.location, r.anchorLine, r.unit, r.value]),
+  ]);
+  let hash = 2166136261;
+  for (const char of signature) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return 'scholarweave:review:1:' + (check.digest || check.id) + ':' + hash.toString(36);
 }
 export function ConsistencyPanel({
   check,
@@ -132,25 +154,42 @@ export function ConsistencyPanel({
 }) {
   const { papers, selectedPaperIds } = useLibrary();
   const { openCitationInReader, setStudioExpanded } = useStudioUi();
+  const [manual, setManual] = useState(false);
   const [scopeOpen, setScopeOpen] = useState(false);
   const [index, setIndex] = useState(0);
   const [picked, pick] = useState<number | null>(null);
   const [copied, setCopied] = useState('');
-  const [reviewed, setReviewed] = useState<Record<number, string>>({});
   const comparable = check.groups.filter((g) => g.records.length > 1);
+  const [localError, setLocalError] = useState(false);
+  const [reviewed, setReviewed] = useState<Record<number, string>>(() => {
+    const prior: Record<number, string> = {};
+    if (check.digest)
+      try {
+        comparable.forEach((g, i) => {
+          const opinion = localStorage.getItem(reviewKey(check, g));
+          if (opinion && opinions.includes(opinion)) prior[i] = opinion;
+        });
+      } catch {
+        /* No persistent storage in this browser. */
+      }
+    return prior;
+  });
+  const unmatched = check.groups.flatMap((g) => (g.records.length === 1 ? g.records : []));
   const conflicts = comparable.filter((g) => g.differs);
   const group = comparable[index];
   const sibling = comparable.length === 2 ? comparable[1 - index] : undefined;
   const subject = group
     ? [
         group.dataset,
-        group.scope,
+        objectLabel(group.scope),
         group.metric,
-        group.variant === 'big'
-          ? '大模型 (big)'
-          : group.variant === 'base'
-            ? '基础模型 (base)'
-            : group.variant,
+        group.scope.toLowerCase().split(' ').includes(group.variant.toLowerCase())
+          ? ''
+          : group.variant === 'big'
+            ? '大模型 (big)'
+            : group.variant === 'base'
+              ? '基础模型 (base)'
+              : group.variant,
       ]
         .filter(Boolean)
         .join(' · ')
@@ -192,25 +231,36 @@ export function ConsistencyPanel({
     !!group?.variant && group.records.some((o) => o.kind === 'abstract' && !o.variant);
   const fullCheck =
     check.demo && paper && selectedPaperIds.includes(paper.id) ? checkPaper(paper) : undefined;
+  const limitation =
+    group?.status === 'conditions'
+      ? '实验条件不同'
+      : group?.status === 'uncertain'
+        ? '实验条件待确认'
+        : '';
   const note = group
     ? [
         subject +
           ' · ' +
           (review === '实验条件不同'
             ? '不同实验条件下的原始记录'
-            : group.differs
-              ? '不同位置记录值有分歧，需核对实验条件'
-              : '所列记录值相同，语义需复核'),
+            : limitation ||
+              (group.differs
+                ? '不同位置记录值有分歧，需核对实验条件'
+                : '所列记录值相同，语义需复核')),
+        ...(group.reason ? [group.reason + '，不直接计算差值。'] : []),
+        ...(group.attribution ? [group.attribution] : []),
+        ...(group.conversion ? ['换算依据 · ' + group.conversion] : []),
         ...group.records.map((o) => recordLabel(o) + '　' + o.value + o.unit),
         ...(inferred ? ['摘要未注明型号，依据表格及正文推定。'] : []),
         ...(review ? ['个人复核意见 · ' + review] : []),
       ].join('\n')
     : '';
-  const contrastIndex =
-    group?.records.findIndex((row) => Number(row.value) !== Number(group.records[0]?.value)) ?? -1;
-  const fetchIndex = Math.max(0, contrastIndex);
-  const values = group?.records.map((r) => Number(r.value)) ?? [];
-  const unit = group?.records[0]?.unit;
+  const values = group?.normalized ?? [];
+  const fetchIndex = Math.max(
+    0,
+    values.findIndex((v) => v !== values[0]),
+  );
+  const unit = group?.comparisonUnit;
   const difference = group?.differs
     ? '相差 ' +
       Number((Math.max(...values) - Math.min(...values)).toPrecision(8)) +
@@ -219,14 +269,17 @@ export function ConsistencyPanel({
   const summary = unreadable
     ? '没有可检测的文本页'
     : !group
-      ? '未找到可跨位置对照的数值'
+      ? '自动检测未找到可配对的数值'
       : review === '实验条件不同'
         ? '实验条件不同'
         : review === '需核对解析'
           ? '需核对解析'
-          : group.differs
-            ? difference
-            : '所列位置的数值相同';
+          : limitation ||
+            (group.attribution
+              ? '摘要和表格出现相同数值'
+              : group.differs
+                ? difference
+                : '所列位置的数值相同');
   const scope = check.demo
     ? backed
       ? '示例 · 已匹配原件'
@@ -236,7 +289,8 @@ export function ConsistencyPanel({
     <section
       className="consistency"
       aria-label="论文内部矛盾检测"
-      data-diff={!!group?.differs}
+      data-diff={!!group?.differs && review !== '实验条件不同' && review !== '需核对解析'}
+      data-comparison={group?.status}
       data-explicit={check.explicit}
     >
       <div className="cons-head">
@@ -270,6 +324,13 @@ export function ConsistencyPanel({
               : '仅在本地比对这一版本的可提取文本。已跳过 ' +
                 check.skipped +
                 ' 个空白或 OCR 页面。'}
+            {!check.demo && ' 识别到 ' + (check.measurements ?? 0) + ' 处指标记录。'}
+            {!!check.unmatchedTables &&
+              '其中 ' + check.unmatchedTables + ' 页有候选表格，但未能确认指标列和数据行。'}
+            {!!check.skippedPages?.length &&
+              ' 跳过页码 ' +
+                check.skippedPages.slice(0, 10).join('、') +
+                (check.skippedPages.length > 10 ? ' 等。' : '。')}
             {partial && '材料过长，本次仅检查部分文本。'}
           </p>
           <p>
@@ -304,14 +365,23 @@ export function ConsistencyPanel({
           )}
           {comparable.length > 1 && (
             <div className="cons-nav">
-              {sibling && sibling.scope && sibling.scope !== group?.scope && (
-                <button type="button" className="cons-switch" onClick={() => navigate(1 - index)}>
-                  {sibling.scope}{' '}
-                  {sibling.differs
-                    ? '有分歧'
-                    : sibling.records[0]?.value + sibling.records[0]!.unit}
-                </button>
-              )}
+              {sibling &&
+                ((sibling.scope && sibling.scope !== group?.scope) ||
+                  (sibling.dataset && sibling.dataset !== group?.dataset)) && (
+                  <button type="button" className="cons-switch" onClick={() => navigate(1 - index)}>
+                    {sibling.scope !== group?.scope ? objectLabel(sibling.scope) : sibling.dataset}{' '}
+                    {sibling.metric !== group?.metric
+                      ? sibling.metric
+                      : sibling.differs
+                        ? '有分歧'
+                        : sibling.status === 'conditions'
+                          ? '条件不同'
+                          : sibling.status === 'uncertain'
+                            ? '待确认'
+                            : sibling.records[0]?.value + sibling.records[0]!.unit}
+                    <ChevronRight size={13} aria-hidden />
+                  </button>
+                )}
               <button
                 type="button"
                 aria-label="上一组指标"
@@ -339,6 +409,14 @@ export function ConsistencyPanel({
             <p className="cons-caption">
               {subject} <span>{check.title}</span>
             </p>
+            {group.attribution && <p className="cons-basis">{group.attribution}</p>}
+            {(group.reason || group.conversion) && (
+              <p className="cons-basis">
+                {group.reason
+                  ? group.reason + '，不直接计算差值。'
+                  : '统一单位后比较 · ' + group.conversion}
+              </p>
+            )}
             <div className="cons-grid" data-count={Math.min(3, group.records.length)}>
               {group.records.map((o, i) => (
                 <button
@@ -356,7 +434,10 @@ export function ConsistencyPanel({
                   data-selected={picked === i}
                   data-fetch-target={i === fetchIndex ? true : undefined}
                   data-secondary={
-                    review !== '实验条件不同' && Number(o.value) !== Number(group.records[0]!.value)
+                    group.differs &&
+                    review !== '实验条件不同' &&
+                    review !== '需核对解析' &&
+                    values[i] !== values[0]
                   }
                   title={o.anchorLine}
                 >
@@ -377,10 +458,13 @@ export function ConsistencyPanel({
             </div>
             {review && (
               <p className="cons-explain" role="status">
-                个人复核意见 · {review}，仅在本轮保留，复制或引用可带出。
+                个人复核意见 · {review}。
+                {check.digest && !localError
+                  ? '已保存在本机，重新检测同一份原件时可见。'
+                  : '仅在本轮保留，复制或引用可带出。'}
               </p>
             )}
-            {check.demo && !paper ? (
+            {group.attribution ? null : check.demo && !paper ? (
               <p className="cons-source">
                 {upload.importing ? '正在载入原件…' : '点数字可定位原页，请核对实验条件。'}{' '}
               </p>
@@ -388,9 +472,11 @@ export function ConsistencyPanel({
               <p className="cons-explain">
                 {review === '实验条件不同'
                   ? '已按个人复核意见标注，保留各处原值。'
-                  : group.differs
-                    ? '引用前请核对数据集、统计口径和实验条件。'
-                    : '仅比较以上数值，实验条件和结论仍需人工复核。'}
+                  : limitation
+                    ? '点击数值回看原句，确认两处实验设置后再引用。'
+                    : group.differs
+                      ? '引用前请核对数据集、统计口径和实验条件。'
+                      : '仅比较以上数值，实验条件和结论仍需人工复核。'}
               </p>
             )}
             {!check.demo && !paper && (
@@ -403,25 +489,74 @@ export function ConsistencyPanel({
             <p className="cons-explain">
               {unreadable
                 ? '本次未能检查数值。请导入可选中文字的 PDF，或打开原件手动核对。'
-                : '缺少能配对的记录，无法判断是否一致。请打开原文核对，或查看检测范围。'}
+                : (check.measurements
+                    ? '识别到 ' +
+                      check.measurements +
+                      ' 处指标，未能在不同位置匹配同一指标和实验对象。'
+                    : '未识别到支持的数值指标。') +
+                  (check.unmatchedTables ? '有候选表格未能对齐，请核对表头和数据行。' : '') +
+                  '无法判断是否一致，请打开原文核对。'}
             </p>
-            {paper && (
-              <button
-                type="button"
-                className="cons-open-source"
-                onClick={() => {
-                  setStudioExpanded(false);
-                  openCitationInReader({ paperId: paper.id, page: 1, snippet: '' });
-                }}
-              >
-                <BookOpenText size={15} />
-                打开原件
-                <ArrowRight size={14} />
-              </button>
+            {paper && unmatched.length > 0 && (
+              <div className="cons-unmatched" aria-label="未配对的原始记录">
+                {unmatched.slice(0, 4).map((o, i) => (
+                  <button type="button" title={o.anchorLine} key={i} onClick={() => open(o, i)}>
+                    <span>第 {o.page} 页</span>
+                    <span>
+                      {[o.dataset, objectLabel(o.scope || o.variant), o.metric]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </span>
+                    <strong>
+                      {o.value}
+                      {o.unit}
+                    </strong>
+                    <ArrowUpRight size={14} />
+                  </button>
+                ))}
+                {unmatched.length > 4 && <small>仅列出前 4 处，其他记录请打开原件查看。</small>}
+              </div>
             )}
           </>
         )}
         <div className="cons-foot">
+          {!group && paper && (
+            <button
+              type="button"
+              className="cons-open-source"
+              onClick={() => {
+                setStudioExpanded(false);
+                openCitationInReader({ paperId: paper.id, page: 1, snippet: '' });
+              }}
+            >
+              <BookOpenText size={15} />
+              打开原件
+              <ArrowRight size={14} />
+            </button>
+          )}
+
+          {paper?.pages && !check.demo && check.explicit && !!check.scanned && (
+            <button
+              type="button"
+              className="manual-toggle"
+              aria-expanded={manual}
+              onClick={(e) => {
+                const button = e.currentTarget;
+                setManual(!manual);
+                if (!manual)
+                  requestAnimationFrame(() => {
+                    const field = button
+                      .closest('.cons-body')
+                      ?.querySelector<HTMLInputElement>('.manual-compare input');
+                    field?.focus({ preventScroll: true });
+                    field?.scrollIntoView({ block: 'nearest' });
+                  });
+              }}
+            >
+              <TextSearch size={15} />
+              {manual ? '收起手动对照' : '手动对照原文'}
+            </button>
+          )}
           {group && check.demo && !paper ? (
             <a
               className="cons-arxiv"
@@ -439,21 +574,31 @@ export function ConsistencyPanel({
               </span>
             )
           )}
-          {group?.differs && backed && (
+          {group && (group.differs || limitation) && backed && (
             <label className="cons-review">
               <select
                 aria-label="个人复核意见"
-                title="此选择仅保留在本轮，可随对照一起复制或引用"
+                title="复核意见可随对照复制或引用，选择待复核可清除意见"
                 value={review}
                 onChange={(e) => {
-                  setReviewed({ ...reviewed, [index]: e.target.value });
+                  const value = e.target.value;
+                  setReviewed({ ...reviewed, [index]: value });
+                  if (check.digest)
+                    try {
+                      const key = reviewKey(check, group);
+                      if (value) localStorage.setItem(key, value);
+                      else localStorage.removeItem(key);
+                      setLocalError(false);
+                    } catch {
+                      setLocalError(true);
+                    }
                   setCopied('');
                 }}
               >
                 <option value="">待复核</option>
-                <option>保留分歧</option>
-                <option>实验条件不同</option>
-                <option>需核对解析</option>
+                {opinions.map((o) => (
+                  <option key={o}>{o}</option>
+                ))}
               </select>
             </label>
           )}
@@ -492,13 +637,36 @@ export function ConsistencyPanel({
             <button
               type="button"
               className="cons-write"
-              onClick={() => onNote({ paperId: paper.id, text: note, digest: paper.sha256 })}
+              onClick={() =>
+                onNote({
+                  paperId: paper.id,
+                  text: note,
+                  digest: paper.sha256,
+                  reviewKey: reviewKey(check, group),
+                })
+              }
             >
               <FilePenLine size={14} />
               引用到草稿
             </button>
           )}
         </div>
+        {manual && paper?.pages && !check.demo && (
+          <ManualComparison
+            key={paper.id}
+            pages={paper.pages}
+            paperId={paper.id}
+            open={(target) => {
+              setStudioExpanded(false);
+              openCitationInReader(target);
+            }}
+            onQuote={
+              selectedPaperIds.includes(paper.id)
+                ? (text) => onNote({ text, paperId: paper.id, digest: paper.sha256 })
+                : undefined
+            }
+          />
+        )}
       </div>
     </section>
   );

@@ -1,3 +1,4 @@
+import { useWritingDraft } from '../lib/use-writing-draft';
 import type { EvidenceNote } from '../lib/inspect-paper';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -140,6 +141,16 @@ export function CopilotVizPage({
   const [editing, setEditing] = useState(false);
   const [tableOpen, setTableOpen] = useState(false);
   const [showCode, setShowCode] = useState(false);
+  const [narrow, setNarrow] = useState(
+    () => window.matchMedia?.('(max-width: 560px)').matches ?? false,
+  );
+  useEffect(() => {
+    const query = window.matchMedia?.('(max-width: 560px)');
+    if (!query) return;
+    const sync = () => setNarrow(query.matches);
+    query.addEventListener('change', sync);
+    return () => query.removeEventListener('change', sync);
+  }, []);
   const [zoomed, setZoomed] = useState(false);
   const [english, setEnglish] = useState(false);
   const [localCsv, setLocalCsv] = useState<AttachedCsv | null>(null);
@@ -155,10 +166,15 @@ export function CopilotVizPage({
   const [codeTab, setCodeTab] = useState<'tikz' | 'table' | 'mermaid'>('tikz');
   const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
   const draftEditor = useRef<HTMLTextAreaElement>(null);
-  const [draft, setDraft] = useState('');
-  // Keep the readable draft small. Snapshot the chart data at insertion
-  // and expand only the images still referenced when downloading Markdown.
-  const [figures, setFigures] = useState<{ key: string; svg: string }[]>([]);
+  const { draft, setDraft, figures, setFigures, notes, setNotes, message } = useWritingDraft();
+  const [revision, setRevision] = useState<{
+    key: string;
+    before: string;
+    after: string;
+    base: string;
+    appended: string;
+    replaceable: boolean;
+  }>();
   function exportDraft() {
     return draft.replace(
       /!\[([^\]\n]*)\]\((sw-figure-\d+\.svg)\)/g,
@@ -218,10 +234,14 @@ export function CopilotVizPage({
     () => describeVizChart(viz, captionDirection, 'explicit'),
     [viz, captionDirection],
   );
+  const compactFigure =
+    narrow && viz.dataset.rows.length <= 6 && (chartKind === 'bar' || chartKind === 'line');
   const activeSvg = useMemo(
     () =>
-      mode === 'chart' ? renderVizSvg(viz, theme) : renderMermaidFlowchartSvg(mermaidFlow, theme),
-    [mode, viz, theme, mermaidFlow],
+      mode === 'chart'
+        ? renderVizSvg(viz, theme, compactFigure)
+        : renderMermaidFlowchartSvg(mermaidFlow, theme),
+    [mode, viz, theme, mermaidFlow, compactFigure],
   );
   // Only TikZ uses the palette; the summary checkbox affects just booktabs.
   const codeTheme = codeTab === 'tikz' ? theme : undefined;
@@ -429,6 +449,8 @@ export function CopilotVizPage({
   // without replacing the user's current draft on the next visit.
   if (note && note !== consumed) {
     setConsumed(note);
+    setRevision(undefined);
+    setWritingStatus('');
     setWriting(true);
     const source = library.find(
       (p) => p.id === note.paperId && (!note.digest || note.digest === p.sha256),
@@ -449,25 +471,44 @@ export function CopilotVizPage({
         .split(/\r?\n/)
         .map((l) => '> ' + l)
         .join('\n');
-      if (body.includes(cite + ' [' + number + ']')) {
+      const block = cite + ' [' + number + ']';
+      const key = note.reviewKey;
+      const before = key ? notes[key] : undefined;
+      const appended = [
+        body,
+        block,
+        (bibliography.trimEnd() || '## 参考文献') +
+          (existing ? '' : '\n[' + number + '] ' + reference),
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      if (body.includes(block)) {
         setWritingStatus('草稿已包含同一条证据 [' + number + ']。');
+      } else if (key && before && body.trim()) {
+        // Require an entire intact paragraph; never replace a user's edits.
+        const parts = body.split(/\n\s*\n/);
+        const replaceable =
+          !!existing &&
+          parts.filter((p) => p === before).length === 1 &&
+          draft.indexOf(before) === draft.lastIndexOf(before);
+        setRevision({ key, before, after: block, base: draft, appended, replaceable });
       } else {
+        if (key) setNotes({ ...notes, [key]: block });
         setPriorDraft(draft);
-        setDraft(
-          [
-            body,
-            cite + ' [' + number + ']',
-            (bibliography.trimEnd() || '## 参考文献') +
-              (existing ? '' : '\n[' + number + '] ' + reference),
-          ]
-            .filter(Boolean)
-            .join('\n\n'),
-        );
+        setDraft(appended);
         setWritingStatus('已插入带页码的原文依据 [' + number + ']，请核对后引用。');
       }
     }
   }
 
+  function completeRevision(update: boolean) {
+    if (!revision || revision.base !== draft || (update && !revision.replaceable)) return;
+    setPriorDraft(draft);
+    setDraft(update ? draft.replace(revision.before, () => revision.after) : revision.appended);
+    setNotes({ ...notes, [revision.key]: revision.after });
+    setWritingStatus(update ? '已更新原复核段，保留原引用编号。' : '已另存为新段。');
+    setRevision(undefined);
+  }
   const isChart = mode === 'chart';
   const mermaidCode = !isChart || codeTab === 'mermaid';
   const xChoices =
@@ -525,6 +566,59 @@ export function CopilotVizPage({
                 下载草稿
               </button>
             </header>
+            <div className="draft-storage">
+              <span role="status">{message}</span>
+              {(!!draft || !!figures.length) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (
+                      !window.confirm(
+                        '清空本机草稿和已插入的图表？文献库和单独保存的复核意见会保留。',
+                      )
+                    )
+                      return;
+                    setPriorDraft('');
+                    setDraft('');
+                    setNotes({});
+                    setFigures([]);
+                    setRevision(undefined);
+                    setWritingStatus('');
+                  }}
+                >
+                  清空本机草稿
+                </button>
+              )}
+            </div>
+            {revision && revision.base === draft && (
+              <section className="draft-revision" aria-label="比较复核意见">
+                <strong>这组证据已引用过</strong>
+                <p>
+                  上次 · {revision.before.match(/个人复核意见 · ([^\n[]+)/)?.[1] || '待复核'} → 本次
+                  · {revision.after.match(/个人复核意见 · ([^\n[]+)/)?.[1] || '待复核'}
+                </p>
+                {!revision.replaceable && <p>原段或引用已改动，为保护手写内容，仅可追加。</p>}
+                <details>
+                  <summary>对照两次引用</summary>
+                  <pre>{revision.before + '\n\n' + revision.after}</pre>
+                </details>
+                <div>
+                  <button
+                    type="button"
+                    disabled={!revision.replaceable}
+                    onClick={() => completeRevision(true)}
+                  >
+                    更新原段
+                  </button>
+                  <button type="button" onClick={() => completeRevision(false)}>
+                    另存为新段
+                  </button>
+                  <button type="button" onClick={() => setRevision(undefined)}>
+                    取消
+                  </button>
+                </div>
+              </section>
+            )}
             <div className="writing-outline">
               <input
                 value={idea}
@@ -572,6 +666,7 @@ export function CopilotVizPage({
               onChange={(e) => {
                 setPriorDraft('');
                 setWritingStatus('');
+                setRevision(undefined);
                 setDraft(e.target.value);
               }}
               placeholder="在这里写下研究内容，或从章节清单添加标题…"
@@ -869,9 +964,6 @@ export function CopilotVizPage({
                   aria-label={isChart ? '图表预览' : 'Mermaid 方法流程图'}
                   aria-describedby={isChart ? 'viz-caption' : undefined}
                   data-zoomed={zoomed}
-                  data-compact={
-                    isChart && !csvSource && (chartKind === 'bar' || chartKind === 'line')
-                  }
                   tabIndex={zoomed ? 0 : -1}
                   dangerouslySetInnerHTML={{ __html: activeSvg }}
                 />

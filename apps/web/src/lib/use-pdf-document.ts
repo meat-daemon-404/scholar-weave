@@ -18,7 +18,12 @@ export async function openLocalPdf(paperId: string, signal: AbortSignal) {
   pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
   // loadPdfBinary returns a new IndexedDB clone (or a copy of the memory
   // fallback). Transfer it once. The copy held by the library is untouched.
-  const task = pdfjs.getDocument({ data: new Uint8Array(buf) });
+  const task = pdfjs.getDocument({
+    cMapUrl: new URL('/cmaps/', location.origin).href,
+    cMapPacked: true,
+    useWorkerFetch: true,
+    data: new Uint8Array(buf),
+  });
   signal.addEventListener(
     'abort',
     () => {

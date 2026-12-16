@@ -1,0 +1,141 @@
+.manual-compare {
+  font-size: 14px;
+  color: var(--ink);
+  line-height: 1.5;
+  border-top: 1px solid var(--line);
+  padding-block: 14px 6px;
+  margin-top: 10px;
+}
+.manual-compare p,
+.manual-hits > div,
+.manual-title span {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.manual-compare p {
+  margin: 4px 0 12px;
+}
+.manual-title,
+.manual-compare label,
+.manual-use,
+.manual-toggle,
+.manual-nav,
+.manual-picked {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.manual-title {
+  justify-content: space-between;
+}
+.manual-title strong {
+  font-size: 16px;
+}
+.manual-compare label {
+  border: 1px solid var(--line-field);
+  padding: 0 12px;
+  border-radius: 10px;
+  color: var(--ink-2);
+  background: var(--card);
+}
+.manual-compare label:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.manual-compare input {
+  flex: 1;
+  min-width: 0;
+  height: 42px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 16px;
+  border: 0;
+  outline: none;
+}
+.manual-hits {
+  margin-top: 10px;
+}
+.manual-hits > div:first-child {
+  margin: 0 0 4px;
+}
+.manual-compare button {
+  min-height: 42px;
+  border-radius: 8px;
+  padding: 6px 9px;
+}
+.manual-compare .manual-source,
+.manual-hits > button {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 10px;
+  align-items: center;
+  text-align: left;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  width: 100%;
+}
+.manual-compare button span {
+  font:
+    15px/1.5 Georgia,
+    var(--font-serif);
+}
+.manual-compare button b {
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.manual-compare button mark {
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-soft);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.manual-compare button:disabled {
+  opacity: 0.55;
+}
+.manual-picked {
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 8px 0;
+  gap: 0;
+}
+.manual-picked > button:last-child {
+  color: var(--ink-2);
+  min-width: 40px;
+  display: grid;
+  place-items: center;
+}
+.manual-compare button:enabled:is(:hover, :focus-visible),
+.manual-source[data-citation-active] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.manual-nav,
+.manual-use {
+  justify-content: flex-end;
+}
+.manual-use {
+  margin-left: auto;
+  color: var(--accent);
+  font-weight: 600;
+}
+@container report (width<490px) {
+  .manual-compare .manual-source,
+  .manual-hits > button {
+    gap: 7px;
+  }
+  .manual-source svg {
+    color: var(--accent);
+  }
+  .manual-compare button span {
+    font-size: 14px;
+  }
+  .manual-compare button {
+    padding-inline: 7px;
+  }
+  .manual-compare .manual-source {
+    grid-template-columns: auto 1fr auto;
+  }
+}

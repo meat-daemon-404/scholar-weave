@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 
 // Resolve the core matching the workspace's installed Tesseract.js. The
 // library selects one engine at runtime, only when OCR is needed.
@@ -23,4 +23,11 @@ export function ocrAssets(webConfigUrl: string) {
       read: () => readFileSync(join(eng, '4.0.0_best_int', 'eng.traineddata.gz')),
     },
   ];
+}
+
+export function pdfCharacterMaps(url: string) {
+  const dir = join(dirname(createRequire(url).resolve('pdfjs-dist/package.json')), 'cmaps');
+  return readdirSync(dir)
+    .filter((name) => name.endsWith('.bcmap') || name === 'LICENSE')
+    .map((name) => ({ name, read: () => readFileSync(join(dir, name)) }));
 }

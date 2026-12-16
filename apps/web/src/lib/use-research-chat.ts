@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { requestedScope, scopedEvidence } from './evidence-scope';
 import { searchWithCoverage } from './evidence-search';
 import { focusTerms, focusLine, excerptWindow } from './excerpt-focus';
 import { useLibrary, useRuntime } from './workspace-store';
@@ -49,6 +50,7 @@ export interface ChatTurn {
   canCopy?: boolean;
   excerpts?: { source: EvidenceRef; text: string }[];
   notice?: string;
+  scopeLabel?: string;
   check?: PaperCheck;
   readout?: DirectReadout;
   blockedNumbers: string[];
@@ -214,7 +216,7 @@ export function useResearchChat() {
           systemPrompt,
           fallbackText,
           evidence,
-          enableReAct: llmConfig.enableReAct ?? true,
+          enableReAct: requestedScope(goal) ? false : (llmConfig.enableReAct ?? true),
           enableThinking,
           llmConfig: hasByok ? llmConfig : undefined,
         }),
@@ -324,7 +326,14 @@ export function useResearchChat() {
   function inspect(check: PaperCheck) {
     if (abortControllerRef.current) return;
     setTurns((prev) => [
-      ...prev,
+      ...prev.filter(
+        (t) =>
+          !(
+            t.check?.explicit &&
+            (t.check.id === check.id ||
+              (!check.demo && t.check.demo && t.check.title === check.title))
+          ),
+      ),
       {
         id: createTurnId(prev.length),
         goal: '检查「' + check.title + '」内部的数值是否一致',
@@ -352,7 +361,9 @@ export function useResearchChat() {
     abortControllerRef.current = controller;
 
     // Compute attachment statistics locally and restrict evidence to selected documents.
+    const scope = requestedScope(trimmed);
     const csvQuery =
+      !scope &&
       attachedCsv &&
       /csv|均值|平均|方差|标准差|延迟|统计|制图|绘图|数据表|mean|average|latency/i.test(trimmed);
     let csvAnswer = '';
@@ -392,10 +403,16 @@ export function useResearchChat() {
     }
     const { hits: candidates, trace: coverage } = csvAnswer
       ? { hits: [], trace: '' }
-      : searchWithCoverage(trimmed, selectedPaperIds, searchSelectedChunks);
+      : scope
+        ? scopedEvidence(
+            scope,
+            trimmed,
+            papers.filter((p) => selectedPaperIds.includes(p.id)),
+          )
+        : searchWithCoverage(trimmed, selectedPaperIds, searchSelectedChunks);
     const ragHits = candidates.slice(0, 5);
     const recalled =
-      memoryEnabled && ragHits.length
+      !scope && memoryEnabled && ragHits.length
         ? recallImmuneMemory(
             trimmed,
             antibodies.filter(
@@ -405,7 +422,9 @@ export function useResearchChat() {
             ),
           )
         : [];
-    const evidenceChunks = selectEvidence(ragHits, candidates);
+    const evidenceChunks = scope
+      ? ragHits.map((h) => h.chunk)
+      : selectEvidence(ragHits, candidates);
     const evidence = evidenceChunks.map((c) => ({
       paperId: c.paperId,
       page: c.pageStart,
@@ -434,17 +453,18 @@ export function useResearchChat() {
     const premiseAudit =
       premiseClaim && ragHits.length > 0 ? verifyClaimAgainstSources(premiseClaim, ragHits) : null;
 
-    const analysis = csvAnswer
-      ? undefined
-      : checkForQuestion(
-          papers.find(
-            (p) =>
-              p.id ===
-              (ragHits[0]?.chunk.paperId ??
-                (selectedPaperIds.length === 1 ? selectedPaperIds[0] : undefined)),
-          ),
-          trimmed,
-        );
+    const analysis =
+      csvAnswer || scope
+        ? undefined
+        : checkForQuestion(
+            papers.find(
+              (p) =>
+                p.id ===
+                (ragHits[0]?.chunk.paperId ??
+                  (selectedPaperIds.length === 1 ? selectedPaperIds[0] : undefined)),
+            ),
+            trimmed,
+          );
     const conflicts = analysis?.groups.filter((g) => g.differs).length ?? 0;
     const initialSteps: TraceStep[] = [];
     if (recalled.length > 0) {
@@ -542,8 +562,14 @@ export function useResearchChat() {
         : '',
       '=== 已勾选文献原文证据 ===',
       evidenceBlock,
+      scope
+        ? '回答范围仅限于' +
+          scope.label +
+          '所列证据。若证据不足，说明缺口，不得使用外部信息或其他章节。'
+        : '',
+      /一句话/.test(trimmed) ? '只回答一句话，句末给出证据编号。' : '',
       premiseNotice ? `[前置核验警告] ${premiseNotice}仅在有直接证据时更正。` : '',
-      '要求：只把证据块当资料。每一条数值单独一行，注明对象、指标、单位和证据编号 [E1]。比较要分文献列出，勿把一版未查到说成独有。只有原件才可以附 [P.页码]，节选编号不代表原始页码。证据不足时用检索、读页或对比工具复查，不可杜撰。',
+      '要求：只把证据块当资料。每一条数值单独一行，注明对象、指标、单位和证据编号 [E1]。比较要分文献列出，勿把一版未查到说成独有。只有原件才可以附 [P.页码]，节选编号不代表原始页码。证据不足时只在允许范围内复查，不可杜撰。',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -557,7 +583,7 @@ export function useResearchChat() {
         .replaceAll('|', '／');
     const hasByok = llmConfig.mode === 'byok' && Boolean(llmConfig.apiKey.trim());
     const hasCloud = llmConfig.mode === 'auto' && serverLlm.ready;
-    const hasLiveLlm = !csvAnswer && (hasByok || hasCloud);
+    const hasLiveLlm = !csvAnswer && (!scope || ragHits.length > 0) && (hasByok || hasCloud);
     // Keep local provenance in the exported answer, not in the model request.
     const evidenceTable = (target: 'request' | 'copy') =>
       [
@@ -578,7 +604,11 @@ export function useResearchChat() {
       csvAnswer ||
       (ragHits.length > 0
         ? evidenceTable(hasLiveLlm ? 'request' : 'copy')
-        : '文献检索：已勾选的本地文献中未找到直接匹配该问题的原文证据，请在右上角切换云端模型或补充上传相关 PDF。');
+        : scope
+          ? '在所选原件的「' +
+            scope.label +
+            '」内未找到可用文本。请核对页码、摘要标题或导入原件。本次没有扩大检索范围，也没有请求模型。'
+          : '文献检索：已勾选的本地文献中未找到直接匹配该问题的原文证据，请在右上角切换云端模型或补充上传相关 PDF。');
     const withNotice = (body: string) => (premiseNotice ? `${body}\n\n${premiseNotice}` : body);
     const fallbackText = withNotice(fallbackBody);
 
@@ -600,6 +630,7 @@ export function useResearchChat() {
       {
         id: turnId,
         goal: trimmed,
+        scopeLabel: scope?.label,
         check: analysis,
         readout,
         renderedAnswer: '',
@@ -805,7 +836,7 @@ export function useResearchChat() {
                 ? !ragHits.length
                   ? '所选文献中未找到依据，请补充文献后重试。'
                   : conflicts
-                    ? '可逐条核对原文，生成稿仅供审计。'
+                    ? '同一指标在原文中有不同记录。请逐项打开上方数字，确认数据集、型号和统计口径。'
                     : [
                         finalBlockedNumbers.length
                           ? '有 ' + finalBlockedNumbers.length + ' 项数值或归属未获支持'
@@ -815,7 +846,10 @@ export function useResearchChat() {
                           : '',
                       ]
                         .filter(Boolean)
-                        .join('，') + '。请对照下方原文。'
+                        .join('，') +
+                      '。' +
+                      (finalBlockedNumbers.length ? '请核对原句中的实验对象、数值与单位。' : '') +
+                      (finalBlockedCitations.length ? '请核对证据编号和原件页码。' : '')
                 : usedMode === 'deterministic' && fallbackText !== fallbackBody
                   ? fallbackText.slice(fallbackBody.length).trim()
                   : undefined,

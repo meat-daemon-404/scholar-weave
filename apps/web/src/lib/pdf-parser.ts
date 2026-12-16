@@ -120,7 +120,12 @@ export async function parsePdfBuffer(
   const workerMod = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
   pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
 
-  const doc = await pdfjs.getDocument({ data: new Uint8Array(pdfJsInputBuf) }).promise;
+  const doc = await pdfjs.getDocument({
+    cMapUrl: new URL('/cmaps/', location.origin).href,
+    cMapPacked: true,
+    useWorkerFetch: true,
+    data: new Uint8Array(pdfJsInputBuf),
+  }).promise;
   try {
     const maxPages = Math.min(doc.numPages, maxPagesCap);
     const parsedPages: PdfPage[] = [];

@@ -600,18 +600,6 @@
 
   /* The short labels in the example leave room for larger type at phone scale.
      Keep user-supplied labels and the exported figure at the renderer's sizes. */
-  .viz-preview[data-compact='true'][data-zoomed='false'] text {
-    font-size: 17px;
-  }
-
-  .viz-preview[data-compact='true'][data-zoomed='false'] text[text-anchor='end'] {
-    font-size: 14px;
-  }
-
-  .viz-preview[data-compact='true'][data-zoomed='false'] text[font-weight] {
-    font-size: 21px;
-  }
-
   .viz-paper figcaption {
     font-size: 13px;
     gap: 2px;
@@ -1165,4 +1153,47 @@
     font-size: 13px;
     padding-block: 6px;
   }
+}
+
+.draft-storage,
+.draft-revision > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.draft-storage {
+  justify-content: space-between;
+}
+.draft-storage button {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+}
+.draft-revision {
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  padding: 12px 14px;
+  font-size: 14px;
+  line-height: 1.7;
+  border-radius: 0 12px 12px 0;
+}
+.draft-revision pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow: auto;
+  font-size: 13px;
+}
+.draft-revision summary {
+  cursor: pointer;
+}
+.draft-revision > div {
+  margin-top: 8px;
+}
+.draft-revision button:first-child:enabled {
+  background: var(--cta-bg);
+  color: var(--cta-ink);
 }

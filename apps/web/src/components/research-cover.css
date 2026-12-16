@@ -993,3 +993,26 @@
     font-size: 12px;
   }
 }
+
+.proof-label {
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+@container (max-width: 800px) {
+  .proof-label {
+    display: none;
+  }
+}
+
+@container (min-width: 352px) and (max-width: 460px) {
+  .research-cover[data-compact='false'] .proof-strip .proof-label {
+    display: inline-block;
+    font-size: 11px;
+    margin-left: 4px;
+  }
+  .research-cover[data-compact='false'] .proof-switch > button {
+    width: 32px;
+  }
+}

@@ -333,7 +333,12 @@ export function buildPublicationChartSvg(dataset: CsvDataset, opts: ChartOptions
   return renderChart(dataset, opts);
 }
 
-function renderChart(dataset: CsvDataset, opts: ChartOptions, plan?: VizChart): string {
+function renderChart(
+  dataset: CsvDataset,
+  opts: ChartOptions,
+  plan?: VizChart,
+  compact = false,
+): string {
   const theme = opts.theme ?? 'nature';
   const chartKind = opts.chartKind ?? 'bar';
   const palette = THEME_PALETTES[theme];
@@ -350,7 +355,7 @@ function renderChart(dataset: CsvDataset, opts: ChartOptions, plan?: VizChart): 
 
   const width = 620;
   const height = 340;
-  const pad = { top: 48, right: 28, bottom: 64, left: 64 };
+  const pad = { top: 48, right: 28, bottom: compact ? 70 : 64, left: compact ? 88 : 64 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
 
@@ -419,6 +424,14 @@ function renderChart(dataset: CsvDataset, opts: ChartOptions, plan?: VizChart): 
   const range = Math.max(1e-6, maxVal - minVal);
 
   const barSlot = plotW / dataset.rows.length;
+  const shortLabel = (label: string) => {
+    const limit = compact
+      ? Math.max(3, Math.floor((barSlot - 6) / (/[\u3400-\u9fff]/.test(label) ? 20 : 12)))
+      : 14;
+    return compact && label.length > limit
+      ? label.slice(0, limit - 1) + '…'
+      : label.slice(0, limit);
+  };
   const barW = Math.min(48, barSlot * 0.62);
 
   let marksSvg: string;
@@ -438,8 +451,8 @@ function renderChart(dataset: CsvDataset, opts: ChartOptions, plan?: VizChart): 
       ...pts.map(
         (pt) =>
           `<circle cx="${pt.cx.toFixed(1)}" cy="${pt.cy.toFixed(1)}" r="5" fill="${pt.color}" stroke="#ffffff" stroke-width="1.5" />` +
-          `<text x="${pt.cx.toFixed(1)}" y="${(pt.cy - 10).toFixed(1)}" text-anchor="middle" font-size="11" fill="#1e293b">${pt.val}</text>` +
-          `<text x="${pt.cx.toFixed(1)}" y="${pad.top + plotH + 18}" text-anchor="middle" font-size="11" fill="#334155">${escapeXml(pt.label.slice(0, 14))}</text>`,
+          `<text x="${pt.cx.toFixed(1)}" y="${(pt.cy - 10).toFixed(1)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#1e293b">${pt.val}</text>` +
+          `<text x="${pt.cx.toFixed(1)}" y="${pad.top + plotH + (compact ? 24 : 18)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#334155">${escapeXml(shortLabel(pt.label))}</text>`,
       ),
     ].join('\n  ');
   } else {
@@ -455,8 +468,8 @@ function renderChart(dataset: CsvDataset, opts: ChartOptions, plan?: VizChart): 
         const color = palette[idx % palette.length];
         return [
           `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" fill="${color}" rx="2" />`,
-          `<text x="${(x + barW / 2).toFixed(1)}" y="${(val < 0 ? valueY + 13 : y - 6).toFixed(1)}" text-anchor="middle" font-size="11" fill="#1e293b">${val}</text>`,
-          `<text x="${(x + barW / 2).toFixed(1)}" y="${pad.top + plotH + 18}" text-anchor="middle" font-size="11" fill="#334155">${escapeXml(label.slice(0, 14))}</text>`,
+          `<text x="${(x + barW / 2).toFixed(1)}" y="${(val < 0 ? valueY + 13 : y - 6).toFixed(1)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#1e293b">${val}</text>`,
+          `<text x="${(x + barW / 2).toFixed(1)}" y="${pad.top + plotH + (compact ? 24 : 18)}" text-anchor="middle" font-size="${compact ? 20 : 11}" fill="#334155">${escapeXml(shortLabel(label))}</text>`,
         ].join('');
       })
       .join('\n  ');
@@ -467,19 +480,19 @@ function renderChart(dataset: CsvDataset, opts: ChartOptions, plan?: VizChart): 
     const y = pad.top + plotH - t * plotH;
     return [
       `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${pad.left + plotW}" y2="${y.toFixed(1)}" stroke="#e2e8f0" stroke-width="1" />`,
-      `<text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#475569">${val.toFixed(1)}</text>`,
+      `<text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="${compact ? 18 : 10.5}" fill="#475569">${val.toFixed(1)}</text>`,
     ].join('');
   });
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" style="background:#ffffff;font-family:Helvetica,Arial,sans-serif">`,
-    `  <text x="${pad.left}" y="26" font-size="14" font-weight="700" fill="#0f172a">${escapeXml(title)}</text>`,
+    `  <text x="${pad.left}" y="26" font-size="${compact ? 21 : 14}" font-weight="700" fill="#0f172a">${escapeXml(compact && title.length > 43 ? title.slice(0, 42) + '…' : title)}</text>`,
     `  ${yTicks.join('\n  ')}`,
     `  <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + plotH}" stroke="#0f172a" stroke-width="1.2" />`,
     `  <line x1="${pad.left}" y1="${pad.top + plotH}" x2="${pad.left + plotW}" y2="${pad.top + plotH}" stroke="#0f172a" stroke-width="1.2" />`,
     `  ${marksSvg}`,
-    `  <text transform="translate(17 ${pad.top + plotH / 2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#0f172a">${escapeXml(yCol)}</text>`,
-    `  <text x="${pad.left + plotW / 2}" y="${height - 12}" text-anchor="middle" font-size="12" fill="#0f172a">${escapeXml(dataset.labelColumn)}</text>`,
+    `  <text transform="translate(${compact ? 21 : 17} ${pad.top + plotH / 2}) rotate(-90)" text-anchor="middle" font-size="${compact ? 19 : 12}" fill="#0f172a">${escapeXml(yCol)}</text>`,
+    `  <text x="${pad.left + plotW / 2}" y="${height - 12}" text-anchor="middle" font-size="${compact ? 19 : 12}" fill="#0f172a">${escapeXml(dataset.labelColumn)}</text>`,
     `</svg>`,
   ].join('\n');
 }
@@ -881,6 +894,31 @@ export function describeVizChart(
       captionZh += ` ${labels} 的观测值${direction === 'lower' ? '最低' : '最高'}（${best}，${direction === 'lower' ? '越低越好' : '越高越好'}）。`;
       captionEn += ` ${labels}: ${direction === 'lower' ? 'lowest' : 'highest'} observed value (${best}; ${direction === 'lower' ? 'lower' : 'higher'} is better).`;
     }
+    if (direction === 'higher' && /accuracy|准确率/i.test(y)) {
+      const latency = stats.find((s) => /^(?:latency(?:[_ -]?ms)?|延迟|时延)$/i.test(s.column));
+      if (latency) {
+        const leaders = dataset.rows.filter((row) => row[y] === stat.max);
+        const higherDelay = leaders.length === 1 ? leaders[0]![latency.column] : undefined;
+        if (typeof higherDelay === 'number' && higherDelay > latency.min) {
+          captionZh +=
+            ' 该组的 ' +
+            latency.column +
+            ' 为 ' +
+            higherDelay +
+            '，高于各组最低值 ' +
+            latency.min +
+            '。';
+          captionEn +=
+            ' Its ' +
+            latency.column +
+            ' is ' +
+            higherDelay +
+            ', above the observed minimum of ' +
+            latency.min +
+            '.';
+        }
+      }
+    }
     if (regression) {
       captionZh += ` ${x} 与 ${y} 的线性拟合 R²=${regression.rSquared}。`;
       captionEn += ` Linear fit of ${y} on ${x}: R²=${regression.rSquared}.`;
@@ -893,7 +931,7 @@ export function describeVizChart(
   return { captionZh, captionEn };
 }
 
-export function renderVizSvg(chart: VizChart, theme?: FigureTheme): string {
+export function renderVizSvg(chart: VizChart, theme?: FigureTheme, compact = false): string {
   const { dataset, kind, xColumn, yColumn, title } = chart;
   return renderChart(
     dataset,
@@ -905,6 +943,7 @@ export function renderVizSvg(chart: VizChart, theme?: FigureTheme): string {
       xCol: xColumn,
     },
     chart,
+    compact,
   );
 }
 

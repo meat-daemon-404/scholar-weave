@@ -252,6 +252,7 @@ export function Welcome({
             )}
             <figcaption className="proof-strip">
               {studioTab && <cite>{example.title}</cite>}
+              {!studioTab && <span className="proof-label">其他指标</span>}
               <div className="proof-switch" role="group" aria-label="切换示例证据">
                 <button
                   type="button"

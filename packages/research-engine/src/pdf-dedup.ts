@@ -253,7 +253,7 @@ export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(
     const cells = segments.map((parts) => parts.map((p) => p.str.trim()).join(' '));
     const first = band[0]!;
     const caption = cells.join(' ').match(/^(Table\s*\d+|表\s*\d+)\s*[:：.-]/i);
-    if (caption || previousY - first.y > 3 * (first.h || 10)) {
+    if (caption || previousY - first.y > (table && !header.length ? 5 : 3) * (first.h || 10)) {
       table = caption?.[1] ?? '';
       header = [];
     }
@@ -267,17 +267,22 @@ export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(
     ) {
       tableRows.push(cells);
       if (!table || !header.length) continue;
-      const line = ordered.find(
-        (l) => Math.abs(l.y - first.y) < 2.5 && l.str.startsWith(cells[0]!),
-      )?.str;
-      if (!line) continue;
+      const rowLines = ordered.filter((l) => Math.abs(l.y - first.y) < 2.5);
       for (const parts of segments.slice(1)) {
         const value = mergeColumnLines(parts)[0]?.str;
         if (!value || !/^[+−-]?\d+(?:\.\d+)?%?$/.test(value)) continue;
         const last = parts.at(-1)!;
         const centre = (parts[0]!.x + last.x + (last.w ?? 0)) / 2;
         const slot = header.findIndex((h) => h.x - 2 <= centre && h.x + (h.w ?? 0) + 2 >= centre);
-        if (slot < 0 || !line.includes(value)) continue;
+        // A wide table can straddle the gutter of the ordered text.
+        const line =
+          rowLines.find(
+            (l) => l.str.includes(value) && l.x - 2 <= centre && centre <= l.x + (l.w ?? 0) + 2,
+          )?.str ??
+          (rowLines.length === 1 && rowLines[0]!.str.includes(value)
+            ? rowLines[0]!.str
+            : undefined);
+        if (slot < 0 || !line) continue;
         tableCells.push({ table, row: cells[0]!, column: header[slot]!.str, slot, value, line });
       }
     } else if (table && segments.length >= 2 && cells.every((c) => /\p{L}/u.test(c))) {
@@ -287,67 +292,73 @@ export function extractTableEvidence(lines: PdfTextLine[], ordered = orderLines(
   return { tableRows, tableCells };
 }
 
-/** 双栏阅读顺序重排：利用 x 中心直方图寻找栏间空隙，栏内按同行 y 聚类合并碎片，左栏接右栏 */
+/** Infer a gutter from repeated gaps between text runs, before merging baselines. */
 export function orderLines(lines: PdfTextLine[]): PdfTextLine[] {
-  if (lines.length === 0) return [];
-  if (lines.length < 6) {
-    return mergeColumnLines(lines);
-  }
-  // Short line endings and full-width body lines can have disjoint centres
-  // even on a single-column page. Repeated wide rows through the page rule
-  // out a central gutter. A single full-width title above two columns does not.
-  const spanX =
-    Math.max(...lines.map((l) => l.x + (l.w ?? 0))) - Math.min(...lines.map((l) => l.x));
-  const wide = lines.filter((l) => (l.w ?? 0) > spanX * 0.55);
-  if (wide.length >= 3) {
-    const height = (rows: PdfTextLine[]) =>
-      Math.max(...rows.map((l) => l.y)) - Math.min(...rows.map((l) => l.y));
-    if (height(wide) >= height(lines) * 0.25) return mergeColumnLines(lines);
-  }
-  const centers = lines.map((l) => l.x + (l.w ?? 0) / 2);
-  const minC = Math.min(...centers);
-  const maxC = Math.max(...centers);
-  const span = maxC - minC;
-  if (span < 80) {
-    return mergeColumnLines(lines);
-  }
-  const B = 40;
-  const bw = span / B;
-  const hist = new Array<number>(B).fill(0);
-  for (const c of centers) {
-    const b = Math.min(B - 1, Math.floor((c - minC) / bw));
-    hist[b] = (hist[b] ?? 0) + 1;
+  if (lines.length < 6) return mergeColumnLines(lines);
+  const edge = (l: PdfTextLine) => l.x + (l.w ?? 0);
+  const start = Math.min(...lines.map((l) => l.x));
+  const width = Math.max(...lines.map(edge)) - start;
+  if (width < 80) return mergeColumnLines(lines);
+
+  const rows: PdfTextLine[][] = [];
+  for (const item of [...lines].sort((a, b) => b.y - a.y)) {
+    const row = rows.at(-1);
+    // Allow staggered baselines (half a line) when looking for nearby text in the opposite column.
+    if (row && row[0]!.y - item.y <= 0.65 * (row[0]!.h || 11)) row.push(item);
+    else rows.push([item]);
   }
 
-  // Find the widest empty/sparse gutter inside the central [20%, 80%] horizontal band
-  const bandStart = Math.floor(B * 0.2);
-  const bandEnd = Math.ceil(B * 0.8);
-  const sparseFloor = Math.floor(lines.length * 0.04);
-  let bestRunStart = -1;
-  let bestRunLen = 0;
-  let curStart = -1;
-  let curLen = 0;
-
-  for (let b = bandStart; b < bandEnd; b++) {
-    if ((hist[b] ?? 0) <= sparseFloor) {
-      if (curLen === 0) curStart = b;
-      curLen += 1;
-      if (curLen > bestRunLen) {
-        bestRunLen = curLen;
-        bestRunStart = curStart;
-      }
-    } else {
-      curLen = 0;
+  // A gutter separates two substantial runs of text. Spaces between isolated
+  // table cells and short line endings on a single-column page cannot vote.
+  const gaps: { left: number; right: number; index: number }[] = [];
+  rows.forEach((row, index) => {
+    const runs: { x: number; end: number }[] = [];
+    for (const item of row.sort((a, b) => a.x - b.x)) {
+      const last = runs.at(-1);
+      if (last && item.x - last.end < (item.h || 10) * 1.1) {
+        last.end = Math.max(last.end, edge(item));
+      } else runs.push({ x: item.x, end: edge(item) });
     }
-  }
+    const blocks = runs.filter((r) => r.end - r.x >= width * 0.2);
+    if (blocks.length !== 2) return;
+    // Two wide cells in a centred table can still leave broad outer margins.
+    if (blocks[1]!.end - blocks[0]!.x < width * 0.75) return;
+    const left = blocks[0]!.end;
+    const right = blocks[1]!.x;
+    if (left < start + width * 0.65 && right > start + width * 0.35) {
+      gaps.push({ left, right, index });
+    }
+  });
+  if (gaps.length < Math.max(2, rows.length * 0.08)) return mergeColumnLines(lines);
+  // Use the inner edges, not the centres of text fragments. Ragged line
+  // endings and indented paragraphs widen the gap on some baselines.
+  const leftEdge = gaps.map((g) => g.left).sort((a, b) => b - a)[Math.floor(gaps.length / 5)]!;
+  const rightEdge = gaps.map((g) => g.right).sort((a, b) => a - b)[Math.floor(gaps.length / 5)]!;
+  if (rightEdge <= leftEdge) return mergeColumnLines(lines);
+  const split = (leftEdge + rightEdge) / 2;
+  const paired = gaps.filter((g) => g.left < split && g.right > split);
+  if (paired.length < 2) return mergeColumnLines(lines);
 
-  if (bestRunLen === 0 || bestRunStart === -1) {
-    return mergeColumnLines(lines);
-  }
-  const splitX = minC + (bestRunStart + bestRunLen / 2) * bw;
-  const left = lines.filter((l) => l.x + (l.w ?? 0) / 2 < splitX);
-  const right = lines.filter((l) => l.x + (l.w ?? 0) / 2 >= splitX);
-  return [...mergeColumnLines(left), ...mergeColumnLines(right)];
+  // Keep full-width front matter / tables outside the two-column region.
+  // A vertical margin stamp may have an apparent page-wide width in PDF.js;
+  // overlapping the real text on that baseline does not make it a heading.
+  const spans = (row: PdfTextLine[]) =>
+    row.some(
+      (part, i) =>
+        part.x < split && edge(part) > split && edge(part) <= (row[i + 1]?.x ?? Infinity) + 1,
+    );
+  const first = paired[0]!.index;
+  const last = paired.at(-1)!.index;
+  const from = rows.slice(0, first).findLastIndex(spans) + 1;
+  const after = rows.findIndex((row, i) => i > last && spans(row));
+  const until = after < 0 ? rows.length : after;
+  const body = rows.slice(from, until).flat();
+  return [
+    ...mergeColumnLines(rows.slice(0, from).flat()),
+    ...mergeColumnLines(body.filter((l) => l.x < split)),
+    ...mergeColumnLines(body.filter((l) => l.x >= split)),
+    ...mergeColumnLines(rows.slice(until).flat()),
+  ];
 }
 
 /** 启发式数学公式行检测 */

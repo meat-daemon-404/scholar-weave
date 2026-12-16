@@ -91,19 +91,93 @@ describe('within-document measurement review', () => {
   });
   it.each([
     ['Accuracy 93%.', 'Accuracy 93.0%.'],
+    ['Accuracy 93% on Orchard dataset.', 'Accuracy 85% on Garden dataset.'],
     ['Model A accuracy 91%.', 'Model B accuracy 92%.'],
     ['模型A准确率为91%。', '模型B准确率为95%。'],
     ['测试集准确率为92%。', '训练集准确率为90%。'],
     ['Accuracy 91% on CIFAR-10.', 'Accuracy 92% on ImageNet.'],
     ['Recall was 75%.', 'Precision was 73%.'],
     ['Accuracy 80–86%.', 'Accuracy 92%.'],
-    ['Sample size 1,200.', 'Sample size 800.'],
-    ['Latency 2 ms.', 'Latency 3 s.'],
+    ['Model A accuracy 91% on AG News.', 'Model A accuracy 89% on Yelp.'],
+    ['Model A latency 90 ms on CPU.', 'Model A latency 120 ms.'],
     ['WMT 2017 English-to-French 35.1 BLEU.', 'WMT 2018 English-to-French 38.5 BLEU.'],
     ['English-to-French 35.1 BLEU.', 'English-to-German 38.5 BLEU.'],
     ['English-to-French base 35.1 BLEU.', 'English-to-French big 38.5 BLEU.'],
   ])('prevents inappropriate comparison of %s and %s', (a, b) => {
     expect(compare(a, b).some((g) => g.differs)).toBe(false);
+  });
+  it.each([
+    ['Sample size 1,200.', 'Sample size 800.', [1200, 800], '1,200'],
+    ['Latency 2 ms.', 'Latency 3 s.', [2, 3000], '2'],
+    ['Model B accuracy is 0.95.', 'The accuracy of Model B is 92%.', [95, 92], '0.95'],
+    ['模型A的召回率为 93%。', 'Model A recall is 92%.', [93, 92], '93'],
+    ['We enrolled participants (n = 321).', 'Sample size 312.', [321, 312], '321'],
+  ] as const)('normalizes %s without rewriting the source', (a, b, normalized, raw) => {
+    const [g] = compare(a, b);
+    expect(g).toMatchObject({ differs: true, normalized });
+    expect(g?.records[0]).toMatchObject({ value: raw, anchorLine: a });
+  });
+  it.each([
+    ['mean latency 50 ms.', 'p95 latency 63 ms.', '统计口径'],
+    ['accuracy 80% with seed 5.', 'accuracy 93% with seed 6.', '随机种子'],
+    ['macro F1 0.82.', 'micro F1 0.89.', '聚合方式'],
+    ['latency 20 ms on GPU.', 'latency 70 ms on CPU.', '设备'],
+    ['latency 20 ms for batch size 1.', 'latency 70 ms for batch size 64.', '批大小'],
+    ['test accuracy 87%.', 'validation accuracy 81%.', '数据划分'],
+    ['accuracy 91% with augmentation.', 'accuracy 73% without augmentation.', '数据增强'],
+    ['accuracy 91% in 2021.', 'accuracy 92% in 2022.', '年份'],
+  ])('explains different conditions for %s', (a, b, reason) => {
+    expect(compare(a, b)[0]).toMatchObject({
+      status: 'conditions',
+      differs: false,
+      reason: expect.stringContaining(reason),
+    });
+  });
+  it('separates missing context, equivalent units and genuine differences inside one experiment', () => {
+    expect(compare('Latency 1 s.', 'Latency 1000 ms.')[0]).toMatchObject({
+      status: 'equal',
+      conversion: '1s = 1000ms',
+    });
+    expect(compare('Latency 1 s on GPU.', 'Latency 5 ms.')[0]?.status).toBe('uncertain');
+    const rows = scanConsistency([
+      page(1, 'Latency 1 s on GPU.'),
+      page(2, 'Latency 5 ms on GPU.'),
+      page(3, 'Latency 50 ms on CPU.'),
+    ]);
+    expect(rows.groups.map((g) => g.status)).toEqual(['difference', 'conditions']);
+    expect(rows.groups[0]?.records).toHaveLength(2);
+  });
+  it('uses paragraph geometry and single column headers without guessing across columns', () => {
+    const lines = ['Accuracy 90%.', 'Accuracy 91%.'].map((str, i) => ({
+      str,
+      x: 25,
+      y: 320 - 60 * i,
+      h: 11,
+    }));
+    expect(
+      scanConsistency([page(1, lines.map((l) => l.str).join('\n'), { lines })]).groups[0]?.differs,
+    ).toBe(true);
+    expect(
+      compare('Model A accuracy 90%.', 'Table 1: Results\nModel Accuracy\nModel A 82%')[0]?.differs,
+    ).toBe(true);
+    expect(
+      compare('Model A accuracy 90%.', 'Table 1: Results\nModel Accuracy Precision\nModel A 82%')[0]
+        ?.differs,
+    ).toBe(false);
+  });
+  it('excludes relative gaps from single measurements and potential pairings', () => {
+    for (const phrase of [
+      'only 0.3 F1 behind fine-tuning',
+      '0.3 F1 points above the previous model',
+      '0.3 F1 improvement',
+    ]) {
+      const report = scanConsistency([
+        page(1, 'Our approach is ' + phrase + '.'),
+        page(2, 'F1 score is 0.84.'),
+      ]);
+      expect(report.measurements).toBe(1);
+      expect(report.groups.some((g) => g.differs)).toBe(false);
+    }
   });
   it('skips blank and OCR pages including recognized numbers and limits repeated lines to one source', () => {
     const report = scanConsistency([

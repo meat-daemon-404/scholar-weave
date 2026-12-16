@@ -28,7 +28,7 @@ export type PaperCheck = ConsistencyReport & {
   total: number;
   explicit: boolean;
 };
-export type EvidenceNote = { paperId: string; text: string; digest?: string };
+export type EvidenceNote = { paperId: string; text: string; digest?: string; reviewKey?: string };
 
 export function checkPaper(paper: WorkspacePaper, explicit = true): PaperCheck | undefined {
   const demo = paper.source === 'demo' && paper.id === DEMO_PAPER_V7.id;
@@ -77,13 +77,21 @@ export function checkForQuestion(paper: WorkspacePaper | undefined, question: st
     ['AUC', /AUC/i],
   ] as const;
   const metrics = requested.filter(([, pattern]) => pattern.test(question)).map(([name]) => name);
+  const directions = new Set(
+    Array.from(question.matchAll(/[英法德中日西意俄韩]译[英法德中日西意俄韩]/g), (m) => m[0]),
+  );
+  if (/\ben-de\b|english-to-german/i.test(question)) directions.add('英译德');
+  if (/\ben-fr\b|english-to-french/i.test(question)) directions.add('英译法');
   const groups = report.groups.filter((g) => {
     if (g.records.length < 2) return false;
-    if (/英译德|en-de|english-to-german/i.test(question) && g.scope === '英译法') return false;
-    if (/英译法|en-fr|english-to-french/i.test(question) && g.scope === '英译德') return false;
+    if (
+      g.metric === 'BLEU' &&
+      directions.size &&
+      !g.records.every((r) => directions.has(r.conditions?.['翻译方向'] ?? r.scope))
+    )
+      return false;
     if (/基础模型|\bbase\b/i.test(question) && g.variant === 'big') return false;
     if (/大模型|\bbig\b/i.test(question) && g.variant === 'base') return false;
-    if (/英译(?:法|德)|en-(?:fr|de)/i.test(question) && g.scope === '英译中') return false;
     return metrics.length ? metrics.some((m) => m === g.metric) : explicit;
   });
   return groups.length && (explicit || groups.some((g) => g.differs) || metrics.includes('BLEU'))

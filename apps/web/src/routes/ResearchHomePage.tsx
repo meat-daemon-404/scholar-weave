@@ -106,7 +106,9 @@ export function ResearchHomePage({
       if (!studioTab) origin.focus({ preventScroll: true });
     }
     if (!studioTab || studioTab === 'reader') {
-      const card = origin.closest<HTMLElement>('.extract, .cons-grid, .quick-readout');
+      const card = origin.closest<HTMLElement>(
+        '.extract, .cons-grid, .manual-picked, .cons-unmatched, .quick-readout',
+      );
       const pane = scroll.current;
       if (card && pane && pane.clientHeight) {
         // Keep the excerpt, its source and the selected number together if they fit.
@@ -201,7 +203,7 @@ export function ResearchHomePage({
           onClickCapture={(event) => {
             if (!(event.target instanceof Element)) return;
             const button = event.target.closest<HTMLButtonElement>(
-              '.cons-grid button, .cons-fetch, .cons-open-source, .quick-readout button, .cover-proof :is(.proof-read, .cover-quote-link), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
+              '.cons-grid button, .manual-source, .cons-unmatched button, .cons-fetch, .cons-open-source, .quick-readout button, .cover-proof :is(.proof-read, .cover-quote-link), .paper-fan button, button[aria-label^="打开证据 E"], .extract-measure, .answer-refs button',
             );
             if (!button) return;
             if (citationOrigin.current) delete citationOrigin.current.dataset.citationActive;

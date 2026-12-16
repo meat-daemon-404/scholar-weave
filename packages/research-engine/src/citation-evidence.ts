@@ -353,7 +353,25 @@ export function collectGroundedDirections(
     .filter(({ snippet }) => RESOLUTION.test(snippet) && !UNCERTAIN.test(snippet))
     .map((item) => ({ ...item, terms: subjectTerms(item.snippet) }));
   const directions = statements
-    .filter(({ snippet }) => FUTURE.test(snippet))
+    .map((item) => ({
+      ...item,
+      snippet: item.snippet
+        .replace(
+          /^(?:\d+(?:\.\d+)*\.?\s+)?(?:conclusions?\s+(?:and|&)\s+)?future (?:work|directions?)\s*[:.]?\s+(?=(?:we |this |in |our |the ))/i,
+          '',
+        )
+        .replace(
+          /^(?:第?[一二三四五六七八九十\d]+[节.、\s]*)?(?:结论与|总结与)?(?:未来工作|展望)\s*(?=本[文研究]|我们)/,
+          '',
+        ),
+    }))
+    .filter(
+      ({ snippet }) =>
+        FUTURE.test(snippet) &&
+        !/^(?:we|this (?:work|paper)) (?:present|propose|show|introduce|demonstrate)\w* .{0,240}(?:discuss|outline|describe)\w* (?:possible )?future work[. ]*$/i.test(
+          snippet,
+        ),
+    )
     .flatMap((item) => {
       const terms = subjectTerms(item.snippet);
       if (terms.size < 3) return [];

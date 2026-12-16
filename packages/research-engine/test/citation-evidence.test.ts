@@ -12,6 +12,17 @@ function paper(id: string, title: string, text = '', year = 2020): GraphPaperNod
 }
 
 describe('workspace citation evidence', () => {
+  it('does not treat a Future Work heading followed by completed results as a proposal', () => {
+    const graph = buildCitationGraph([
+      paper(
+        'p',
+        'Experiments',
+        '8 Conclusion and Future Work We present experiments on tree growth in alpine climates. Future work will compare root development under irrigation.',
+      ),
+    ]);
+    expect(graph.futureWorkBridges).toHaveLength(1);
+    expect(JSON.stringify(graph.futureWorkBridges)).not.toContain('We present');
+  });
   it('does not turn venues or conflicting identifiers into edges', () => {
     expect(
       buildCitationGraph([
