@@ -107,10 +107,12 @@
   display: grid;
   place-items: center;
 }
-.manual-compare button:enabled:is(:hover, :focus-visible),
-.manual-source[data-citation-active] {
+.manual-compare button:enabled:is(:hover, :focus-visible):not([data-citation-active='true']) {
   background: var(--accent-soft);
   color: var(--accent);
+}
+.manual-source[data-citation-active='true'] :is(b, svg) {
+  color: inherit;
 }
 .manual-nav,
 .manual-use {

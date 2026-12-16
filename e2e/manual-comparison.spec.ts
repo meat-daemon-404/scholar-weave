@@ -51,6 +51,17 @@ for (const width of [1366, 390]) {
       await expect(origin).toBeFocused();
       await origin.press('Enter');
       await expect(page.locator('[aria-current=location]').first()).toContainText('3.75%');
+      if (width === 1366) {
+        await expect(origin).toBeVisible();
+        await expect(origin).toHaveAttribute('data-citation-active', 'true');
+        const { ink, background } = await origin.evaluate((button) => ({
+          ink: getComputedStyle(button).color,
+          background: getComputedStyle(button).backgroundColor,
+        }));
+        expect(ink).not.toBe(background);
+        await expect(origin.locator('b')).toHaveCSS('color', ink);
+        await expect(origin.locator('svg')).toHaveCSS('color', ink);
+      }
       await click('返回问答');
       await expect(origin).toBeFocused();
       await click('引用手选原文到草稿');
