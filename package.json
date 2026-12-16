@@ -1,6 +1,6 @@
 {
-  "name": "zhicheng-next",
-  "version": "0.1.0",
+  "name": "scholar-weave",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.7.0",

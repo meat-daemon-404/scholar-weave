@@ -1,17 +1,7 @@
-# AGENTS.md — 织程重写版（zhicheng-next）
+# ScholarWeave 维护约定
 
-## 你要做什么
-从零实现「织程」重写版。**唯一需求来源是同目录的 `SPEC.md`**，样板测试夹具见 `fixtures/README.md`，开工前完整阅读。
-
-## 硬规则
-1. **不要读取、复制或参考 `D:\大创\_repo_sync`、`D:\大创\zhizhi-worker` 或 `D:\大创` 下任何旧代码。** 需要的业务规则、视觉令牌、验收用例、样板夹具都已放在本目录下。
-2. 技术栈、仓库结构、依赖方向与 Worker 绑定按 `SPEC.md` §3 执行，不要自行更换。
-3. 按 `SPEC.md` §12 的里程碑顺序交付（M0 → M6）。每个里程碑结束时：`pnpm check` 全绿、写一段简短交付说明（做了什么、实际跑过的命令与结果、已知假设/问题）。
-4. 所有业务计算（学分、绩点、合规、可行性、关键路径）只能在 `packages/kernel` 实现一次，API、对话、前端都调用它。
-5. 测试只测行为（§11.1）；不要写"读取源码断言包含某字符串"的测试。
-6. 汇报时只陈述你实际运行并看到的结果，不要凭记忆或推测填写数字。
-7. 部署目标是 Cloudflare（域名 `zhicheng.app`）。在 M6 之前只部署到预览环境（独立 Worker 名，例如 `zhicheng-next-preview`），**不要覆盖线上生产 Worker `zhizhi`**，切换生产前先征得用户同意。
-8. 机密（`LLM_API_KEY`、`SESSION_SECRET`、`ENCRYPTION_KEY`）通过 `wrangler secret put` 或本地 `.dev.vars` 配置，不写进代码或仓库。
-
-## 遇到 SPEC 没写清楚的地方
-按 §1「核心原则」做最简单、可测试的选择，并在交付说明里列出你做的假设；涉及产品取舍的再问用户。
+- 当前产品是科研工作台。先读 [README](README.md)、[技术架构](docs/architecture.md) 和 [复测指南](docs/finals-replay.md)。早期学业规划的 [工程规格](https://github.com/meat-daemon-404/scholar-weave/blob/32c968003304b31491cfacdf555fb30f07cc32a9/SPEC.md) 仅用于解释独立内核的历史约束。
+- 只在本仓库工作，不读取、复制或参考 D 盘“大创”目录下旧代码。保留现有技术栈、依赖方向和 Worker 绑定。学分、绩点、合规和关键路径只在 `packages/kernel` 实现；改动前阅读原规格和 [合成夹具说明](fixtures/README.md)。
+- 只测试可观察行为。科研数值对照保留原始读数、来源与归属；示例、OCR、原件分开。不得将草稿隔离、模型连通或生成完成表述为语义已核验。
+- 变更后运行 `pnpm check`、`pnpm build`，涉及用户流程时运行对应的 `pnpm e2e` 用例。记录真实结果和未覆盖范围，避免在测试中发送个人资料或请求付费模型。
+- 机密仅放在本地 `apps/web/.dev.vars` 或部署端私密变量。未授权不得发布。ScholarWeave 使用 Cloudflare Pages 项目 `scholar-weave`；禁止覆盖历史 Worker `zhizhi`。
