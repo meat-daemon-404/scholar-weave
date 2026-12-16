@@ -62,6 +62,13 @@ function samplingSeason(text: string) {
 
 // Only compare qualifiers actually present in the claim. Absence is unknown,
 // not a default value (e.g. a missing batch size is not a batch size of 1).
+function precisionModes(text: string) {
+  return new Set(
+    Array.from(text.matchAll(/\b(?:fp(?:8|16|32|64)|bf16|int[48]|float(?:16|32|64))\b/gi), (m) =>
+      m[0].toUpperCase().replace('FLOAT', 'FP'),
+    ),
+  );
+}
 export function conditions(text: string) {
   const fields: Record<string, string> = {};
   const capture = (key: string, rule: RegExp) => {
@@ -103,7 +110,23 @@ export function conditions(text: string) {
       .replace(/^NVIDIA /, '')
       .replace(/ GPUS?$/, '')
       .replace(/^((?:C|G|T)PU)S$/, '$1');
-  capture('批大小', /(?:\bbatch(?:[ _-]?size)?|批大小|批次大小)\s*(?:of|is|为|=|:|：)?\s*(\d+)/i);
+  const precision = [...precisionModes(text)];
+  if (precision.length === 1) fields['计算精度'] = precision[0]!;
+  const without =
+    /\b(?:without|no|not using|before|excluding)\s+(?:any\s+)?post[ -]?processing\b|(?:不使用|不含|未使用|没有|不做|不进行|无|未进行)后处理|后处理前/i.test(
+      text,
+    );
+  const withPost =
+    /\b(?:with|after|including|(?<!not )using)\s+(?:the\s+)?post[ -]?processing\b|(?<!未|不)(?:使用|含|进行|加入)后处理|后处理后/i.test(
+      text,
+    );
+  if (without !== withPost) fields['后处理'] = without ? '未使用' : '已使用';
+  const epochs = text.match(/\b(\d+)\s*epochs?\b|(?:训练|经过|第)\s*(\d+)\s*轮/i);
+  if (epochs) fields['训练轮数'] = epochs[1] ?? epochs[2]!;
+  capture(
+    '批大小',
+    /(?:\bbatch(?:[ _-]?size)?|批(?:量|次)?大小|批量|每批样本数)\s*(?:of|is|为|=|:|：)?\s*(\d+)/i,
+  );
   if (/\bbatch(?:[ _-]?size)?\s+(?:(?:of|is)\s+)?one\b/i.test(text)) fields['批大小'] = '1';
   capture(
     '阈值',
@@ -179,7 +202,7 @@ export function conditions(text: string) {
     fields['输入长度'] ??
     text
       .match(
-        /\b(?:input|sequence)(?:\s+length)?(?:\s+(?:of|is|was)|\s*[:=])?\s*(\d+(?:\.\d+)?\s*tokens?)\b|\b(\d+)[- ]token (?:inputs?|sequences?)\b/i,
+        /\b(?:inputs?|sequences?)(?:\s+lengths?)?(?:\s+(?:of|is|was)|\s*[:=])?\s*(\d+(?:\.\d+)?\s*tokens?)\b|\b(\d+)[- ]token (?:inputs?|sequences?)\b/i,
       )
       ?.slice(1)
       .find(Boolean);
@@ -298,7 +321,11 @@ export function claimContext(
   datasetNamed: boolean,
 ) {
   const fields = conditions(sentence);
-  const current = unresolved(sentence, {}, false, false);
+  const current = /(?:with and without|without and with)\s+post[ -]?processing/i.test(sentence)
+    ? '后处理'
+    : precisionModes(sentence).size > 1
+      ? '计算精度'
+      : unresolved(sentence, {}, false, false);
   const prior = previous && unresolved(previous, fields, modelNamed, datasetNamed);
   const ambiguous = current || prior;
   if (ambiguous) {
@@ -332,6 +359,9 @@ export function claimContext(
     '目标类别',
     '输入长度',
     '分词方式',
+    '后处理',
+    '训练轮数',
+    '计算精度',
   ];
   if (metric === '延迟' && !/\btrain(?:ing|ed)?\b|训练/i.test(previous))
     keys.push('设备', '批大小', '缓存', '执行位置');

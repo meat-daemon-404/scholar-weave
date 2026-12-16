@@ -139,3 +139,90 @@ it('renders distinct long names and visible small values with room below negativ
     );
   expect(y('B') - y('-3')).toBeGreaterThan(20);
 });
+
+it.each([
+  [
+    'With post-processing, Model P achieved a test F1 of 0.73.',
+    'Without post-processing, Model P achieved a test F1 of 0.82.',
+    '后处理',
+  ],
+  [
+    '模型 P 使用后处理，测试集上的准确率为 90%。',
+    '模型 P 未使用后处理，测试集上的准确率为 92%。',
+    '后处理',
+  ],
+  [
+    '批量大小为 8 时，模型 B 的平均延迟为 34 毫秒。',
+    '批量大小为 16 时，模型 B 的平均延迟为 55 毫秒。',
+    '批大小',
+  ],
+  [
+    'After 6 epochs, Model C achieved a test accuracy of 70%.',
+    'After 12 epochs, Model C achieved a test accuracy of 75%.',
+    '训练轮数',
+  ],
+  [
+    'Model Z had a mean latency of 21 ms with BF16 inference.',
+    'Model Z had a mean latency of 26 ms with FP32 inference.',
+    '计算精度',
+  ],
+  [
+    'Model U had a mean latency of 11 ms for inputs of 32 tokens.',
+    'Model U had a mean latency of 23 ms for inputs of 256 tokens.',
+    '输入长度',
+  ],
+])('compares experimental conditions before raw scores: %s', (a, b, condition) => {
+  for (const pair of [
+    [a, b],
+    [b, a],
+  ]) {
+    const g = compare(pair[0]!, pair[1]!);
+    expect(g).toMatchObject({ status: 'conditions', differs: false });
+    expect(g?.reason).toContain(condition);
+    expect(g?.normalized).toBeUndefined();
+  }
+});
+it('never assumes implicit token length, and preserves scientific notation anchors', () => {
+  expect(
+    compare(
+      'Model N had a mean latency of 14 ms for sequences of 94 tokens.',
+      'Model N had a mean latency of 9 ms.',
+    ),
+  ).toMatchObject({ status: 'uncertain', differs: false });
+  const g = compare('Model T had a latency of 4.2e-3 seconds.', 'Model T had a latency of 4.2 ms.');
+  expect(g?.status).toBe('equal');
+  expect(g?.records[0]?.value).toBe('4.2e-3');
+});
+it('surfaces only opposite explicit statements, never a measurement verdict', () => {
+  const a = 'No data augmentation was applied during training.';
+  const b = 'We used horizontal flips during training.';
+  expect(compare(a, b)).toMatchObject({ metric: '训练增强', status: 'uncertain', differs: false });
+  expect(compare(a, 'We used horizontal flips during pre-training.')).toBeUndefined();
+  expect(compare(a, 'We did not use horizontal flips during training.')).toBeUndefined();
+  expect(
+    compare(
+      'The training and test sets were disjoint.',
+      'We included all test samples in the training set.',
+    ),
+  ).toMatchObject({ metric: '数据划分', status: 'uncertain', differs: false });
+});
+it('pairs a named accuracy with its uncertainty column without certifying equality', () => {
+  const table =
+    '(Alpha) (Beta)\nCitySet 87.75 ± 0.8 76.1 ± 0.4\nTable 3: Classification accuracy over three runs.';
+  const found = compare('Our model attains an accuracy of 87.75% on CitySet.', table);
+  expect(found?.status).toBe('uncertain');
+  expect(found?.records[1]?.location).toContain('Alpha');
+  expect(compare('Our model attains an accuracy of 87.75% on UrbanSet.', table)).toBeUndefined();
+});
+it('keeps WER subcolumns and FPS models distinct', () => {
+  const wer = compare(
+    'The WER 2.7/4.9 on the clean/other test sets was observed.',
+    'Table 2: WER dev test\nclean other clean other\nStream 2.0 4.1 2.7 4.9',
+  );
+  expect(wer?.records[1]?.value).toBe('2.7 4.9');
+  const fps = compare(
+    'Nova runs at 48 frames per second.',
+    'Detectors Train mAP FPS\nFast Nova 2030 27.9 55\nNova 2030 32.0 48\nTable 7: Evaluation',
+  );
+  expect(fps?.records[1]?.anchorLine).toBe('Nova 2030 32.0 48');
+});

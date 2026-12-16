@@ -344,6 +344,28 @@ function workKey(paper: EvidencePaper) {
   return 'paper:' + paper.id;
 }
 
+const RESOURCE =
+  /^(?:to (?:enable|support|facilitate|encourage) future (?:research|work).{0,150}?\b(?:we )?(?:release[ds]?|publish(?:ed)?|provide|make available|open[- ]source)\b|(?:we |our ).{0,60}\b(?:release[ds]?|publish(?:ed)?|open[- ]source)\b.{0,120}\b(?:facilitate|enable|support) future (?:work|research)|为(?:了)?(?:促进|支持|方便)(?:未来|后续)研究.{0,50}(?:开源|发布|公开))/i;
+const LIMIT =
+  /\b(?:a (?:major |key )?limitation (?:of|is)|our (?:method|approach|model) (?:cannot|fails to|is limited)|we are unable to)\b|本(?:文|研究|方法)(?:的局限|无法|尚不能)/i;
+export function collectContextNotes(bodyById: Map<string, PaperStatement[]>) {
+  const notes: Array<PaperStatement & { paperId: string; kind: '资源发布' | '研究局限' }> = [];
+  const seen = new Set<string>();
+  for (const [paperId, pages] of bodyById)
+    for (const { page, snippet } of pages) {
+      for (const raw of snippet.split(/(?<=[.!?])\s+(?=[A-Z“"]|\d+\s)|(?<=[。！？])\s*/u)) {
+        const line = raw.trim();
+        if (line.length < 14 || line.length > 800) continue;
+        const kind = RESOURCE.test(line) ? '资源发布' : LIMIT.test(line) ? '研究局限' : undefined;
+        if (!kind || seen.has(paperId + ':' + line)) continue;
+        notes.push({ paperId, page, snippet: line, kind });
+        seen.add(paperId + ':' + line);
+        if (notes.length >= 60) return notes;
+      }
+    }
+  return notes;
+}
+
 export function collectGroundedDirections(
   papers: EvidencePaper[],
   bodyById: Map<string, PaperStatement[]>,
@@ -375,6 +397,8 @@ export function collectGroundedDirections(
     .filter(
       ({ snippet }) =>
         FUTURE.test(snippet) &&
+        // Availability announcements are not research questions.
+        !RESOURCE.test(snippet) &&
         !/^(?:we|this (?:work|paper)) (?:present|propose|show|introduce|demonstrate)\w* .{0,240}(?:discuss|outline|describe)\w* (?:possible )?future work[. ]*$/i.test(
           snippet,
         ),

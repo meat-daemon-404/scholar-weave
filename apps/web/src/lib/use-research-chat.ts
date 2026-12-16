@@ -262,11 +262,18 @@ export function useResearchChat() {
     let mode: 'llm-grounded' | 'deterministic' = 'llm-grounded';
     let modelUsed = hasByok ? llmConfig.model || 'deepseek-flash' : serverLlm.model;
 
+    // A stalled connection must not trap the local evidence behind a spinner.
+    // Only real progress renews the idle timer; heartbeat comments do not.
+    const network = new AbortController();
+    const cancel = () => network.abort();
+    signal.addEventListener('abort', cancel, { once: true });
+    if (signal.aborted) cancel();
+    let watchdog = setTimeout(cancel, enableThinking ? 45000 : 15000);
     try {
       const resp = await fetch('/api/research/agent/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal,
+        signal: network.signal,
         body: JSON.stringify({
           goal,
           systemPrompt,
@@ -321,6 +328,10 @@ export function useResearchChat() {
               };
               meta?: { mode?: 'llm-grounded' | 'deterministic'; model?: string };
             };
+            if (parsed.delta || parsed.reasoning || parsed.tool_event?.name) {
+              clearTimeout(watchdog);
+              watchdog = setTimeout(cancel, enableThinking ? 45000 : 25000);
+            }
             if (parsed.replace_draft) {
               acc = '';
               callbacks.onReplace();
@@ -360,7 +371,7 @@ export function useResearchChat() {
         };
       }
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if (signal.aborted && err instanceof DOMException && err.name === 'AbortError') {
         return {
           usedLlm: true,
           modelUsed,
@@ -369,6 +380,9 @@ export function useResearchChat() {
           aborted: true,
         };
       }
+    } finally {
+      clearTimeout(watchdog);
+      signal.removeEventListener('abort', cancel);
     }
     return {
       usedLlm: false,

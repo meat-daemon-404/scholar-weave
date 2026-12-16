@@ -211,3 +211,16 @@ describe('workspace citation evidence', () => {
     expect(ranked[0]?.repositoryUrl).toBeUndefined();
   });
 });
+
+it('separates releasing resources from proposed research', () => {
+  const g = buildCitationGraph([
+    paper(
+      'p',
+      'Coral',
+      'To facilitate future work on reef segmentation, we release our data set and evaluation code. Future work will compare reef segmentation under different lighting conditions.',
+    ),
+  ]);
+  expect(g.futureWorkBridges).toHaveLength(1);
+  expect(JSON.stringify(g.futureWorkBridges)).not.toContain('we release');
+  expect(g.contextNotes?.[0]).toMatchObject({ kind: '资源发布', page: 1 });
+});

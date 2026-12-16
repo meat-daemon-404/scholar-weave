@@ -169,6 +169,12 @@ export function ResearchHomePage({
         className="chat-pane"
         aria-label="科研对话区"
         data-empty={empty}
+        data-inspecting={
+          !!chat.turns.at(-1)?.check?.explicit &&
+          !chat.attachedCsv &&
+          !upload.importing &&
+          !chat.streaming
+        }
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes('Files')) {
             e.preventDefault();
@@ -257,6 +263,20 @@ export function ResearchHomePage({
                     onOpenCitation={openCitationInReader}
                     onReview={openAudit}
                     onSources={chooseSources}
+                    onRestore={
+                      chat.input || chat.streaming || chat.attachedCsv || turn.scopeLabel
+                        ? undefined
+                        : () => {
+                            chat.setInput(turn.goal);
+                            requestAnimationFrame(() =>
+                              document
+                                .querySelector<HTMLTextAreaElement>(
+                                  '#conversation .chat-footer textarea',
+                                )
+                                ?.focus(),
+                            );
+                          }
+                    }
                   />
                 </RenderBoundary>
               ))

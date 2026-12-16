@@ -110,7 +110,7 @@ export function InspectionLaunch({
 function quote(o: Observation) {
   const text = o.excerpt ?? o.anchorLine;
   const start = text.indexOf(o.value);
-  if (o.metric === '参数更新' && start >= 0)
+  if ((text.length <= 108 || o.conditions?.陈述 || o.metric === '参数更新') && start >= 0)
     return (
       <>
         {text.slice(0, start)}
@@ -255,7 +255,8 @@ export function ConsistencyPanel({
       : group?.status === 'uncertain'
         ? '实验条件待确认'
         : '';
-  const method = group?.metric === '参数更新';
+  const protocol = !!group?.records[0]?.conditions?.陈述;
+  const method = protocol || group?.metric === '参数更新';
   const multiple = !!group && group.records.length > 3;
   const choice = group
     ? (selection[index] ?? (multiple ? [] : group.records.map((_, i) => i)))
@@ -299,8 +300,10 @@ export function ConsistencyPanel({
         ...(!subset && group.conversion ? ['换算依据 · ' + group.conversion] : []),
         ...included.map((o) =>
           [
-            recordLabel(o) + '　' + o.value + o.unit,
-            ...Object.entries(o.conditions ?? {}).map(([k, v]) => k + ' ' + v),
+            recordLabel(o) + '　' + (protocol ? group.metric : o.value + o.unit),
+            ...Array.from(new Set([...Object.keys(o.conditions ?? {}), ...differences])).map(
+              (k) => k + ' ' + (o.conditions?.[k] ?? '未注明'),
+            ),
             ...(method ? [o.anchorLine] : []),
             ...(o.wrappedLines ? ['跨行读数，需核对原页'] : []),
           ].join(' · '),
@@ -354,6 +357,8 @@ export function ConsistencyPanel({
       data-comparison={group?.status}
       data-explicit={check.explicit}
       data-method={method}
+      data-conditional={!!differences.length}
+      data-protocol={protocol}
       data-demo={check.demo}
     >
       <div className="cons-head">
@@ -399,7 +404,8 @@ export function ConsistencyPanel({
           <p>
             支持带方向的
             BLEU、准确率、精确率、召回率、F1、AUC、样本量和延迟。表格需有明确的指标列与实验对象。分组依赖相邻文字，可能遗漏记录或混入不同实验。可辅助定位同一验证集的
-            EM 表格记录，也可提示训练方法中相反的冻结与更新表述，需人工确认。
+            EM 表格记录。对带误差的准确率、FPS 和 WER
+            仅列匹配线索；参数更新、数据增强、样本交集的明确相反表述需人工确认。
           </p>
           {inferred && (
             <p>
@@ -534,7 +540,7 @@ export function ConsistencyPanel({
               <p className="cons-basis">{group.attribution}</p>
             )}
             {(group.reason || group.conversion) && (
-              <p className="cons-basis">
+              <p className="cons-basis cons-verdict">
                 {group.reason
                   ? group.reason + (method ? '。' : '，不直接计算差值。')
                   : '统一单位后比较 · ' + group.conversion}
@@ -581,21 +587,24 @@ export function ConsistencyPanel({
                       <ArrowUpRight size={15} />
                     </span>
                     <strong>
-                      {o.value}
+                      {protocol ? o.conditions?.陈述 : o.value}
                       <small>
-                        {method
-                          ? /冻结|froze|freeze/i.test(o.value)
-                            ? '冻结'
-                            : '更新'
-                          : o.unit || o.metric}
+                        {protocol
+                          ? group.metric
+                          : method
+                            ? /冻结|froze|freeze/i.test(o.value)
+                              ? '冻结'
+                              : '更新'
+                            : o.unit || o.metric}
                       </small>
                     </strong>
                     <span className="cons-excerpt">{quote(o)}</span>
-                    {differences.map((k) => (
-                      <span className="cons-split" key={k}>
-                        {k} · {o.conditions?.[k] ?? '未注明'}
-                      </span>
-                    ))}
+                    {!protocol &&
+                      differences.map((k) => (
+                        <span className="cons-split" key={k}>
+                          {k} · {o.conditions?.[k] ?? '未注明'}
+                        </span>
+                      ))}
                     {o.wrappedLines && <span className="cons-split">跨行读数 · 核对两行原文</span>}
                   </button>
                   {backed && !check.demo && (
@@ -645,7 +654,7 @@ export function ConsistencyPanel({
                 {review === '实验条件不同'
                   ? '已按个人复核意见标注，保留各处原值。'
                   : method
-                    ? '点击任一陈述可回到原文，请核对训练阶段和参数范围。'
+                    ? '点击任一陈述可回到原文，请核对实验对象、阶段和适用范围。'
                     : limitation
                       ? '点击数值回看原句，确认两处实验设置后再引用。'
                       : group.differs

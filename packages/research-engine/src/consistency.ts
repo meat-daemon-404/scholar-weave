@@ -146,8 +146,7 @@ function subject(text: string) {
     text.match(/实验组|对照组|治疗组|控制组|第[一二三四五\d]+组/)?.[0] ??
     '';
   const task = text.match(/\b([A-Z][A-Z0-9-]{1,15})\s+(?:task|benchmark|evaluation)\b/)?.[1] ?? '';
-  const cohort =
-    text.match(/(?:\d+\s*(?:epochs?|hours?|days?|months?|轮|小时|天|个月))\b/i)?.[0] ?? '';
+  const cohort = text.match(/(?:\d+\s*(?:hours?|days?|months?|小时|天|个月))\b/i)?.[0] ?? '';
   const canonical = label.replace(/^模型\s*/, 'model ').replace(/^方法\s*/, 'method ');
   const historical =
     /\b(?:then state-of-the-art|(?:previous|prior|earlier) (?:work|studies|research) reported|original paper reported)\b|既有研究报告|先前研究报道/i.test(
@@ -158,7 +157,7 @@ function subject(text: string) {
     .join(' · ');
 }
 
-const number = String.raw`(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)`;
+const number = String.raw`((?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)(?:[eE][+-]?\d{1,3})?)(?![eE][+-]?\d)`;
 const unit = String.raw`(%|％|per\s?cent\b|(?:milli|micro)?seconds?\b|(?:m|u|μ|µ)?s(?:ecs?)?\b|minutes?\b|毫秒|微秒|秒钟?|分钟)?`;
 const following = new RegExp(
   String.raw`^\s*(?:(?:score|[得分数值]{1,2}|@\s*\d+\b|[的在]?\s*第?\s*\d{1,2}(?:\.\d+)?\s*百分位(?:数|处)?)\s*)?` +
@@ -236,6 +235,8 @@ function prose(
       : before!.index! + before![0].indexOf(m[1]!);
     const value = m[1]!,
       unit = m[2] ?? '';
+    if (!Number.isFinite(numericValue(value)) || (/[eE]/.test(value) && numericValue(value) === 0))
+      continue;
     const originals = anchorAt(numberAt, value.length);
     const anchorLine = originals[0]!;
     if (!originals.join('').includes(value)) continue;

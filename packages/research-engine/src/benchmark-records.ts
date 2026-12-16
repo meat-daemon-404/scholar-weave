@@ -1,3 +1,4 @@
+import { layoutLinks, protocolLinks } from './review-links';
 import type { MeasurementGroup, Observation } from './consistency';
 import { contextLinks, methodLinks } from './context-links';
 import { benchmarkColumns } from './benchmark-columns';
@@ -15,7 +16,7 @@ export function benchmarkLinks(
 ): MeasurementGroup[] {
   // Ordinary prose and long textbooks need no second layout pass.
   const possible =
-    /^[ \t]*(?:(?:System|Model|Method)s?[ \t]+|Table (?:\d+|Experiment))|\b(?:encoder|decoder|backbone)\b|编码器|解码器|主干网络/im;
+    /^[ \t]*(?:(?:System|Model|Method)s?[ \t]+|Table (?:\d+|Experiment))|\b(?:encoder|decoder|backbone)\b|编码器|解码器|主干网络|augmentation|训练集|数据增强|train(?:ing)? and test|overlapping (?:samples|examples)/im;
   if (!pages.some((p) => !p.ocrStatus && possible.test(p.text.slice(0, 90000)))) return [];
   const native = pages
     .filter((p) => !p.ocrStatus && p.text.trim())
@@ -29,6 +30,8 @@ export function benchmarkLinks(
     }));
   return [
     ...methodLinks(native),
+    ...protocolLinks(native),
+    ...layoutLinks(native),
     ...contextLinks(native, direction),
     ...pairedScoreLinks(native),
     ...benchmarkColumns(native, direction),

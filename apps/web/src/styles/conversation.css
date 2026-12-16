@@ -317,3 +317,95 @@
 .starter-heading button:hover {
   color: var(--accent);
 }
+
+.turn-wait,
+.turn-recover {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  padding: 10px 13px;
+  background: var(--accent-soft);
+  border-radius: 10px;
+}
+.turn-recover button {
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+  min-height: 36px;
+}
+.demo-editions {
+  margin: 4px 0;
+  border-block: 1px solid var(--line);
+}
+.demo-editions summary {
+  padding: 11px 8px;
+  cursor: pointer;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 550;
+}
+.demo-editions summary span {
+  float: right;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+.demo-editions summary:hover {
+  color: var(--accent);
+}
+/* Reserve real layout space: the editor must never sit above the last
+   evidence action. Keep tools and the disclosure visible while composing. */
+@media (max-width: 600px) {
+  .chat-pane[data-inspecting='true'] .chat-footer {
+    padding-top: 4px;
+    padding-bottom: max(6px, env(safe-area-inset-bottom));
+  }
+  .chat-pane[data-inspecting='true'] .chat-footer .composer {
+    padding: 7px 10px;
+    border-radius: 14px;
+  }
+  .chat-pane[data-inspecting='true'] .chat-footer .composer textarea {
+    margin: 0;
+    min-height: 25px;
+    line-height: 1.5;
+  }
+  .chat-pane[data-inspecting='true'] .chat-footer .composer-tools {
+    margin-top: 2px;
+  }
+  .chat-pane[data-inspecting='true'] .chat-footer .composer-note {
+    margin-top: 4px;
+  }
+  .chat-pane[data-inspecting='true']
+    .chat-footer
+    .composer:not(:focus-within):has(textarea:placeholder-shown)
+    .composer-note {
+    display: none;
+  }
+  .chat-pane[data-inspecting='true'] .chat-scroll {
+    scroll-padding-block: 8px 16px;
+  }
+  .chat-pane[data-inspecting='true'] .chat-content:has(.consistency[data-explicit='true']) {
+    padding-top: 0;
+  }
+}
+
+.graph-context-notes {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+.graph-context-notes summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink-2);
+  padding: 6px 0;
+}
+.graph-context-notes button {
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}

@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   BookOpenText,
@@ -101,6 +101,7 @@ interface TurnCardProps {
   turn: ChatTurn;
   upload?: PaperImports;
   onNote?: (n: EvidenceNote) => void;
+  onRestore?: () => void;
   onScan?: (result: PaperCheck) => void;
   onReview?: (id: string) => void;
   onRecheck?: ResearchChat['recheck'];
@@ -184,11 +185,26 @@ function ReviewActions({
   );
 }
 
+function WaitHint({ ready }: { ready: boolean }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setSlow(true), 6000);
+    return () => window.clearTimeout(id);
+  }, []);
+  if (!slow) return null;
+  return (
+    <p role="status" className="turn-wait">
+      {ready ? '原文已就绪，可先核对出处。' : '已等待超过 6 秒。'}模型仍在生成，可在输入栏停止。
+    </p>
+  );
+}
+
 export const ResearchTurn = memo(function ResearchTurn({
   turn,
   upload,
   onNote,
   onScan,
+  onRestore,
   onOpenCitation,
   onReview,
   onRecheck,
@@ -211,6 +227,9 @@ export const ResearchTurn = memo(function ResearchTurn({
   return (
     <article className="research-turn sw-turn-item sw-enter" id={'turn-' + turn.id}>
       {!turn.check?.explicit && <div className="question-bubble">{turn.goal}</div>}
+      {turn.streaming && (
+        <WaitHint ready={!!(turn.excerpts?.length || turn.readout || turn.check)} />
+      )}
       {turn.isolated && turn.check && (turn.review || onReview) && (
         <button
           type="button"
@@ -347,7 +366,14 @@ export const ResearchTurn = memo(function ResearchTurn({
             )}
 
           {turn.modelUsed === 'deterministic-fallback' && !turn.stopped && (
-            <p className="excerpt-warn">模型没有返回完整回答。本轮保留了本地检索结果。</p>
+            <div className="excerpt-warn turn-recover" role="status">
+              <span>模型没有返回完整回答。本轮保留了本地检索结果。</span>
+              {onRestore && (
+                <button type="button" onClick={onRestore}>
+                  填回问题
+                </button>
+              )}
+            </div>
           )}
           {turn.excerpts?.length ? (
             <div className="extracts">

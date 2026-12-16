@@ -5,6 +5,7 @@
 import { tokenizeForSearch } from './rag-verify';
 import {
   collectGroundedDirections,
+  collectContextNotes,
   matchCitationEvidence,
   type BibliographyEntry,
   type CitationEvidence,
@@ -56,6 +57,7 @@ export interface CitationGraphResult {
   communities: Array<{ id: number; label: string; count: number }>;
   pending: CitationReview[];
   unmatched: Map<string, BibliographyEntry[]>;
+  contextNotes?: ReturnType<typeof collectContextNotes>;
   futureWorkBridges: Array<{
     paperA: string;
     paperB: string;
@@ -366,6 +368,7 @@ export function buildCitationGraph(
     unmatched,
     communities,
     futureWorkBridges: demoGraph ? futureWorkBridges.slice(0, 5) : futureWorkBridges,
+    contextNotes: demoGraph ? [] : collectContextNotes(bodyById),
     followUpEvidence,
     surveyOutline,
   };

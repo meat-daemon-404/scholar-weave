@@ -308,9 +308,21 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
         {!selectedPaperIds.length && (
           <p className="mb-3 text-xs text-warn">本轮不检索或发送文献内容。</p>
         )}
-        {visible.map((p) => (
-          <PaperRow key={p.id} paper={p} />
-        ))}
+        {demo && !query && visible.length > 1 ? (
+          <>
+            <PaperRow paper={visible[0]!} />
+            <details className="demo-editions">
+              <summary>
+                其他版本与教材 <span>{visible.length - 1} 篇</span>
+              </summary>
+              {visible.slice(1).map((p) => (
+                <PaperRow key={p.id} paper={p} />
+              ))}
+            </details>
+          </>
+        ) : (
+          visible.map((p) => <PaperRow key={p.id} paper={p} />)
+        )}
         {!visible.length && <p className="p-4 text-center text-sm text-ink-3">没有匹配的文献</p>}
         {archivedPapers.length > 0 && (
           <details className="shelf-archive">

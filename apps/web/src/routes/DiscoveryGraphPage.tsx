@@ -1885,6 +1885,31 @@ export function DiscoveryGraphPage() {
               {graph.futureWorkBridges.slice(5).map(direction)}
             </details>
           )}
+          {!showDemo &&
+            (['研究局限', '资源发布'] as const).map((kind) => {
+              const notes = graph.contextNotes?.filter((n) => n.kind === kind);
+              if (!notes?.length) return null;
+              return (
+                <details key={kind} className="graph-context-notes">
+                  <summary>
+                    {kind} · {notes.length} 条原文
+                  </summary>
+                  {notes.map(({ paperId, page, snippet }, idx) => (
+                    <div className="sw-net-direction" key={idx}>
+                      <p>{snippet}</p>
+                      <button
+                        type="button"
+                        className={ACTION}
+                        data-reader-return="引用图谱"
+                        onClick={() => openCitationInReader({ paperId, page, snippet })}
+                      >
+                        {nodeById.get(paperId)?.title} · 第 {page} 页 ↗
+                      </button>
+                    </div>
+                  ))}
+                </details>
+              );
+            })}
           {graph.followUpEvidence.length > 0 && (
             <details>
               <summary className="cursor-pointer">
