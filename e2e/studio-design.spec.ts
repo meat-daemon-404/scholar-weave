@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from '@playwright/test';
+import { fixture } from './pdf-fixture';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -396,4 +397,55 @@ test('search in a long revision keeps all matched words and opens the original t
   await search.clear();
   await expect(first).toContainText('The dominant sequence');
   await expect(first.locator('.version-skip')).toHaveCount(0);
+});
+
+test('stable library search keeps the matched paper and its actions in view across a reader visit', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  const prefix =
+    'Comparative_Evaluation_of_Experiments_with_Multiple_Benchmarks_and_Statistical_Evidence_';
+  const posts: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST') posts.push(r.url());
+  });
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      ['2024_Baseline', '2025_Replication', '2026_Validation'].map((suffix, i) =>
+        fixture(prefix + suffix, [
+          ['Abstract', 'Model ' + (i + 1) + ' accuracy was 87%.'],
+          ['Results', 'Model ' + (i + 1) + ' accuracy was 84%.'],
+        ]),
+      ),
+    );
+  await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
+  await button(page, '文献与版本').click();
+  const items = page.locator('.ingest-item');
+  await expect(items).toHaveCount(3);
+  const input = page.getByLabel('筛选文献库');
+  await page.locator('.ingest-view').evaluate(async (panel) => {
+    await Promise.all(panel.getAnimations().map((animation) => animation.finished));
+  });
+  const before = await input.boundingBox();
+  await input.fill('replication');
+  await expect(items).toHaveCount(1);
+  expect(await input.boundingBox()).toEqual(before);
+  const target = page.getByRole('group', { name: /2025_Replication/ });
+  await expect(target.locator('mark')).toHaveText('Replication');
+  const read = target.getByRole('button', { name: '打开精读' });
+  await expect(read).toBeInViewport({ ratio: 1 });
+  await expect(target.getByRole('button', { name: '版本对比' })).toBeInViewport({ ratio: 1 });
+  await read.press('Enter');
+  await button(page, '返回文献与版本').click();
+  await expect(read).toBeFocused();
+  await expect(input).toHaveValue('replication');
+  await input.fill('missing [verbatim]');
+  await button(page, '清除筛选').press('Enter');
+  await expect(input).toBeFocused();
+  await expect(items).toHaveCount(3);
+  await expect(items.locator('mark')).toHaveCount(0);
+  expect(posts).toEqual([]);
 });

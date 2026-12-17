@@ -115,7 +115,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  order: -1;
   gap: 26px;
   border: 1.5px dashed color-mix(in srgb, var(--accent) 52%, var(--line));
   border-radius: 17px;
@@ -309,6 +308,11 @@
   font-size: 14px;
   font-weight: 620;
   line-height: 1.6;
+}
+.ingest-info mark {
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 -1px currentColor;
 }
 .ingest-identifier {
   font: 11px/1.6 var(--font-mono);
@@ -711,8 +715,16 @@
   .ingest-item {
     padding: 12px;
   }
+  .ingest-import .ingest-example {
+    justify-content: space-between;
+    gap: 6px;
+  }
   .ingest-example > span {
-    display: none;
+    font-size: 12px;
+  }
+  .ingest-example button {
+    padding-inline: 7px;
+    min-height: 36px;
   }
   .version-summary {
     padding: 13px;
@@ -726,22 +738,48 @@
 }
 @container (max-width:520px) {
   .ingest-drop {
-    gap: 12px;
-    padding: 18px 14px;
+    gap: 10px;
+    padding: 10px;
+    border-radius: 12px;
   }
   .ingest-emblem {
-    width: 36px;
-    height: 45px;
-    border-radius: 9px;
-    box-shadow:
-      0 4px 14px -6px #133aa855,
-      -4px -3px 0 -1px #9db6ff;
+    width: 24px;
+    height: 28px;
+    border: none;
+    background: transparent;
+    box-shadow: none;
   }
   .ingest-emblem svg {
-    width: 21px;
+    width: 22px;
+  }
+  .ingest-drop strong {
+    font-size: 14px;
   }
   .ingest-drop small {
+    display: inline;
+    margin-left: 10px;
     font-size: 12px;
+  }
+  .ingest-drop small span,
+  .ingest-example > span svg {
+    display: none;
+  }
+  .ingest-library h2 {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0 5px;
+  }
+  .ingest-library h2 small {
+    grid-column: 2;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
+  }
+  .library-filter {
+    flex: 1;
+    max-width: 64%;
+  }
+  .ingest-view .library-filter input[type='search'] {
+    min-height: 38px;
   }
   .ingest-actions button {
     padding-inline: 6px;
@@ -754,6 +792,12 @@
   :is(.audit-view, .ingest-view) .sw-segmented-btn {
     flex: auto;
     padding-inline: 7px;
+  }
+}
+
+@container (max-width:350px) {
+  .ingest-example button svg {
+    display: none;
   }
 }
 

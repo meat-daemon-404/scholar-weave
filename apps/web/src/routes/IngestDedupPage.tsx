@@ -30,6 +30,20 @@ import { loadPdfBinary, loadPaperPages, type PaperColdPages } from '../lib/pdf-i
 import { parsePdfBuffer } from '../lib/pdf-parser';
 import { useWorkspace } from '../lib/workspace-store';
 
+function libraryMatch(text: string, search: string) {
+  if (!search) return text;
+  const start = text.toLowerCase().indexOf(search);
+  const match = text.slice(start, start + search.length);
+  if (start < 0 || match.toLowerCase() !== search) return text;
+  return (
+    <>
+      {text.slice(0, start)}
+      <mark>{match}</mark>
+      {text.slice(start + search.length)}
+    </>
+  );
+}
+
 function buildBibtexEntry(paper: {
   id: string;
   title: string;
@@ -96,6 +110,7 @@ export function IngestDedupPage({
   }, [comparison, setComparison]);
   const [uploadStatus, setUploadStatus] = useState('');
   const [filter, setFilter] = useState('');
+  const librarySearch = useRef<HTMLInputElement>(null);
   const search = filter.trim().toLowerCase();
   const matching = search
     ? papers.filter((p) => [p.title, p.arxivId, p.year].join(' ').toLowerCase().includes(search))
@@ -394,6 +409,57 @@ export function IngestDedupPage({
         <div className="flex flex-col gap-4">
           <section className="ingest-import flex flex-col gap-3">
             <div className="ingest-entry">
+              <label
+                className="ingest-drop"
+                data-drag={dragging}
+                aria-busy={isParsing}
+                onDragOver={(event) => {
+                  if (!event.dataTransfer.types.includes('Files')) return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = isParsing ? 'none' : 'copy';
+                  if (!isParsing) setDragging(true);
+                }}
+                onDragLeave={(event) => {
+                  if (!(
+                    event.relatedTarget instanceof Node &&
+                    event.currentTarget.contains(event.relatedTarget)
+                  ))
+                    setDragging(false);
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setDragging(false);
+                  void handlePdfUpload(event.dataTransfer.files);
+                }}
+              >
+                <span className="ingest-emblem">
+                  <CloudUpload size={28} strokeWidth={1.65} aria-hidden />
+                </span>
+                <span>
+                  <strong>
+                    {isParsing
+                      ? '正在解析文档…'
+                      : dragging
+                        ? '松开以导入 PDF'
+                        : '点击选择或拖入 PDF'}
+                  </strong>
+                  <small>
+                    支持多选<span>，自动识别目录、公式、扫描页和相似版本</span>
+                  </small>
+                </span>
+                <input
+                  type="file"
+                  aria-label="上传本地 PDF"
+                  accept=".pdf,application/pdf"
+                  multiple
+                  disabled={isParsing}
+                  onChange={(e) => {
+                    void handlePdfUpload(e.target.files);
+                    e.currentTarget.value = '';
+                  }}
+                  className="sr-only"
+                />
+              </label>
               <div className="ingest-example flex flex-wrap items-center justify-between gap-2">
                 <span className="text-sm font-semibold text-ink">
                   <BookOpenText size={16} aria-hidden />
@@ -430,55 +496,6 @@ export function IngestDedupPage({
                   </button>
                 </div>
               </div>
-              <label
-                className="ingest-drop"
-                data-drag={dragging}
-                aria-busy={isParsing}
-                onDragOver={(event) => {
-                  if (!event.dataTransfer.types.includes('Files')) return;
-                  event.preventDefault();
-                  event.dataTransfer.dropEffect = isParsing ? 'none' : 'copy';
-                  if (!isParsing) setDragging(true);
-                }}
-                onDragLeave={(event) => {
-                  if (!(
-                    event.relatedTarget instanceof Node &&
-                    event.currentTarget.contains(event.relatedTarget)
-                  ))
-                    setDragging(false);
-                }}
-                onDrop={(event) => {
-                  event.preventDefault();
-                  setDragging(false);
-                  void handlePdfUpload(event.dataTransfer.files);
-                }}
-              >
-                <span className="ingest-emblem">
-                  <CloudUpload size={28} strokeWidth={1.65} aria-hidden />
-                </span>
-                <span>
-                  <strong>
-                    {isParsing
-                      ? '正在解析文档…'
-                      : dragging
-                        ? '松开以导入 PDF'
-                        : '点击选择或拖入 PDF'}
-                  </strong>
-                  <small>支持多选，自动识别目录、公式、扫描页和相似版本</small>
-                </span>
-                <input
-                  type="file"
-                  aria-label="上传本地 PDF"
-                  accept=".pdf,application/pdf"
-                  multiple
-                  disabled={isParsing}
-                  onChange={(e) => {
-                    void handlePdfUpload(e.target.files);
-                    e.currentTarget.value = '';
-                  }}
-                  className="sr-only"
-                />
-              </label>
             </div>
             {uploadStatus && (
               <p role="status" className="ingest-status">
@@ -568,7 +585,7 @@ export function IngestDedupPage({
               <h2>
                 <LibraryBig size={17} aria-hidden />
                 {papers.every((p) => p.source === 'demo') ? '示例文献' : '工作区文献库'}{' '}
-                <small>
+                <small aria-live="polite" aria-atomic="true">
                   {search ? matching.length + ' / ' : ''}
                   {papers.length} 篇
                 </small>
@@ -580,6 +597,7 @@ export function IngestDedupPage({
                   value={filter}
                   placeholder="标题、编号或年份"
                   aria-label="筛选文献库"
+                  ref={librarySearch}
                   onChange={(e) => setFilter(e.target.value)}
                 />
               </label>
@@ -587,7 +605,13 @@ export function IngestDedupPage({
             {!matching.length && (
               <div className="library-empty" role="status">
                 没有匹配的文献
-                <button type="button" onClick={() => setFilter('')}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilter('');
+                    librarySearch.current?.focus({ preventScroll: true });
+                  }}
+                >
                   清除筛选
                 </button>
               </div>
@@ -596,7 +620,13 @@ export function IngestDedupPage({
               {matching.map((p) => {
                 const isActive = p.id === activePaperId;
                 return (
-                  <div key={p.id} data-current={isActive} className="ingest-item">
+                  <div
+                    key={p.id}
+                    data-current={isActive}
+                    className="ingest-item"
+                    role="group"
+                    aria-label={p.title}
+                  >
                     <span className="ingest-file">
                       {p.source === 'demo' ? (
                         <BookMarked size={20} aria-hidden />
@@ -606,8 +636,14 @@ export function IngestDedupPage({
                     </span>
                     <div className="ingest-info min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="ingest-title">{p.title.replace(/^示例节选 · /, '')}</span>
-                        {p.arxivId && <span className="ingest-identifier">{p.arxivId}</span>}
+                        <span className="ingest-title">
+                          {libraryMatch(p.title.replace(/^示例节选 · /, ''), search)}
+                        </span>
+                        {p.arxivId && (
+                          <span className="ingest-identifier">
+                            {libraryMatch(p.arxivId, search)}
+                          </span>
+                        )}
                         {p.hasBinary && (
                           <span className="rounded bg-ok-wash/50 px-1.5 py-0.5 text-[10px] text-ok-ink">
                             PDF 原件可渲染
@@ -625,6 +661,9 @@ export function IngestDedupPage({
                         )}
                       </div>
                       <div className="ingest-meta">
+                        {p.year && !p.title.includes(String(p.year)) && (
+                          <span>{libraryMatch(String(p.year), search)}</span>
+                        )}
                         <span>
                           {p.pageCount} {p.source === 'demo' ? '段节选' : '页'}
                         </span>
