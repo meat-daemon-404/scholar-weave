@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from 'react';
+import { ReviewIndex } from './ReviewIndex';
 import { CaseComparison } from './CaseComparison';
 import {
   ArrowRight,
@@ -269,6 +270,23 @@ function objectLabel(scope: string) {
 function recordLabel(o: Observation) {
   return [o.location, '第 ' + o.page + ' 页', o.tablePosition].filter(Boolean).join(' · ');
 }
+function groupTitle(group: PaperCheck['groups'][number]) {
+  return [
+    group.dataset,
+    objectLabel(group.scope),
+    group.metric,
+    group.scope.toLowerCase().split(' ').includes(group.variant.toLowerCase())
+      ? ''
+      : group.variant === 'big'
+        ? '大模型 (big)'
+        : group.variant === 'base'
+          ? '基础模型 (base)'
+          : group.variant,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 function acceptsOpinion(group: PaperCheck['groups'][number]) {
   return group.differs || group.status === 'conditions' || group.status === 'uncertain';
 }
@@ -328,22 +346,7 @@ export function ConsistencyPanel({
   const conflicts = comparable.filter((g) => g.differs);
   const group = comparable[index];
   const sibling = comparable.length === 2 ? comparable[1 - index] : undefined;
-  const subject = group
-    ? [
-        group.dataset,
-        objectLabel(group.scope),
-        group.metric,
-        group.scope.toLowerCase().split(' ').includes(group.variant.toLowerCase())
-          ? ''
-          : group.variant === 'big'
-            ? '大模型 (big)'
-            : group.variant === 'base'
-              ? '基础模型 (base)'
-              : group.variant,
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : '';
+  const subject = group ? groupTitle(group) : '';
   const paper = papers.find(
     (p) =>
       p.hasBinary &&
@@ -656,6 +659,16 @@ export function ConsistencyPanel({
           <Scale size={17} />
           论文内部矛盾检测
         </span>
+        {check.explicit && !check.demo && backed && comparable.length >= 4 && (
+          <ReviewIndex
+            groups={comparable}
+            current={index}
+            reviewed={reviewed}
+            reviewable={reviewable}
+            title={groupTitle}
+            jump={openPending}
+          />
+        )}
         <button
           type="button"
           ref={scopeButton}

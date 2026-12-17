@@ -159,3 +159,53 @@ test('group arrows stay put across different metrics and hand focus to the picke
   await page.keyboard.press('Tab');
   await expect(next).toBeFocused();
 });
+
+test('search by original value, keep physical indices across personal filters and reopen a marked group', async ({
+  page,
+}) => {
+  const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
+  const open = panel.getByRole('button', { name: '查找对照组' });
+  const picker = panel.getByLabel('跳至指定对照组');
+  const opinion = panel.getByLabel('个人复核意见');
+  const dialog = page.getByRole('dialog', { name: '查找对照组' });
+  const search = dialog.getByRole('searchbox');
+  const hit = dialog.getByRole('button', { name: /Model C/ });
+  const pending = dialog.getByRole('button', { name: '待复核 3' });
+  await expect(open).toBeVisible();
+  expect(
+    await open.evaluate(
+      (e) =>
+        e.getBoundingClientRect().right <=
+        e.parentElement!.querySelector('.cons-scope')!.getBoundingClientRect().left,
+    ),
+  ).toBe(true);
+  await open.press('Enter');
+  await expect(search).toBeFocused();
+  await expect(dialog.getByRole('button', { name: '全部 5' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /Model B/ })).toContainText('仅对照');
+  await dialog.getByRole('button', { name: '待复核 4' }).click();
+  await expect(dialog.getByRole('button', { name: /Model B/ })).toHaveCount(0);
+  await search.fill('89%');
+  await expect(dialog.getByRole('status')).toContainText('显示 1 组');
+  await expect(hit).toContainText('84%');
+  await hit.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(picker).toBeFocused();
+  await expect(picker).toHaveValue('1');
+  await expect(panel.locator('.cons-grid strong')).toHaveText(['84%', '89%']);
+  await opinion.selectOption({ label: '需核对解析' });
+  await open.click();
+  await dialog.getByRole('button', { name: '已标记 1' }).click();
+  await expect(hit).toHaveAttribute('aria-current', 'true');
+  await expect(hit).toContainText('需核对解析');
+  await pending.click();
+  await search.fill('model c');
+  await expect(hit).toHaveCount(0);
+  await dialog.getByRole('button', { name: '清除筛选，查看全部' }).click();
+  await expect(search).toBeFocused();
+  await expect(hit).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(open).toBeFocused();
+  await expect(picker).toHaveValue('1');
+  await expect(opinion).toHaveValue('需核对解析');
+});

@@ -2095,3 +2095,202 @@
     font-size: 13px;
   }
 }
+
+.cons-head:has(.review-index-open) .cons-scope {
+  margin-left: 0;
+}
+.cons-head .review-index-open {
+  margin-block: -4px;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 34px;
+  min-width: 36px;
+  color: white;
+  font-size: 13px;
+  background: #ffffff19;
+  border-radius: 8px;
+  padding: 0 8px;
+  white-space: nowrap;
+}
+.cons-head .review-index-open:hover {
+  background: #ffffff32;
+}
+.cons-head .review-index-open:focus-visible {
+  outline: 2px solid white;
+}
+@container report (max-width:390px) {
+  .cons-head .review-index-open span {
+    display: none;
+  }
+  .consistency .cons-head:has(.review-index-open) {
+    gap: 4px;
+  }
+}
+.review-index {
+  margin: auto;
+  width: min(510px, calc(100vw - 20px));
+  max-width: none;
+  max-height: none;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.5;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 20px 60px #0002;
+  font-variant-numeric: tabular-nums;
+}
+.review-index::backdrop {
+  background: rgb(6 17 40 / 48%);
+}
+.review-index section {
+  display: flex;
+  flex-direction: column;
+  max-height: min(86dvh, 670px);
+  padding: 10px 14px 14px;
+  gap: 8px;
+}
+.review-index header,
+.review-index label,
+.review-index-tabs,
+.review-index-list button > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.review-index header {
+  justify-content: space-between;
+  font-size: 17px;
+}
+.review-index button {
+  min-height: 38px;
+  border-radius: 9px;
+}
+.review-index header button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+}
+.review-index svg {
+  color: var(--ink-2);
+}
+.review-index label {
+  padding: 0 10px;
+  border: 1px solid var(--line-field);
+  border-radius: 10px;
+}
+.review-index label:focus-within,
+.review-index button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.review-index input[type='search'] {
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  background: none;
+  outline: none;
+  border: 0;
+  color: var(--ink);
+  font-size: 15px;
+}
+.review-index-tabs {
+  gap: 3px;
+}
+.review-index-tabs button {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.review-index-tabs button[aria-pressed='true'],
+.review-index-empty button {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.review-index-tabs button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.review-index [role='status'],
+.review-index-list small {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.review-index-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 6px;
+  padding: 4px;
+  margin: 0 -4px;
+  border-top: 1px solid var(--line);
+  min-height: 0;
+  height: min(50dvh, 430px);
+}
+.review-index-list > button {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  text-align: left;
+  padding: 10px;
+  border: 1px solid transparent;
+  overflow-wrap: anywhere;
+}
+.review-index-list > button + button {
+  margin-top: 3px;
+  border-top-color: var(--line);
+}
+.review-index-list > button[aria-current='true'] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.review-index button:enabled:hover {
+  background: var(--surface-hover);
+}
+.review-index-list span {
+  flex-wrap: wrap;
+}
+.review-index-list em {
+  margin-left: auto;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.review-index-values b {
+  font-size: 18px;
+  color: var(--accent);
+}
+.review-index-empty {
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 18px 0;
+}
+.review-index-empty button {
+  padding: 0 12px;
+}
+
+.review-index input::placeholder {
+  color: var(--ink-2);
+}
+@media (max-height: 420px) {
+  .review-index section {
+    max-height: 96dvh;
+    gap: 4px;
+    padding-block: 4px;
+  }
+  .review-index-list {
+    min-height: 80px;
+  }
+  .review-index header button,
+  .review-index-tabs button {
+    min-height: 32px;
+  }
+}
