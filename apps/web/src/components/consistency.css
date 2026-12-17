@@ -94,7 +94,7 @@
   min-height: 55px;
   gap: 12px;
   margin-bottom: 18px;
-  padding: 10px clamp(16px, 3.8cqi, 46px);
+  padding: 8px clamp(16px, 3.8cqi, 46px);
   color: var(--ink);
   background: linear-gradient(95deg, var(--accent-soft), var(--surface-1));
   border: 1px solid var(--rule);
@@ -117,21 +117,44 @@
   font-weight: 650;
   white-space: nowrap;
 }
+.scan-heading {
+  display: grid;
+  gap: 2px;
+  line-height: 1.35;
+}
 .scan-label {
+  overflow-wrap: anywhere;
   color: var(--ink-2);
   font-size: 13px;
 }
 .scan-pair {
   margin-left: auto;
+  flex: none;
+  max-width: 53%;
+  gap: 12px;
   font: 650 19px/1.2 var(--display);
   font-variant-numeric: tabular-nums;
 }
+.scan-reading {
+  display: grid;
+  text-align: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.scan-reading small {
+  font: 500 12px/1.25 var(--font-sans);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
 .scan-pair i {
+  align-self: flex-start;
+  line-height: 1.3;
   font-size: 17px;
   font-style: normal;
   color: var(--ink-3);
 }
-.scan-pair b:last-child {
+.scan-reading:last-child b {
   color: var(--gold);
 }
 .scan-link {
@@ -447,12 +470,20 @@
   }
 }
 @container (max-width:735px) {
-  .scan-label,
+  .scan-label[data-difference='false'],
+  .scan-detail,
   .composer-tools button.scan-short span {
     display: none;
   }
+  .scan-pair {
+    font-size: 17px;
+    gap: 8px;
+  }
+  .scan-label {
+    font-size: 12px;
+  }
   .scan-launch {
-    padding: 10px 16px;
+    padding: 7px 16px;
     min-height: 49px;
     gap: 7px;
   }
@@ -463,6 +494,9 @@
   }
 }
 @container (max-width:490px) {
+  .scan-scope {
+    display: none;
+  }
   .scan-pair {
     font-size: 16px;
     gap: 5px;
@@ -1706,6 +1740,11 @@
     }
   }
 }
+@container (max-width: 380px) {
+  .scan-launch:has(.scan-pair) .scan-emblem {
+    display: none;
+  }
+}
 /* Preserve every digit. A narrow preview needs a separate line for
    two high-precision values rather than breaking a decimal in half. */
 @container (max-width: 480px) {
@@ -1715,8 +1754,9 @@
   .scan-launch[data-wide='true'] .scan-pair {
     order: 1;
     width: 100%;
+    max-width: none;
     justify-content: center;
-    overflow-wrap: anywhere;
+    gap: clamp(10px, 6cqi, 24px);
   }
   .scan-launch[data-wide='true'] .scan-pair + .scan-link {
     font-size: 12px;

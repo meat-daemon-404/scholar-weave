@@ -365,3 +365,44 @@ test('a deep original-page citation keeps its measured unit and returns to the s
   await expect(includeFirst).not.toBeChecked();
   expect(requests).toEqual([]);
 });
+
+test('show the first differing reading with its source page before opening the report', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 820, height: 1180 });
+  await page.goto('/');
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      fixture('Accuracy', [
+        ['Measurements', 'Abstract', 'Model B accuracy was 84.12345%.'],
+        ['Evaluation', 'Model B accuracy was 84.12345%.'],
+        ['Results', 'Model B accuracy was 87.98765%.'],
+      ]),
+    );
+  const launch = page.getByRole('button', { name: /论文矛盾检测/ });
+  await expect(launch.locator('.scan-label')).toBeVisible();
+  await expect(launch.locator('.scan-label')).toContainText('准确率');
+  await expect(launch.locator('small')).toHaveText(['第 1 页', '第 3 页']);
+  const readings = launch.locator('.scan-pair b');
+  await expect(readings).toHaveText(['84.12345%', '87.98765%']);
+  for (const reading of await readings.all()) {
+    await expect(reading).toBeInViewport({ ratio: 1 });
+    expect(
+      await reading.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getClientRects().length;
+      }),
+    ).toBe(1);
+  }
+  await launch.click();
+  const report = page.getByRole('region', { name: '论文内部矛盾检测' });
+  await expect(report.locator('.cons-grid strong')).toHaveText([
+    '84.12345%',
+    '84.12345%',
+    '87.98765%',
+  ]);
+});

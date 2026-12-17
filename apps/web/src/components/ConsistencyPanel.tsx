@@ -106,6 +106,15 @@ function exportChecks(check: PaperCheck, reviewed: Record<number, string>) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
+function ScanReading({ row }: { row: Observation }) {
+  return (
+    <span className="scan-reading">
+      <b>{row.value + row.unit}</b>
+      <small>第 {row.page} 页</small>
+    </span>
+  );
+}
+
 export function InspectionLaunch({
   run,
   busy,
@@ -154,24 +163,26 @@ export function InspectionLaunch({
       <span className="scan-emblem">
         <ScanSearch size={21} />
       </span>
-      <span className="scan-title">论文矛盾检测</span>
-      <span className="scan-label">
-        {check.demo ? '示例 · ' : ''}
-        {target
-          ? [target.scope, target.metric].filter(Boolean).join(' ') + ' 在不同位置有分歧'
-          : '比对当前论文的摘要、表格与正文'}
+      <span className="scan-heading">
+        <span className="scan-title">论文矛盾检测</span>
+        <span className="scan-label" data-difference={!!target}>
+          {check.demo ? '示例 · ' : ''}
+          {target ? (
+            <>
+              {target.scope && <span className="scan-scope">{target.scope} · </span>}
+              {target.metric}
+              <span className="scan-detail"> 在不同位置有分歧</span>
+            </>
+          ) : (
+            '比对当前论文的摘要、表格与正文'
+          )}
+        </span>
       </span>
       {record && other && (
         <span className="scan-pair">
-          <b>
-            {record.value}
-            {record.unit}
-          </b>
+          <ScanReading row={record} />
           <i>≠</i>
-          <b>
-            {other.value}
-            {other.unit}
-          </b>
+          <ScanReading row={other} />
         </span>
       )}
       <span className="scan-link">
