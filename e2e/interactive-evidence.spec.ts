@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { fixture } from './pdf-fixture';
 
 test.use({ serviceWorkers: 'block' });
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
@@ -111,4 +112,37 @@ test('compare excerpts and inspect the actual counterexample without changing wo
   await expect(draft).toHaveValue('保留这条问题');
   await expect(page.getByText(/已入库「/)).toHaveCount(0);
   expect(calls).toEqual([]);
+});
+
+test('short landscape keeps the evidence actions and imported paper in sight', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 568, height: 320 } : { width: 667, height: 375 });
+  await page.goto('/');
+  const upload = button(page, '导入我的论文');
+  for (const item of [
+    page.locator('.case-study h1'),
+    page.locator('.case-values'),
+    button(page, '论文矛盾检测 · 核对三处原文'),
+    button(page, '版本与反例'),
+    upload,
+  ])
+    await expect(item).toBeInViewport({ ratio: 1 });
+  const chooser = page.waitForEvent('filechooser');
+  await upload.click();
+  await (
+    await chooser
+  ).setFiles(
+    fixture('Model B Experiments', [
+      ['Comparison', 'Abstract', 'Model B accuracy was 84%.'],
+      ['Results', 'Model B accuracy was 87%.'],
+    ]),
+  );
+  const scan = page.locator('.scan-launch');
+  await expect(scan).toBeFocused();
+  await expect(scan).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.paper-cover h1')).toBeInViewport({ ratio: 1 });
+  await scan.press('Enter');
+  await expect(page.locator('.cons-grid strong')).toHaveText(['84%', '87%']);
 });
