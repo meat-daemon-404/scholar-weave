@@ -74,6 +74,7 @@
 
 .viz-exports {
   grid-area: exports;
+  position: relative;
   gap: 10px;
   flex-wrap: wrap;
 }
@@ -95,8 +96,31 @@
 }
 
 .viz-exports [role='status'] {
+  position: absolute;
+  top: calc(100% + 1px);
+  right: 0;
   font-size: 12px;
+  line-height: 15px;
   color: var(--ink-2);
+}
+.viz-exports [data-kind='error'],
+.viz-import-error {
+  color: var(--warn);
+}
+.viz-import-error {
+  padding: 8px 12px;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--line);
+}
+@container (width < 680px) {
+  .viz-exports {
+    margin-bottom: 11px;
+  }
+  .viz-exports [role='status'] {
+    top: calc(100% + 4px);
+    left: 0;
+    text-align: center;
+  }
 }
 
 .viz-paper {
@@ -264,6 +288,7 @@
 }
 
 .viz-paper figcaption button {
+  order: 1;
   background: var(--card);
   border: 1px solid var(--line);
   min-width: 52px;
@@ -578,11 +603,6 @@
     padding-inline: 5px;
   }
 
-  .viz-exports [role='status'] {
-    flex-basis: 100%;
-    text-align: center;
-  }
-
   .viz-dimensions,
   .viz-figure-label,
   .viz-modes svg {
@@ -622,17 +642,8 @@
   }
 
   .viz-exports {
-    position: relative;
     justify-content: end;
     align-self: center;
-  }
-
-  .viz-exports [role='status'] {
-    position: absolute;
-    top: calc(100% + 1px);
-    right: 0;
-    line-height: 15px;
-    white-space: nowrap;
   }
 
   .viz-options {
@@ -764,12 +775,13 @@
     min-height: 38px;
   }
   .viz-paper figcaption {
-    align-items: start;
+    display: flow-root;
     padding: 10px 12px;
-    gap: 8px;
     font-size: 13px;
   }
   .viz-paper figcaption button {
+    float: right;
+    margin: 0 0 3px 8px;
     padding-inline: 7px;
     min-width: 39px;
   }
@@ -1245,7 +1257,7 @@
   font-size: 13px;
   line-height: 1.45;
 }
-.viz-readout select,
+.viz-point-picker,
 .writing-repair select,
 .writing-pick {
   padding: 6px;
@@ -1257,9 +1269,30 @@
   border-radius: 7px;
   cursor: pointer;
 }
-.viz-readout select {
-  width: 4.5em;
-  flex-shrink: 0;
+/* The native list retains full labels; the closed control shows only the
+   position because the complete selected label is in the live readout. */
+.viz-point-picker {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  min-height: 34px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.viz-point-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.viz-point-picker:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .viz-readout output {
   display: flex;
@@ -1288,7 +1321,7 @@
   font-size: 12px;
 }
 @media (pointer: coarse) {
-  .viz-readout select,
+  .viz-point-picker,
   .writing-repair select {
     min-height: 42px;
   }

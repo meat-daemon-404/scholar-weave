@@ -4,6 +4,7 @@ import { restoreAutomatic, pointTarget, type EvidenceNote } from '../lib/inspect
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChartColumn,
+  ChevronDown,
   ChartLine,
   Radar,
   Table2,
@@ -63,7 +64,23 @@ const DEFAULT_MERMAID_FLOW = `flowchart LR
   C --> D[核对引用]`;
 
 type AttachedCsv = { name: string; content: string };
-type ExportStatus = { kind: 'success' | 'error'; message: string };
+type ExportStatus = {
+  kind: 'pending' | 'success' | 'error' | 'csv-error';
+  message: string;
+  svg: string;
+};
+
+function downloadBlob(filename: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
 
 const COPY_LABEL = { pending: '复制中…', copied: '已复制 ✓', failed: '重试' };
 type CodeWrite = { code: string; status: keyof typeof COPY_LABEL };
@@ -215,7 +232,10 @@ export function CopilotVizPage({
   // A repeated download starts a fresh notice, even when the filename is unchanged.
   useEffect(() => {
     if (exportStatus?.kind !== 'success') return;
-    const timer = window.setTimeout(() => setExportStatus(null), 2000);
+    const timer = window.setTimeout(
+      () => setExportStatus((current) => (current === exportStatus ? null : current)),
+      2000,
+    );
     return () => window.clearTimeout(timer);
   }, [exportStatus]);
 
@@ -250,6 +270,8 @@ export function CopilotVizPage({
         : renderMermaidFlowchartSvg(mermaidFlow, theme),
     [mode, viz, theme, mermaidFlow, compactFigure],
   );
+  // A receipt belongs to the exported figure, not to the next data set.
+  if (exportStatus && (exportStatus.svg !== activeSvg || writing)) setExportStatus(null);
   const inspectBars = mode === 'chart' && chartKind === 'bar' && viz.chartAvailable;
   const index = point?.svg === activeSvg ? point.index : 0;
   const inspected = viz.dataset.rows[index];
@@ -329,6 +351,7 @@ export function CopilotVizPage({
   }
 
   function changeCsv(value: AttachedCsv | null) {
+    setExportStatus(null);
     if (!value) {
       setYCol('');
       setXCol('');
@@ -390,46 +413,46 @@ export function CopilotVizPage({
   }
 
   function downloadFile(filename: string, content: string, mime: string) {
-    const blob = new Blob([content], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadBlob(filename, new Blob([content], { type: mime }));
     if (writing) setWritingStatus(`已导出 ${filename}`);
-    else setExportStatus({ kind: 'success', message: `已导出 ${filename}` });
+    else setExportStatus({ kind: 'success', svg: activeSvg, message: `已导出 ${filename}` });
   }
 
-  function downloadHighResPng() {
-    const svgBlob = new Blob([activeSvg], { type: 'image/svg+xml;charset=utf-8' });
-    const url = URL.createObjectURL(svgBlob);
-    const img = new Image();
-    img.onload = () => {
+  async function downloadHighResPng() {
+    const request: ExportStatus = { kind: 'pending', svg: activeSvg, message: '正在生成 PNG…' };
+    setExportStatus(request);
+    const url = URL.createObjectURL(new Blob([activeSvg], { type: 'image/svg+xml;charset=utf-8' }));
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
       const scale = 3;
       const [, width, height] = /viewBox="0 0 (\d+) (\d+)"/.exec(activeSvg) ?? [];
       const canvas = document.createElement('canvas');
       canvas.width = (Number(width) || img.width || 620) * scale;
       canvas.height = (Number(height) || img.height || 340) * scale;
       const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const pngUrl = canvas.toDataURL('image/png');
-        const a = document.createElement('a');
-        a.href = pngUrl;
-        a.download = `scholarweave-figure-${mode}-3x.png`;
-        a.click();
-        setExportStatus({ kind: 'success', message: '已导出 3× 高清 PNG' });
-      }
+      if (!ctx) throw new Error('Canvas unavailable');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!png?.size) throw new Error('PNG encoder unavailable');
+      downloadBlob(`scholarweave-figure-${mode}-3x.png`, png);
+      setExportStatus((current) =>
+        current === request
+          ? { ...request, kind: 'success', message: '已导出 3× 高清 PNG' }
+          : current,
+      );
+    } catch {
+      setExportStatus((current) =>
+        current === request
+          ? { ...request, kind: 'error', message: 'PNG 导出失败，请重试或下载 SVG。' }
+          : current,
+      );
+    } finally {
       URL.revokeObjectURL(url);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      setExportStatus({ kind: 'error', message: 'PNG 导出失败。' });
-    };
-    img.src = url;
+    }
   }
 
   async function handleCsvUpload(file: File | undefined) {
@@ -437,17 +460,16 @@ export function CopilotVizPage({
     try {
       const text = await file.text();
       if (!text.trim()) {
-        setExportStatus({ kind: 'error', message: 'CSV 文件为空。' });
+        setExportStatus({ kind: 'csv-error', svg: activeSvg, message: 'CSV 文件为空。' });
         return;
       }
       changeCsv({ name: file.name, content: text });
       setYCol('');
       setXCol('');
       setDirection(undefined);
-      setExportStatus(null);
       setEditing(false);
     } catch {
-      setExportStatus({ kind: 'error', message: '无法读取 CSV 文件。' });
+      setExportStatus({ kind: 'csv-error', svg: activeSvg, message: '无法读取 CSV 文件。' });
     }
   }
 
@@ -939,12 +961,15 @@ export function CopilotVizPage({
               type="button"
               className="viz-primary"
               onClick={downloadHighResPng}
-              disabled={!svgAvailable}
+              aria-busy={exportStatus?.kind === 'pending'}
+              disabled={!svgAvailable || exportStatus?.kind === 'pending'}
             >
               <Download size={16} />
               导出 3× PNG
             </button>
-            {exportStatus && <span role="status">{exportStatus.message}</span>}
+            <span role="status" data-kind={exportStatus?.kind}>
+              {exportStatus?.kind !== 'csv-error' && exportStatus?.message}
+            </span>
           </div>
 
           <div className="viz-paper">
@@ -1034,6 +1059,11 @@ export function CopilotVizPage({
               </button>
             </div>
 
+            {isChart && exportStatus?.kind === 'csv-error' && (
+              <div className="viz-import-error" role="alert">
+                <strong>{exportStatus.message}</strong> 仍显示原数据，请重新选择文件。
+              </div>
+            )}
             {isChart && tableOpen && (
               <FigureDataTable
                 dataset={data.dataset}
@@ -1137,19 +1167,25 @@ export function CopilotVizPage({
                 />
                 {inspectBars && inspected && csvSource && viz.yColumn && (
                   <div className="viz-readout">
-                    <select
-                      aria-label="查看柱形图数据点"
-                      value={index}
-                      onChange={(event) =>
-                        setPoint({ svg: activeSvg, index: Number(event.target.value) })
-                      }
-                    >
-                      {viz.dataset.rows.map((r, i) => (
-                        <option key={i} value={i}>
-                          [{i + 1}] {r[viz.dataset.labelColumn]}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="viz-point-picker">
+                      <span aria-hidden="true">
+                        {index + 1} / {viz.dataset.rows.length}
+                      </span>
+                      <ChevronDown size={14} aria-hidden />
+                      <select
+                        aria-label="查看柱形图数据点"
+                        value={index}
+                        onChange={(event) =>
+                          setPoint({ svg: activeSvg, index: Number(event.target.value) })
+                        }
+                      >
+                        {viz.dataset.rows.map((r, i) => (
+                          <option key={i} value={i}>
+                            [{i + 1}] {r[viz.dataset.labelColumn]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                     <output aria-live="polite">
                       <span>{inspected[viz.dataset.labelColumn]}</span>{' '}
                       <b>
@@ -1160,9 +1196,6 @@ export function CopilotVizPage({
                 )}
                 {isChart && (
                   <figcaption id="viz-caption">
-                    <p lang={english ? 'en' : 'zh-CN'}>
-                      {english ? captions.captionEn : captions.captionZh}
-                    </p>
                     <button
                       type="button"
                       onClick={() => setEnglish(!english)}
@@ -1171,6 +1204,9 @@ export function CopilotVizPage({
                       <Languages size={15} aria-hidden />
                       {english ? '中文' : 'EN'}
                     </button>
+                    <p lang={english ? 'en' : 'zh-CN'}>
+                      {english ? captions.captionEn : captions.captionZh}
+                    </p>
                   </figcaption>
                 )}
               </figure>

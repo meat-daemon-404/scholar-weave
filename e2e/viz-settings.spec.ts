@@ -187,3 +187,79 @@ test('code copy errors stay next to the action and stale writes cannot label a n
   expect(await button(page, '已复制 ✓').count()).toBe(0);
   await expect(button(page, '复制')).toBeEnabled();
 });
+
+test('receipts do not move phone controls or claim an edited figure was downloaded', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const settings = page.getByRole('heading', { name: '图表设置' });
+  const status = page.locator('.viz-exports [role=status]');
+  // Finish the pane entry and scroll the settings fully into view before comparing coordinates.
+  await settings.scrollIntoViewIfNeeded();
+  await expect(button(page, '下载 SVG')).toBeInViewport({ ratio: 1 });
+  const before = await settings.boundingBox();
+  const download = page.waitForEvent('download');
+  await button(page, '下载 SVG').click();
+  await (await download).delete();
+  await expect(status).toContainText('已导出');
+  expect(await settings.boundingBox()).toEqual(before);
+  await button(page, '编辑数据').click();
+  await page.getByLabel('实验 CSV 数据').fill('Method,Latency_ms\nOrchid,11\nFern,35');
+  await button(page, '完成编辑').click();
+  await expect(status).toBeEmpty();
+  const point = page.getByLabel('查看柱形图数据点');
+  await point.selectOption('1');
+  await expect(page.locator('.viz-readout')).toContainText('2 / 2');
+  await expect(page.locator('.viz-readout output')).toContainText(/Fern.*35/);
+  await page.getByLabel('导入 CSV', { exact: true }).setInputFiles({
+    name: 'blank.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('  '),
+  });
+  await expect(page.getByRole('alert').filter({ hasText: 'CSV 文件为空' })).toBeInViewport();
+  await expect(point).toHaveValue('1');
+});
+
+test('PNG encoding failure offers a working vector export instead of a false receipt', async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    HTMLCanvasElement.prototype.toBlob = function (callback) {
+      callback(null);
+    };
+  });
+  await button(page, '导出 3× PNG').click();
+  await expect(page.getByText(/PNG 导出失败，请重试或下载 SVG/)).toBeVisible();
+  await expect(button(page, '导出 3× PNG')).toBeEnabled();
+  const download = page.waitForEvent('download');
+  await button(page, '下载 SVG').click();
+  expect((await download).suggestedFilename()).toBe('scholarweave-chart.svg');
+  await expect(page.locator('.viz-exports [role=status]')).toContainText(
+    '已导出 scholarweave-chart.svg',
+  );
+});
+
+test('a delayed PNG result cannot replace the import warning for a newer action', async ({
+  page,
+}) => {
+  await page.evaluate(() => {
+    HTMLCanvasElement.prototype.toBlob = function (callback) {
+      window.addEventListener('finish-encoding', () => callback(null), { once: true });
+      document.body.dataset.encoding = 'pending';
+    };
+  });
+  await button(page, '导出 3× PNG').click();
+  await expect(page.locator('body')).toHaveAttribute('data-encoding', 'pending');
+  await expect(button(page, '导出 3× PNG')).toBeDisabled();
+  await page.getByLabel('导入 CSV', { exact: true }).setInputFiles({
+    name: 'blank.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.alloc(0),
+  });
+  const warning = page.getByRole('alert').filter({ hasText: 'CSV 文件为空' });
+  await expect(warning).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event('finish-encoding')));
+  await button(page, '查看英文图注').click();
+  await expect(warning).toBeVisible();
+  await expect(page.locator('.viz-exports [role=status]')).toBeEmpty();
+});
