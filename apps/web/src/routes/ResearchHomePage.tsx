@@ -41,6 +41,7 @@ export function ResearchHomePage({
   const file = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const scanDestination = useRef<'report' | 'welcome' | null>(null);
   const citationOrigin = useRef<HTMLButtonElement | null>(null);
   const [note, setNote] = useState<EvidenceNote>();
   const onNote = useCallback(
@@ -58,7 +59,12 @@ export function ResearchHomePage({
     dismissImported();
     setStudioExpanded(false);
     setStudioTab(null);
+    scanDestination.current = 'report';
     chat.inspect(result);
+  }
+  function returnToExample() {
+    scanDestination.current = 'welcome';
+    chat.dismissExample?.();
   }
   const empty = chat.turns.length === 0;
   const attach = () => file.current?.click();
@@ -101,6 +107,21 @@ export function ResearchHomePage({
     } else {
       el.scrollTop = latest ? el.scrollHeight : 0;
     }
+  }, [chat.turns]);
+
+  // Both actions replace their trigger in the DOM. Move focus only on
+  // deliberate navigation, not on a streamed update or an imported result.
+  useLayoutEffect(() => {
+    const pane = scroll.current;
+    const destination = scanDestination.current;
+    if (!pane || !destination) return;
+    scanDestination.current = null;
+    const target =
+      destination === 'report'
+        ? pane.querySelector<HTMLElement>('.research-turn:last-child .consistency')
+        : (pane.querySelector<HTMLElement>('.case-actions .cover-link') ??
+          pane.querySelector('textarea'));
+    target?.focus({ preventScroll: true });
   }, [chat.turns]);
 
   useLayoutEffect(() => {
@@ -262,6 +283,11 @@ export function ResearchHomePage({
                     turn={turn}
                     upload={upload}
                     onNote={onNote}
+                    onDismissExample={
+                      chat.dismissExample && !studioTab && !upload.importing
+                        ? returnToExample
+                        : undefined
+                    }
                     onRecheck={chat.streaming || upload.importing ? undefined : chat.recheck}
                     onScan={chat.streaming ? undefined : runScan}
                     onOpenCitation={openCitationInReader}

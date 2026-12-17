@@ -376,13 +376,10 @@
     margin-top: 2px;
   }
   .chat-pane[data-inspecting='true'] .chat-footer .composer-note {
+    /* Keep this visible: revealing it on focus moves the scan button
+       between pointerdown and pointerup, losing the first tap. */
+    min-height: 0;
     margin-top: 4px;
-  }
-  .chat-pane[data-inspecting='true']
-    .chat-footer
-    .composer:not(:focus-within):has(textarea:placeholder-shown)
-    .composer-note {
-    display: none;
   }
   .chat-pane[data-inspecting='true'] .chat-scroll {
     scroll-padding-block: 8px 16px;

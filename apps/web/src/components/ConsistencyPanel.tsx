@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
+import { CaseComparison } from './CaseComparison';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -214,17 +215,22 @@ export function ConsistencyPanel({
   upload,
   onNote,
   onScan,
+  onDismissExample,
 }: {
   check: PaperCheck;
   upload: PaperImports;
   onNote: (n: EvidenceNote) => void;
   onScan?: (result: PaperCheck) => void;
+  onDismissExample?: () => void;
 }) {
   const { papers, selectedPaperIds } = useLibrary();
   const { openCitationInReader, setStudioExpanded } = useStudioUi();
   const [manual, setManual] = useState(false);
   const [initial, setInitial] = useState<SourceLine>();
   const [scopeOpen, setScopeOpen] = useState(false);
+  const scopeButton = useRef<HTMLButtonElement>(null);
+  const summaryId = useId();
+  const scopeId = useId();
   const [index, setIndex] = useState(0);
   const [selection, setSelection] = useState<Record<number, number[]>>({});
   const [picked, pick] = useState<number | null>(null);
@@ -461,6 +467,22 @@ export function ConsistencyPanel({
     <section
       className="consistency"
       aria-label="论文内部矛盾检测"
+      tabIndex={-1}
+      aria-describedby={summaryId}
+      onKeyDown={(event) => {
+        if (
+          !scopeOpen ||
+          event.key !== 'Escape' ||
+          !(
+            event.target instanceof Element && event.target.closest('.cons-scope, .cons-scope-text')
+          )
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        setScopeOpen(false);
+        scopeButton.current?.focus();
+      }}
       data-diff={!!group?.differs && review !== '实验条件不同' && review !== '需核对解析'}
       data-comparison={group?.status}
       data-explicit={check.explicit}
@@ -470,12 +492,24 @@ export function ConsistencyPanel({
       data-demo={check.demo}
     >
       <div className="cons-head">
+        {onDismissExample && !paper && (
+          <button
+            type="button"
+            className="cons-return"
+            onClick={onDismissExample}
+            aria-label="返回示例首页"
+          >
+            <ChevronLeft size={17} aria-hidden /> 返回示例
+          </button>
+        )}
         <span>
           <Scale size={17} />
           论文内部矛盾检测
         </span>
         <button
           type="button"
+          ref={scopeButton}
+          aria-controls={scopeOpen ? scopeId : undefined}
           className="cons-scope"
           aria-expanded={scopeOpen}
           aria-label={'检测范围 · ' + scope}
@@ -487,7 +521,7 @@ export function ConsistencyPanel({
         </button>
       </div>
       {scopeOpen && (
-        <div className="cons-scope-text">
+        <div className="cons-scope-text" id={scopeId}>
           <strong>
             检测范围
             {comparable.length
@@ -542,7 +576,9 @@ export function ConsistencyPanel({
           </p>
         )}
         <div className="cons-result">
-          <h3 aria-live="polite">{summary}</h3>
+          <h3 id={summaryId} aria-live="polite">
+            {summary}
+          </h3>
           {pair && !review && (
             <span className="cons-caution">
               {values.length === 3 ? '两处相同也不能定论' : '差值不代表对错'}
@@ -627,7 +663,7 @@ export function ConsistencyPanel({
           <>
             <div className="cons-meta">
               <p className="cons-caption">
-                <span className="cons-hint">下滑复核 ↓</span>
+                {!check.demo && <span className="cons-hint">下滑复核 ↓</span>}
                 {subject} <span>{check.title}</span>
               </p>
               {!check.demo && sourcePages.length > 1 && slots >= 4 && (
@@ -776,11 +812,18 @@ export function ConsistencyPanel({
               </p>
             )}
             {group.attribution ? null : check.demo && !paper ? (
-              <p className="cons-source">
-                {upload.importing
-                  ? upload.busyMsg || '正在载入原件…'
-                  : '点读数载入原件，核对原句与实验条件。'}{' '}
-              </p>
+              <div className="cons-source">
+                <span>
+                  {upload.importing ? (
+                    upload.busyMsg || '正在载入原件…'
+                  ) : (
+                    <>
+                      点读数载入原件<span>，核对原句与实验条件。</span>
+                    </>
+                  )}
+                </span>
+                {check.explicit && group.differs && <CaseComparison group={group} fromReport />}
+              </div>
             ) : (
               <p className="cons-explain">
                 {review === '实验条件不同'

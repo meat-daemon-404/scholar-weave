@@ -102,6 +102,7 @@ interface TurnCardProps {
   upload?: PaperImports;
   onNote?: (n: EvidenceNote) => void;
   onRestore?: () => void;
+  onDismissExample?: () => void;
   onScan?: (result: PaperCheck) => void;
   onReview?: (id: string) => void;
   onRecheck?: ResearchChat['recheck'];
@@ -204,6 +205,7 @@ export const ResearchTurn = memo(function ResearchTurn({
   upload,
   onNote,
   onScan,
+  onDismissExample,
   onRestore,
   onOpenCitation,
   onReview,
@@ -251,7 +253,13 @@ export const ResearchTurn = memo(function ResearchTurn({
         </button>
       )}
       {turn.check && upload && onNote && (
-        <ConsistencyPanel check={turn.check} upload={upload} onNote={onNote} onScan={onScan} />
+        <ConsistencyPanel
+          check={turn.check}
+          upload={upload}
+          onNote={onNote}
+          onScan={onScan}
+          onDismissExample={onDismissExample}
+        />
       )}
       {!turn.check?.explicit && (
         <>

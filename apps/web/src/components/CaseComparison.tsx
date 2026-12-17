@@ -203,7 +203,13 @@ function MethodSheet() {
   );
 }
 
-export function CaseComparison({ group }: { group: MeasurementGroup }) {
+export function CaseComparison({
+  group,
+  fromReport = false,
+}: {
+  group: MeasurementGroup;
+  fromReport?: boolean;
+}) {
   const modal = useRef<HTMLDialogElement>(null);
   const [example, setExample] = useState<'version' | 'resolution' | 'method'>('version');
   const [trial, setTrial] = useState<MeasurementGroup | 'loading' | 'error'>();
@@ -241,7 +247,7 @@ export function CaseComparison({ group }: { group: MeasurementGroup }) {
     <>
       <button
         type="button"
-        className="case-explore"
+        className={fromReport ? 'cons-versions' : 'case-explore'}
         aria-haspopup="dialog"
         onClick={() => {
           setExample('version');
@@ -249,7 +255,7 @@ export function CaseComparison({ group }: { group: MeasurementGroup }) {
         }}
       >
         <GitCompare size={15} aria-hidden />
-        切换案例
+        {fromReport ? '对照 v1 与 v7' : '切换案例'}
         <ArrowRight size={14} aria-hidden />
       </button>
       {createPortal(

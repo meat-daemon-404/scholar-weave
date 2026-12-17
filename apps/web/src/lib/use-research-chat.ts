@@ -1267,6 +1267,15 @@ export function useResearchChat() {
     llmConfig.mode === 'byok'
       ? Boolean(llmConfig.apiKey.trim())
       : llmConfig.mode === 'auto' && serverLlm.ready;
+  // A standalone example is a preview, not a new conversation. Keep the
+  // unsent question and attachments; never discard adjacent chat turns.
+  const preview = turns.length === 1 && turns[0]?.check?.demo && turns[0].check.explicit;
+  const dismissExample = preview
+    ? () => {
+        const example = turns[0];
+        setTurns((current) => (current.length === 1 && current[0] === example ? [] : current));
+      }
+    : undefined;
   function reset() {
     handleStopGeneration();
     setTurns([]);
@@ -1287,6 +1296,7 @@ export function useResearchChat() {
     sendGoal,
     recheck,
     inspect,
+    dismissExample,
     stop: handleStopGeneration,
     reset,
     online,
