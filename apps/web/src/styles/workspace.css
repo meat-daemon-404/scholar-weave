@@ -668,6 +668,23 @@
   flex: 1;
   min-width: 0;
 }
+.import-notice[data-local='true'] {
+  padding: 4px 5px 4px 10px;
+  min-width: 0;
+}
+.import-notice[data-local='true'] > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.import-notice[data-local='true'] button {
+  flex: none;
+  min-height: 36px;
+  padding-inline: 9px;
+  border-radius: 8px;
+  background: var(--card);
+  font-weight: 600;
+}
 .import-receipt {
   padding: 0 2px 0 10px;
   gap: 5px;

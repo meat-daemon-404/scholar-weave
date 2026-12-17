@@ -89,7 +89,7 @@ export function ImportNotice({ upload, chooseFiles }: ImportNoticeProps) {
     );
   const progress = importing && busyMsg.match(/(?:第|OCR) (\d+) \/ (\d+) (?:页|·)/);
   return (
-    <div role="status" className="import-notice">
+    <div role="status" className="import-notice" data-local={!!upload.localPdf}>
       {importing && <LoaderCircle className="animate-spin" size={15} />}
       <span>
         {busyMsg}
@@ -101,6 +101,11 @@ export function ImportNotice({ upload, chooseFiles }: ImportNoticeProps) {
           />
         )}
       </span>
+      {upload.localPdf?.cancel && (
+        <button type="button" aria-label="取消本地 PDF 导入" onClick={upload.localPdf.cancel}>
+          取消
+        </button>
+      )}
       {upload.original?.cancel && (
         <button type="button" aria-label="取消载入文献" onClick={upload.original.cancel}>
           <X size={16} />

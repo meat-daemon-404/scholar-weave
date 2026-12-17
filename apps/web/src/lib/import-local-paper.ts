@@ -2,19 +2,27 @@ import { getGraphPaperMetadata, parseArxivId } from '@scholarweave/research-engi
 import { parsePdfInWorker } from './research-worker-client';
 import type { LibraryContextValue } from './workspace-store';
 
+export type PendingPdf = { signal: AbortSignal; startSaving: () => void };
+
 /** All three file pickers use the same identity, page limits, and binary retention. */
 export async function importLocalPaper(
   file: File,
   addPaper: LibraryContextValue['addPaper'],
   onProgress: (message: string) => void,
+  pending?: PendingPdf,
 ) {
-  const parsed = await parsePdfInWorker(await file.arrayBuffer(), {
+  const bytes = await file.arrayBuffer();
+  pending?.signal.throwIfAborted();
+  const parsed = await parsePdfInWorker(bytes, {
     label: file.name,
     maxPages: 600,
     enableOcr: true,
     deferSparseOcr: true,
     onProgress,
   });
+  // The worker is shared with other documents. Discard an abandoned
+  // result rather than terminating the worker or writing a library row.
+  pending?.signal.throwIfAborted();
   const cleanTitle = file.name.replace(/\.pdf$/i, '');
   const header = parsed.fullText
     .split('\f', 1)[0]
@@ -33,6 +41,7 @@ export async function importLocalPaper(
     metadata.abstract || metadata.authors.length || /^(?:title|标题)\s*[:：]/im.test(header ?? '')
       ? metadata.title.trim() || cleanTitle
       : cleanTitle;
+  pending?.startSaving();
   const result = await addPaper(
     {
       id:

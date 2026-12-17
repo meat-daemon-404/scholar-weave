@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BookOpen,
   FileUp,
+  X,
   ScanSearch,
   BookOpenText,
   ChartColumn,
@@ -256,7 +257,12 @@ export function Welcome({
                   </div>
                 </div>
                 <div className="case-actions">
-                  {showSources ? (
+                  {upload.localPdf ? (
+                    <div className="case-import" role="status">
+                      <strong>{upload.localPdf.cancel ? '正在解析 PDF' : '正在入库'}</strong>
+                      <span title={upload.localPdf.name}>{upload.localPdf.name}</span>
+                    </div>
+                  ) : showSources ? (
                     <button
                       id="home-cover-link"
                       className="cover-link"
@@ -282,11 +288,20 @@ export function Welcome({
                     type="button"
                     id="home-case-upload"
                     className="case-upload"
-                    onClick={attach}
-                    disabled={upload.importing}
+                    onClick={upload.localPdf?.cancel ?? attach}
+                    disabled={upload.importing && !upload.localPdf?.cancel}
                   >
-                    <FileUp size={16} />
-                    导入我的论文
+                    {upload.localPdf?.cancel ? (
+                      <>
+                        <X size={16} />
+                        取消导入
+                      </>
+                    ) : (
+                      <>
+                        <FileUp size={16} />
+                        导入我的论文
+                      </>
+                    )}
                   </button>
                 </div>
                 {showSources && <CaseComparison group={showSources} />}
@@ -381,7 +396,8 @@ export function Welcome({
                     aria-label="打开 PDF，载入 v7 原件并定位摘要"
                     title="从 arXiv 载入 v7 原件，定位第 1 页"
                   >
-                    {upload.importing ? '载入中' : '打开 PDF'} <ArrowUpRight size={14} />
+                    {upload.importing && upload.original ? '载入中' : '打开 PDF'}{' '}
+                    <ArrowUpRight size={14} />
                   </button>
                 )}
               </div>

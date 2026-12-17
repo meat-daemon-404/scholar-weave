@@ -211,3 +211,59 @@ test('文献与版本：损坏文件不打断队列，按原顺序说明部分�
   await expect(field).toBeFocused();
   await expect(page.locator('.ingest-item')).toHaveCount(3);
 });
+
+test('cancel a local PDF before saving, retry with the keyboard and keep the replacement report', async ({
+  page,
+  isMobile,
+}) => {
+  if (isMobile) await page.setViewportSize({ width: 568, height: 320 });
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function (this: File) {
+      if (!this.name.startsWith('Pending')) return read.call(this);
+      return new Promise<ArrayBuffer>((resolve, reject) => {
+        window.addEventListener('resume-local-pdf', () => read.call(this).then(resolve, reject), {
+          once: true,
+        });
+      });
+    };
+  });
+  const trigger = page.getByRole('button', { name: '导入我的论文', exact: true });
+  const cancel = page.getByRole('button', { name: '取消导入', exact: true });
+  const prompt = page.getByLabel('输入科研目标或问题');
+  await prompt.fill('保留未发送的问题');
+  async function choose(title: string, value: number) {
+    const chooser = page.waitForEvent('filechooser');
+    await trigger.press('Enter');
+    await (
+      await chooser
+    ).setFiles(
+      fixture(title, [
+        ['Abstract', 'Model A accuracy was ' + value + '%.'],
+        ['Results', 'Model A accuracy was 84%.'],
+      ]),
+    );
+  }
+  await choose('Pending experiment', 63);
+  await expect(cancel).toBeFocused();
+  await expect(cancel).toBeInViewport({ ratio: 0.99 });
+  await cancel.press('Enter');
+  await expect(trigger).toBeFocused();
+  await expect(
+    page.getByText('已取消导入，未写入文献库。', { exact: true }).first(),
+  ).toBeAttached();
+  await choose('Replacement experiment', 71);
+  const scan = page.getByRole('button', { name: /论文矛盾检测/ }).first();
+  await expect(scan).toBeFocused();
+  await page.evaluate(() => window.dispatchEvent(new Event('resume-local-pdf')));
+  await scan.press('Enter');
+  const report = page.locator('.consistency').last();
+  await expect(report).toBeFocused();
+  await expect(report).toContainText('71%');
+  await expect(report).toContainText('84%');
+  await expect(report).not.toContainText('63%');
+  await expect(prompt).toHaveValue('保留未发送的问题');
+  await page.reload();
+  await expect(page.getByText(/Replacement experiment/).first()).toBeAttached();
+  await expect(page.getByRole('button', { name: '切换当前论文' })).toHaveCount(0);
+});

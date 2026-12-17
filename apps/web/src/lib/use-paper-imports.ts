@@ -6,7 +6,7 @@ import {
   type WorkspacePaper,
   type CitationTarget,
 } from './workspace-store';
-import { importLocalPaper } from './import-local-paper';
+import { importLocalPaper, type PendingPdf } from './import-local-paper';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 
 export type CsvAttachment = { name: string; content: string };
@@ -43,6 +43,7 @@ export function usePaperImports(
   const { papers, addPaper, removePaper, setActivePaperId } = useLibrary();
   const { setStudioTab, setActiveCitationTarget, setComparison } = useStudioUi();
   const [importing, setImporting] = useState(false);
+  const [localPdf, setLocalPdf] = useState<{ name: string; cancel?: () => void }>();
   const [original, setOriginal] = useState<{
     id: string;
     phase: 'fetch' | 'parse' | 'save' | 'failed' | 'cancelled';
@@ -67,16 +68,43 @@ export function usePaperImports(
     setBatch(undefined);
     const files = Array.from(fileList);
     setImporting(true);
+    // Only an uncommitted single PDF is cancellable. A batch may already
+    // have saved some files, so never present it as an atomic operation.
+    const name = files[0]?.name ?? '';
+    const controller =
+      files.length === 1 && /\.pdf$/i.test(name) ? new AbortController() : undefined;
+    let saving = false;
+    function startSaving() {
+      saving = true;
+      setLocalPdf({ name });
+      setBusyMsg('正在保存到文献库…');
+    }
+    if (controller) {
+      setLocalPdf({
+        name,
+        cancel: () => {
+          if (saving || controller.signal.aborted) return;
+          controller.abort();
+          setLocalPdf(undefined);
+          setImporting(false);
+          setBusyMsg('已取消导入，未写入文献库。');
+        },
+      });
+    }
     try {
-      await importFiles(files);
+      await importFiles(files, controller && { signal: controller.signal, startSaving });
     } catch (e) {
-      setBusyMsg(e instanceof Error ? e.message : '读取文件失败，请重试');
+      if (!controller?.signal.aborted)
+        setBusyMsg(e instanceof Error ? e.message : '读取文件失败，请重试');
     } finally {
-      setImporting(false);
+      if (!controller?.signal.aborted) {
+        setLocalPdf(undefined);
+        setImporting(false);
+      }
     }
   }
 
-  async function importFiles(fileList: File[]) {
+  async function importFiles(fileList: File[], pending?: PendingPdf) {
     setLastDup(null);
     const results: ImportRow[] = [];
     const multiple = fileList.length > 1;
@@ -89,6 +117,7 @@ export function usePaperImports(
         continue;
       }
       function progress(message: string) {
+        if (pending?.signal.aborted) return;
         setBusyMsg(
           multiple
             ? `文件 ${index + 1} / ${fileList.length} · ${message.replace(name, csv ? '表格' : 'PDF')}`
@@ -117,6 +146,7 @@ export function usePaperImports(
           file,
           addPaper,
           progress,
+          pending,
         );
         if (duplicate) {
           setLastDup({ newPaperId: paper.id, newPaperTitle: paper.title, match: duplicate });
@@ -134,6 +164,7 @@ export function usePaperImports(
           setBusyMsg(message);
         }
       } catch (err) {
+        if (pending?.signal.aborted) return;
         const detail = err instanceof Error ? err.message : String(err);
         results.push({ name, result: '失败', detail });
         if (!multiple) setBusyMsg(`${name} ${csv ? '读取' : '导入'}失败：${detail}`);
@@ -236,6 +267,7 @@ export function usePaperImports(
       : null;
   return {
     importing,
+    localPdf,
     original,
     busyMsg,
     batch,

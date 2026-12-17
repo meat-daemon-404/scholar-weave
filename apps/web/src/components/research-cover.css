@@ -659,6 +659,29 @@
   color: #d8ebff;
   padding-inline: 8px;
 }
+.case-import {
+  display: grid;
+  width: clamp(132px, 26cqi, 222px);
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: #d4e4ff;
+}
+.case-import strong {
+  color: #9de9ff;
+  font-size: 14px;
+}
+.case-import span {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.case-actions .case-import + .case-upload {
+  background: #ffffff12;
+  border: 1px solid #bad7ff66;
+  padding-inline: 10px;
+  color: white;
+}
 .case-upload:hover {
   background-color: #ffffff17;
 }
