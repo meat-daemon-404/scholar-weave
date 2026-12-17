@@ -183,3 +183,103 @@ test('each preview tile shows its page and opens the corresponding PDF original'
     page.getByRole('region', { name: 'PDF 原件第 ' + pageNumber + ' 页' }),
   ).toBeVisible();
 });
+
+test('enlarged text never splits a score or overlays the question on the evidence', async ({
+  page,
+  isMobile,
+}) => {
+  const widths = isMobile
+    ? ([
+        [320, 568],
+        [568, 320],
+      ] as const)
+    : ([
+        [681, 375],
+        [1366, 768],
+      ] as const);
+  await page.goto('/');
+  const hero = page.locator('.case-study');
+  const upload = button(page, '导入我的论文');
+  for (const [width, height] of widths) {
+    await page.setViewportSize({ width, height });
+    for (const scale of [1.25, 1.5, 2]) {
+      for (let i = 0; i < 3; i++) {
+        if (i) await button(page, '下一条证据').click();
+        const issues = await hero.evaluate((el, factor) => {
+          // Text-only zoom: unlike viewport zoom, this keeps the columns fixed.
+          const targets = Array.from(
+            el.querySelectorAll<HTMLElement>(
+              'h1,button,.case-context,.case-source,cite,.case-values span,.case-values strong',
+            ),
+          );
+          targets.forEach((t) => t.style.removeProperty('font-size'));
+          const sizes = targets.map((t) => parseFloat(getComputedStyle(t).fontSize));
+          targets.forEach((t, n) => (t.style.fontSize = sizes[n]! * factor + 'px'));
+          const bounds = el.getBoundingClientRect();
+          const problems: string[] = [];
+          const ranges = (selector: string) => {
+            const rects: DOMRect[] = [];
+            for (const item of el.querySelectorAll(selector)) {
+              const range = document.createRange();
+              range.selectNodeContents(item);
+              const lines = Array.from(range.getClientRects()).filter((r) => r.width > 1);
+              rects.push(...lines);
+              if (
+                selector === '.case-values strong' &&
+                !item.querySelector('small') &&
+                lines.length !== 1
+              )
+                problems.push('split score ' + item.textContent);
+              if (
+                lines.some(
+                  (r) =>
+                    r.left < bounds.left - 1 ||
+                    r.right > bounds.right + 1 ||
+                    r.bottom > bounds.bottom + 1,
+                )
+              )
+                problems.push('clipped ' + item.textContent);
+            }
+            return rects;
+          };
+          const scores = ranges('.case-values strong');
+          const copy = [
+            ...ranges('h1'),
+            ...ranges('.case-context'),
+            ...ranges('.case-actions button'),
+          ];
+          for (const a of scores)
+            if (
+              copy.some(
+                (b) =>
+                  a.left < b.right - 1 &&
+                  a.right > b.left + 1 &&
+                  a.top < b.bottom - 1 &&
+                  a.bottom > b.top + 1,
+              )
+            )
+              problems.push('score covered');
+          for (const item of el.querySelectorAll('.case-actions button')) {
+            if (item.scrollWidth > item.clientWidth + 1) problems.push('button overflow');
+            const text = Array.from(item.childNodes).find(
+              (n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim(),
+            );
+            if (text) {
+              const range = document.createRange();
+              range.selectNodeContents(text);
+              if (range.getClientRects().length > 1) problems.push('wrapped action');
+            }
+          }
+          return problems;
+        }, scale);
+        expect(issues, width + 'px at ' + scale + 'x, example ' + i).toEqual([]);
+        await upload.focus();
+        await expect(upload, width + 'px at ' + scale + 'x, example ' + i).toBeInViewport({
+          ratio: 1,
+        });
+      }
+      await button(page, '下一条证据').click();
+      await expect(hero.locator('strong')).toHaveText(['41.8', '41.0']);
+    }
+  }
+});
