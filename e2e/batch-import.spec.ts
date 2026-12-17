@@ -154,3 +154,60 @@ test('reject empty CSV without replacing a good attachment, including within one
   if (isMobile) await shelf.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(page.getByLabel('移除 CSV 附件')).toContainText('valid.csv');
 });
+
+test('文献与版本：损坏文件不打断队列，按原顺序说明部分成功并能重选', async ({ page }) => {
+  await page.getByRole('button', { name: '文献与版本', exact: true }).first().click();
+  const field = page.getByLabel('上传本地 PDF');
+  const bad = {
+    name: '损坏' + 'experiment'.repeat(13) + '.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('broken'),
+  };
+  const unsupported = { name: 'data.csv', mimeType: 'text/csv', buffer: Buffer.from('x,y') };
+  const first = fixture('First', [['A measurement on the initial day of the experiment.']]);
+  const last = fixture('Last', [['An independent conclusion about translation quality.']]);
+  await field.focus();
+  await field.setInputFiles([first, bad, unsupported, last]);
+  const details = page.getByRole('button', { name: '查看导入明细' });
+  await expect(details).toBeFocused();
+  await expect(details).toBeInViewport({ ratio: 1 });
+  await expect(
+    page.getByRole('status').filter({ hasText: '入库 2 · 失败 1 · 跳过 1' }),
+  ).toBeVisible();
+  await expect(page.locator('.ingest-item')).toHaveCount(2);
+  await details.press('Enter');
+  const dialog = page.getByRole('dialog', { name: '导入明细' });
+  const rows = dialog.getByRole('listitem');
+  await expect(rows).toHaveCount(4);
+  await expect(rows.locator('strong')).toHaveText([
+    first.name,
+    bad.name,
+    unsupported.name,
+    last.name,
+  ]);
+  await expect(rows.nth(1)).toContainText('无法解析 PDF');
+  await expect(rows.nth(2)).toContainText('只支持 PDF');
+  await expect(rows.last()).toContainText('已入库');
+  await page.keyboard.press('Escape');
+  await expect(details).toBeFocused();
+  await details.click();
+  const chooser = page.waitForEvent('filechooser');
+  await dialog.getByRole('button', { name: '重新选择文件' }).click();
+  await (await chooser).setFiles([bad]);
+  await expect(page.getByRole('status').filter({ hasText: 'PDF 解析失败' })).toBeVisible();
+  await expect(details).toBeFocused();
+  await details.press('Enter');
+  const retry = page.waitForEvent('filechooser');
+  await dialog.getByRole('button', { name: '重新选择文件' }).click();
+  await (await retry).setFiles(fixture('Recovered', [['A third, unrelated study.']]));
+  await expect(page.getByRole('status').filter({ hasText: '已入库 · 1 页' })).toBeVisible();
+  await expect(details).toBeFocused();
+  await details.press('Enter');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Recovered');
+  await expect(dialog.getByRole('button', { name: '重新选择文件' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '关闭导入提示' }).click();
+  await expect(field).toBeFocused();
+  await expect(page.locator('.ingest-item')).toHaveCount(3);
+});

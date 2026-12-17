@@ -10,13 +10,30 @@ import { importLocalPaper } from './import-local-paper';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 
 export type CsvAttachment = { name: string; content: string };
-type ImportRow = {
+export type ImportRow = {
   name: string;
   result: '已入库' | '已附加' | '已替换' | '失败' | '跳过';
   detail: string;
   warning?: boolean;
 };
 export type PaperImports = ReturnType<typeof usePaperImports>;
+
+export function importSummary(results: ImportRow[]) {
+  const failed = results.filter((r) => r.result === '失败').length;
+  const skipped = results.filter((r) => r.result === '跳过').length;
+  const papers = results.filter((r) => r.result === '已入库').length;
+  const warnings = results.filter((r) => r.warning).length;
+
+  return [
+    papers && '入库 ' + papers,
+    results.some((r) => r.result === '已附加') && '附表 1',
+    failed && '失败 ' + failed,
+    skipped && '跳过 ' + skipped,
+    warnings && '提醒 ' + warnings,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
 
 // One queue for the shelf, the question composer and drops, even when a drawer closes.
 export function usePaperImports(
@@ -127,22 +144,8 @@ export function usePaperImports(
       setBatch(results);
     }
     if (multiple) {
-      const failed = results.filter((r) => r.result === '失败').length;
-      const skipped = results.filter((r) => r.result === '跳过').length;
-      const papers = results.filter((r) => r.result === '已入库').length;
-      const warnings = results.filter((r) => r.warning).length;
       setBatch(results);
-      setBusyMsg(
-        [
-          papers && '入库 ' + papers,
-          attached && '附表 1',
-          failed && '失败 ' + failed,
-          skipped && '跳过 ' + skipped,
-          warnings && '提醒 ' + warnings,
-        ]
-          .filter(Boolean)
-          .join(' · '),
-      );
+      setBusyMsg(importSummary(results));
     }
   }
 

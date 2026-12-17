@@ -187,6 +187,13 @@
     min-height: 36px;
   }
 }
+.ingest-import .batch-receipt button {
+  min-height: 40px;
+}
+.ingest-import .batch-receipt > span {
+  text-wrap: balance;
+  word-break: keep-all;
+}
 .ingest-status,
 .ingest-preview {
   color: var(--ink-2);
@@ -194,6 +201,7 @@
   line-height: 1.7;
 }
 .ingest-status {
+  overflow-wrap: anywhere;
   padding: 10px 14px;
   border-radius: 10px;
   background: var(--surface-1);

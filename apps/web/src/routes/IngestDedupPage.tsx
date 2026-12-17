@@ -25,6 +25,8 @@ import {
   type DuplicateMatch,
 } from '@scholarweave/research-engine';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
+import { BatchReceipt } from '../components/BatchReceipt';
+import { importSummary, type ImportRow } from '../lib/use-paper-imports';
 import { importLocalPaper } from '../lib/import-local-paper';
 import { loadPdfBinary, loadPaperPages, type PaperColdPages } from '../lib/pdf-idb';
 import { parsePdfBuffer } from '../lib/pdf-parser';
@@ -108,7 +110,13 @@ export function IngestDedupPage({
       setComparison(undefined);
     });
   }, [comparison, setComparison]);
-  const [uploadStatus, setUploadStatus] = useState('');
+  const [uploadStatus, setStatus] = useState('');
+  const [batch, setBatch] = useState<ImportRow[]>();
+  const picker = useRef<HTMLInputElement>(null);
+  function setUploadStatus(message: string) {
+    setBatch(undefined);
+    setStatus(message);
+  }
   const [scanFeedback, setScanFeedback] = useState<ScanFeedback | null>(null);
   const [filter, setFilter] = useState('');
   const librarySearch = useRef<HTMLInputElement>(null);
@@ -260,56 +268,87 @@ export function IngestDedupPage({
 
   async function handlePdfUpload(fileList: FileList | null) {
     if (isParsing || !fileList || fileList.length === 0) return;
-    const files = Array.from(fileList).filter(
-      (f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name),
-    );
-    if (!files.length) {
-      setUploadStatus('这里只支持 PDF 文件。CSV 文件请从制图页导入。');
-      return;
-    }
+    const files = Array.from(fileList);
+    const results: ImportRow[] = [];
+    let receipt = '';
+    setBatch(undefined);
     setIsParsing(true);
     setLastDuplicate(null);
-
+    setParsedPreview(null);
     try {
-      for (const file of files) {
-        setUploadStatus(`正在读取 ${file.name}…`);
-        const { paper, duplicate, parsed, notice } = await importLocalPaper(
-          file,
-          addPaper,
-          setUploadStatus,
-        );
-        setFilter('');
-        if (duplicate) {
-          setLastDuplicate({
-            newPaperId: paper.id,
-            newPaperTitle: paper.title,
-            match: duplicate,
+      // A rejected file is a row in the receipt, not the end of the queue.
+      for (const [index, file] of files.entries()) {
+        const name = file.name;
+        if (file.type !== 'application/pdf' && !/\.pdf$/i.test(name)) {
+          results.push({
+            name,
+            result: '跳过',
+            detail: '这里只支持 PDF 文件。CSV 文件请从制图页导入。',
           });
-          setPaperAId(duplicate.existingId);
-          setPaperBId(paper.id);
+          continue;
         }
+        const progress = (message: string) =>
+          setStatus(
+            files.length > 1
+              ? '文件 ' + (index + 1) + ' / ' + files.length + ' · ' + message.replace(name, 'PDF')
+              : message,
+          );
+        progress('正在读取 ' + name + '…');
+        try {
+          const { paper, duplicate, parsed, notice } = await importLocalPaper(
+            file,
+            addPaper,
+            progress,
+          );
+          setFilter('');
+          if (duplicate) {
+            setLastDuplicate({
+              newPaperId: paper.id,
+              newPaperTitle: paper.title,
+              match: duplicate,
+            });
+            setPaperAId(duplicate.existingId);
+            setPaperBId(paper.id);
+          }
 
-        setParsedPreview({
-          paperId: paper.id,
-          title: paper.title,
-          pageCount: parsed.numPages,
-          mathLines: parsed.mathLines,
-          ocrPagesRun: parsed.ocrPagesRun,
-          chunksCount: paper.chunks.length,
-          outlineCount: paper.outline.length,
-          captionsCount: paper.captions.length,
-          sampleText: parsed.pages
-            .slice(0, 3)
-            .map((p) => `[第 ${p.num} 页]\n${p.text.slice(0, 480)}`)
-            .join('\n\n'),
-        });
+          setParsedPreview({
+            paperId: paper.id,
+            title: paper.title,
+            pageCount: parsed.numPages,
+            mathLines: parsed.mathLines,
+            ocrPagesRun: parsed.ocrPagesRun,
+            chunksCount: paper.chunks.length,
+            outlineCount: paper.outline.length,
+            captionsCount: paper.captions.length,
+            sampleText: parsed.pages
+              .slice(0, 3)
+              .map((p) => `[第 ${p.num} 页]\n${p.text.slice(0, 480)}`)
+              .join('\n\n'),
+          });
 
-        setUploadStatus(
-          `已入库「${paper.title}」：共 ${parsed.numPages} 页 · 分层切片 ${paper.chunks.length} 块 · 目录 ${paper.outline.length} 项 · 公式行 ${parsed.mathLines}${parsed.ocrPagesRun ? ` · 本地 OCR ${parsed.ocrPagesRun} 页` : ''}${notice}`,
-        );
+          // Keep the last successful preview and surface OCR limitations even
+          // when the detailed metadata lives behind the receipt.
+          receipt =
+            '已入库 · ' + parsed.numPages + ' 页' + notice + (duplicate ? ' · 疑似重复文献' : '');
+          results.push({
+            name,
+            result: '已入库',
+            detail:
+              `「${paper.title}」：共 ${parsed.numPages} 页 · 分层切片 ${paper.chunks.length} 块 · 目录 ${paper.outline.length} 项 · 公式行 ${parsed.mathLines}${parsed.ocrPagesRun ? ` · 本地 OCR ${parsed.ocrPagesRun} 页` : ''}${notice}` +
+              (duplicate ? ' · 疑似重复文献' : ''),
+            warning: !!(notice || duplicate),
+          });
+        } catch (err) {
+          results.push({
+            name,
+            result: '失败',
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
-    } catch (err) {
-      setUploadStatus(`导入失败：${err instanceof Error ? err.message : String(err)}`);
+      const single = results.length === 1 ? results[0] : undefined;
+      setStatus(single ? receipt || single.detail : importSummary(results));
+      setBatch(results);
     } finally {
       setIsParsing(false);
     }
@@ -457,6 +496,7 @@ export function IngestDedupPage({
                 </span>
                 <input
                   type="file"
+                  ref={picker}
                   aria-label="上传本地 PDF"
                   accept=".pdf,application/pdf"
                   multiple
@@ -505,10 +545,20 @@ export function IngestDedupPage({
                 </div>
               </div>
             </div>
-            {uploadStatus && (
-              <p role="status" className="ingest-status">
-                {uploadStatus}
-              </p>
+            {batch ? (
+              <BatchReceipt
+                batch={batch}
+                busyMsg={uploadStatus}
+                pdfOnly
+                chooseFiles={() => picker.current?.click()}
+                dismiss={() => setUploadStatus('')}
+              />
+            ) : (
+              uploadStatus && (
+                <p role="status" className="ingest-status">
+                  {uploadStatus}
+                </p>
+              )
             )}
 
             {lastDuplicate && (
