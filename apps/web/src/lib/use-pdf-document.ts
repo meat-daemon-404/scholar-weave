@@ -2,9 +2,7 @@ import { useEffect, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { loadPdfBinary } from './pdf-idb';
 
-export type PdfSource = { doc: PDFDocumentProxy } | { error: string } | null;
-export const pdfFallback = (err: unknown) =>
-  'PDF 渲染降级为文本版面：' + (err instanceof Error ? err.message : String(err));
+type PdfSource = { doc: PDFDocumentProxy } | { error: 'missing' | 'open' };
 
 export async function openLocalPdf(paperId: string, signal: AbortSignal) {
   const buf = await loadPdfBinary(paperId);
@@ -36,21 +34,20 @@ export async function openLocalPdf(paperId: string, signal: AbortSignal) {
 
 // The reader is keyed by paper. Keep one document alive across page turns,
 // bilingual reading and visual zoom. A real page is rendered only on demand.
-export function usePdfDocument(paperId: string | null) {
-  const [source, setSource] = useState<PdfSource>(null);
+export function usePdfDocument(paperId: string | null, attempt: number) {
+  const [result, setResult] = useState<{ attempt: number; source: PdfSource } | null>(null);
   useEffect(() => {
     if (!paperId) return;
     const controller = new AbortController();
     const { signal } = controller;
     void openLocalPdf(paperId, signal)
       .then((doc) => {
-        if (!signal.aborted)
-          setSource(doc ? { doc } : { error: '本地原件缓存不存在，已切换为结构化版面文本视图。' });
+        if (!signal.aborted) setResult({ attempt, source: doc ? { doc } : { error: 'missing' } });
       })
-      .catch((error) => {
-        if (!signal.aborted) setSource({ error: pdfFallback(error) });
+      .catch(() => {
+        if (!signal.aborted) setResult({ attempt, source: { error: 'open' } });
       });
     return () => controller.abort();
-  }, [paperId]);
-  return source;
+  }, [paperId, attempt]);
+  return result?.attempt === attempt ? result.source : null;
 }

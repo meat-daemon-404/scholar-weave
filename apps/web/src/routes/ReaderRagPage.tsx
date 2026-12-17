@@ -57,6 +57,7 @@ import {
 } from '../lib/academic-translation';
 import { loadPaperPages } from '../lib/pdf-idb';
 import { literalSpan, originalLines, referenceHit } from '../lib/pdf-focus';
+import { PdfRecovery } from '../components/PdfRecovery';
 import { PdfOriginal } from '../components/PdfOriginal';
 import { usePdfDocument } from '../lib/use-pdf-document';
 import {
@@ -149,7 +150,7 @@ function textOrigin(paper: WorkspacePaper, page?: PdfPage) {
     return paper.source === 'arxiv' ? 'arXiv 摘要 · 非原件' : '导入文本 · 非原件';
   if (page?.ocrStatus === 'recognized') return 'OCR 识别文本 · 请对照原件';
   if (page?.ocrStatus === 'failed') return 'OCR 识别失败 · 可在文献与版本中重试';
-  if (page?.ocrStatus === 'pending') return '等待补充识别 · 可先核对原件';
+  if (page?.ocrStatus === 'pending') return '等待补充识别';
   if (page?.ocrStatus === 'blank') return '空白页 · 已跳过识别';
   if (page?.ocrStatus === 'low-quality') return 'OCR 质量较低 · 草稿仅供人工核对';
   if (page?.ocrStatus === 'empty') return 'OCR 未检测到文字';
@@ -247,7 +248,16 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
   const [translating, setTranslating] = useState<number[]>([]);
   const [wholeDocument, setWholeDocument] = useState(false);
 
-  const pdfSource = usePdfDocument(activePaper.hasBinary ? activePaper.id : null);
+  const [pdfAttempt, setPdfAttempt] = useState(0);
+  const [failedPage, setFailedPage] = useState<number | null>(null);
+  const pdfSource = usePdfDocument(activePaper.hasBinary ? activePaper.id : null, pdfAttempt);
+  const pdfProblem =
+    pdfSource && 'error' in pdfSource
+      ? pdfSource.error
+      : failedPage === currentPage
+        ? 'page'
+        : null;
+  const pdfDoc = pdfSource && 'doc' in pdfSource ? pdfSource.doc : null;
   const evidenceRef = useRef<HTMLDivElement | null>(null);
   const paperTextRef = useRef<HTMLDivElement | null>(null);
   // Browsing the transcription must not move the citation or its PDF highlight.
@@ -467,8 +477,15 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
     if (evidence.local) region.closest('.reader-view')?.scrollIntoView?.({ block: 'start' });
     else region.scrollIntoView?.({ block: 'nearest' });
     if (!lines || !hit || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(centreLine);
+    const observer = new ResizeObserver(() => {
+      centreLine();
+      // A recovered page can replace a short warning with a much taller
+      // canvas. Follow only the active citation, not someone reading elsewhere.
+      if (!evidence.local && document.activeElement === hit)
+        region.scrollIntoView?.({ block: 'nearest' });
+    });
     observer.observe(lines);
+    observer.observe(region);
     return () => observer.disconnect();
   }, [currentPage, evidence, viewMode]);
 
@@ -933,6 +950,17 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
       <ReaderChapters compact {...navigation} />
     ) : null;
   const showLocation = revealing || !!currentPageObj?.ocrStatus;
+  // PDF.js opens asynchronously. Reserve the row's keyboard stop during
+  // loading, then withdraw original-only actions if the document fails.
+  const canLocate = activePaper.hasBinary && !pdfProblem && !currentPageObj?.ocrStatus;
+
+  function retryOriginal() {
+    setFailedPage(null);
+    if (pdfProblem !== 'page') setPdfAttempt((value) => value + 1);
+    const anchor = paperTextRef.current?.querySelector<HTMLElement>('[aria-current="location"]');
+    (anchor ?? evidenceRef.current)?.focus({ preventScroll: true });
+  }
+
   const fullScan =
     activePaper.hasBinary &&
     onScan &&
@@ -941,13 +969,13 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
       <button
         type="button"
         className="reader-scan"
-        title="使用当前原件进行本地检测，扫描页只供人工核对"
+        title="使用已提取文本进行本地检测，扫描页只供人工核对"
         onClick={() => {
           const result = checkPaper(activePaper);
           if (result) onScan(result);
         }}
       >
-        核对全文 · {activePaper.pageCount} 页
+        {pdfProblem ? '核对文本' : '核对全文'} · {activePaper.pageCount} 页
       </button>
     ) : null;
   const pageControls = (
@@ -994,7 +1022,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
           <ChevronRight size={17} aria-hidden />
         </button>
       </div>
-      {activePaper.hasBinary && (
+      {activePaper.hasBinary && !pdfProblem && (
         <div
           role="group"
           aria-label="PDF 缩放"
@@ -1014,6 +1042,13 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
         </div>
       )}
     </div>
+  );
+  const pdfControls = (
+    <>
+      {pageControls}
+      {compactChapters}
+      {!showLocation && fullScan}
+    </>
   );
   return (
     <div
@@ -1083,7 +1118,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
             </button>
           )}
           <div className="sw-segmented">
-            {activePaper.hasBinary && (
+            {activePaper.hasBinary && !pdfProblem && (
               <button
                 type="button"
                 aria-label="阅读提取正文"
@@ -1113,16 +1148,24 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
             <button
               type="button"
               data-active={
-                viewMode === 'document' && (!activePaper.hasBinary || !textFirst || !!evidence)
+                viewMode === 'document' &&
+                (!activePaper.hasBinary || !!pdfProblem || !textFirst || !!evidence)
               }
-              aria-label={activePaper.hasBinary ? '原件与行级高亮' : '原文与行级高亮'}
+              aria-label={
+                pdfProblem
+                  ? '提取文本'
+                  : activePaper.hasBinary
+                    ? '原件与行级高亮'
+                    : '原文与行级高亮'
+              }
               aria-pressed={
-                viewMode === 'document' && (!activePaper.hasBinary || !textFirst || !!evidence)
+                viewMode === 'document' &&
+                (!activePaper.hasBinary || !!pdfProblem || !textFirst || !!evidence)
               }
               className="sw-segmented-btn"
               onClick={readSource}
             >
-              {activePaper.hasBinary ? '原件' : '原文'}
+              {pdfProblem ? '文本' : activePaper.hasBinary ? '原件' : '原文'}
             </button>
           </div>
           <ReaderType value={readingStyle} onChange={setReadingStyle} />
@@ -1215,7 +1258,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
           )}
           {!loadingPages && !availableTextPages && (
             <p role="status" className="m-0 text-xs text-ink-2">
-              未找到可读文本。可查看 PDF 原件或重新解析。
+              {pdfProblem ? '没有可用的提取文本。' : '未找到可读文本。可查看 PDF 原件或重新解析。'}
             </p>
           )}
           {viewMode === 'bilingual' ? (
@@ -1514,6 +1557,9 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                     )}
                     {showLocation && fullScan}
                   </div>
+                  {pdfProblem && (
+                    <PdfRecovery paper={activePaper} problem={pdfProblem} retry={retryOriginal} />
+                  )}
                   {currentPageObj?.ocrStatus === 'low-quality' && currentPageObj.ocrDraft && (
                     <details className="reader-ocr-draft">
                       <summary>查看低质量 OCR 草稿 · 未纳入检索</summary>
@@ -1535,22 +1581,18 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                       引用来自节选或摘要，请对照当前 PDF 复核。
                     </p>
                   )}
-                  {activePaper.hasBinary && (
+                  {pdfProblem && <div className="pdf-info">{pdfControls}</div>}
+                  {activePaper.hasBinary && !pdfProblem && (
                     <PdfOriginal
                       key={currentPage}
-                      source={pdfSource}
+                      doc={pdfDoc}
+                      onPageError={setFailedPage}
                       page={currentPage}
                       title={activePaper.title}
                       lines={sourceLines}
                       scale={pdfScale}
                       fullPage={!evidence}
-                      controls={
-                        <>
-                          {pageControls}
-                          {compactChapters}
-                          {!showLocation && fullScan}
-                        </>
-                      }
+                      controls={pdfControls}
                     />
                   )}
                   {currentPageObj && (
@@ -1560,7 +1602,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                       role="region"
                       aria-label={textOrigin(activePaper, currentPageObj)}
                     >
-                      {activePaper.hasBinary && !currentPageObj.ocrStatus && (
+                      {canLocate && (
                         <span hidden id={domId + '-line-help'}>
                           {lineHelp}
                         </span>
@@ -1589,9 +1631,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                             className="reader-line"
                           >
                             <span>
-                              {activePaper.hasBinary &&
-                              !currentPageObj.ocrStatus &&
-                              line.str.trim() ? (
+                              {canLocate && line.str.trim() ? (
                                 <button
                                   type="button"
                                   tabIndex={index === tabStop ? 0 : -1}

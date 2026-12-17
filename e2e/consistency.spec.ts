@@ -375,6 +375,97 @@ test('a deep original-page citation keeps its measured unit and returns to the s
   expect(requests).toEqual([]);
 });
 
+test('repair a missing local original at its citation only with the matching PDF', async ({
+  page,
+  isMobile,
+}) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 568 });
+  const requests: string[] = [];
+  await page.route('**/api/research/{agent,arxiv,models}/**', (r) => {
+    requests.push(r.request().method());
+    return r.abort();
+  });
+  await page.goto('/');
+  const make = (accuracy: string) =>
+    fixture('Same file', [
+      ['Measurements', 'Abstract', 'Model B accuracy was 84.12345%.'],
+      [
+        'Results',
+        ...Array.from(
+          { length: 24 },
+          (_, i) =>
+            'The experimental setup was recorded in section ' + String.fromCharCode(65 + i) + '.',
+        ),
+        'Model B accuracy was ' + accuracy + '%.',
+        ...Array.from(
+          { length: 4 },
+          (_, i) => 'A discussion is included in appendix ' + String.fromCharCode(65 + i) + '.',
+        ),
+      ],
+    ]);
+  const original = make('87.98765');
+  await page.locator('input[type=file]').first().setInputFiles(original);
+  await page.getByRole('button', { name: /论文矛盾检测/ }).click();
+  const card = page.getByRole('button', { name: /定位.*87.98765/ });
+  await expect(card).toBeVisible();
+  // Simulate a lost blob in this test's empty browser context. Keep metadata
+  // and the indexed text, as after a partial browser storage recovery.
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('scholar_weave_pdfs_v1');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction('binaries', 'readwrite');
+        const store = tx.objectStore('binaries');
+        const keys = store.getAllKeys();
+        keys.onsuccess = () => {
+          if (keys.result.length !== 1) tx.abort();
+          else store.delete(keys.result[0]!);
+        };
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? new Error('Expected one test PDF'));
+      });
+    } finally {
+      db.close();
+    }
+  });
+  await card.press('Enter');
+  const recovery = page.locator('.pdf-recovery');
+  const line = page.locator('.reader-line[aria-current=location]');
+  const restore = recovery.getByRole('button', { name: '补回原件' });
+  await expect(restore).toBeInViewport({ ratio: 1 });
+  await expect(line.locator('mark')).toHaveText('87.98765');
+  await expect(line.locator('mark')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.pdf-window,.reader-zoom,.reader-line button')).toHaveCount(0);
+  await recovery.getByRole('button', { name: '重试' }).click();
+  await expect(restore).toBeVisible();
+  const pick = async (file: typeof original) => {
+    const choosing = page.waitForEvent('filechooser');
+    await restore.press('Enter');
+    await (await choosing).setFiles(file);
+  };
+  await pick(make('97.98765'));
+  await expect(recovery).toContainText('文件与原件不一致');
+  await expect(restore).toBeFocused();
+  await expect(line.locator('mark')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.pdf-window')).toHaveCount(0);
+  await expect(line.locator('mark')).toHaveText('87.98765');
+  await pick({ ...original, name: 'renamed.pdf' });
+  await expect(page.locator('.pdf-window .pdf-line-mark')).toBeVisible();
+  await expect(page.getByRole('region', { name: /PDF 原件第 2 页/ })).toBeVisible();
+  await expect(recovery).toHaveCount(0);
+  await expect(line).toBeFocused();
+  await expect(line.locator('mark')).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await expect(card).toBeFocused();
+  await card.press('Enter');
+  await expect(page.locator('.pdf-window .pdf-line-mark')).toBeVisible();
+  expect(requests).toEqual([]);
+});
+
 test('show the first differing reading with its source page before opening the report', async ({
   page,
   isMobile,

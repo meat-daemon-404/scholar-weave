@@ -9,7 +9,6 @@ import {
 } from 'react';
 import type { PageViewport, PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
 import { BookOpen, Crosshair, Maximize2, Minus, Plus, Scan, X } from 'lucide-react';
-import { pdfFallback, type PdfSource } from '../lib/use-pdf-document';
 import { pageBounds, type PaperBox, type originalLines } from '../lib/pdf-focus';
 import './pdf-original.css';
 
@@ -78,7 +77,8 @@ function PageSheet({
 }
 
 interface Props {
-  source: PdfSource;
+  doc: PDFDocumentProxy | null;
+  onPageError: (page: number) => void;
   page: number;
   title: string;
   lines: ReturnType<typeof originalLines>;
@@ -87,19 +87,24 @@ interface Props {
   fullPage?: boolean;
 }
 
-export function PdfOriginal({ source, page, title, lines, scale, controls, fullPage }: Props) {
+export function PdfOriginal({
+  doc,
+  onPageError,
+  page,
+  title,
+  lines,
+  scale,
+  controls,
+  fullPage,
+}: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const preview = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const enlarged = useRef<HTMLCanvasElement>(null);
   const stage = useRef<HTMLDivElement>(null);
-  const [render, setRender] = useState<PageViewport | string | null>(null);
+  const [viewport, setViewport] = useState<PageViewport | null>(null);
   const [zoom, setZoom] = useState(1);
   const [whole, setWhole] = useState(false);
-  const doc = source && 'doc' in source ? source.doc : null;
-  const problem =
-    source && 'error' in source ? source.error : typeof render === 'string' ? render : null;
-  const viewport = render && typeof render !== 'string' ? render : null;
   const projected = viewport ? lines.map((line) => pageBounds(line, viewport)) : [];
   const boxes = projected.every((box): box is PaperBox => box !== null) ? projected : [];
   const box = boxes[0];
@@ -128,9 +133,9 @@ export function PdfOriginal({ source, page, title, lines, scale, controls, fullP
         output.height = Math.ceil(view.height);
         task = sheet.render({ canvas: output, viewport: view });
         await task.promise;
-        if (!cancelled) setRender(view);
-      } catch (err) {
-        if (!cancelled) setRender(pdfFallback(err));
+        if (!cancelled) setViewport(view);
+      } catch {
+        if (!cancelled) onPageError(page);
       }
     }
     void paint(doc, bitmap);
@@ -138,7 +143,7 @@ export function PdfOriginal({ source, page, title, lines, scale, controls, fullP
       cancelled = true;
       task?.cancel();
     };
-  }, [doc, page]);
+  }, [doc, page, onPageError]);
 
   // ResizeObserver also covers changes in split width and projector resolution.
   // Primitive dependencies keep unrelated renders from stealing a manual scroll.
@@ -191,17 +196,13 @@ export function PdfOriginal({ source, page, title, lines, scale, controls, fullP
       : 'min(' + zoom * 100 + '%, ' + Math.round(1120 * zoom) + 'px)';
 
   return (
-    <div
-      className="reader-canvas"
-      data-lens={!fullPage && !!lines.length && (!render || !!box) && !problem}
-    >
+    <div className="reader-canvas" data-lens={!fullPage && !!lines.length && (!viewport || !!box)}>
       <div className="pdf-info">
         {controls}
-        <span role="status" className={viewport && !problem ? 'sr-only' : 'pdf-message'}>
-          {problem ||
-            (viewport && doc
-              ? 'PDF 原件渲染就绪 · 第 ' + page + ' / ' + doc.numPages + ' 页'
-              : '正在打开 PDF 第 ' + page + ' 页…')}
+        <span role="status" className={viewport ? 'sr-only' : 'pdf-message'}>
+          {viewport && doc
+            ? 'PDF 原件渲染就绪 · 第 ' + page + ' / ' + doc.numPages + ' 页'
+            : '正在打开 PDF 第 ' + page + ' 页…'}
         </span>
         {box && (
           <button
@@ -227,20 +228,18 @@ export function PdfOriginal({ source, page, title, lines, scale, controls, fullP
           </button>
         )}
       </div>
-      {!problem && (
-        <div
-          ref={preview}
-          onKeyDown={(event) => pan(event, preview.current)}
-          role="region"
-          className="pdf-window"
-          style={boxes.length > 1 ? { containerType: 'size' } : undefined}
-          tabIndex={0}
-          aria-label={'PDF 原件第 ' + page + ' 页' + (box ? '，引文所在行已高亮' : '')}
-          aria-busy={!viewport}
-        >
-          <PageSheet boxes={boxes} width={inlineWidth} canvas={canvas} />
-        </div>
-      )}
+      <div
+        ref={preview}
+        onKeyDown={(event) => pan(event, preview.current)}
+        role="region"
+        className="pdf-window"
+        style={boxes.length > 1 ? { containerType: 'size' } : undefined}
+        tabIndex={0}
+        aria-label={'PDF 原件第 ' + page + ' 页' + (box ? '，引文所在行已高亮' : '')}
+        aria-busy={!viewport}
+      >
+        <PageSheet boxes={boxes} width={inlineWidth} canvas={canvas} />
+      </div>
       <dialog
         ref={dialog}
         onKeyDown={(event) => pan(event, stage.current)}

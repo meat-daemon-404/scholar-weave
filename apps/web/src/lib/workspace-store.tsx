@@ -32,7 +32,13 @@ import {
   type PdfPage,
   type ResearchAntibody,
 } from '@scholarweave/research-engine';
-import { setArchived, loadPaperMetaList, loadPaperPages, savePaperColdHot } from './pdf-idb';
+import {
+  pdfDigest,
+  setArchived,
+  loadPaperMetaList,
+  loadPaperPages,
+  savePaperColdHot,
+} from './pdf-idb';
 import { analyzePaperInWorker } from './research-worker-client';
 import { failedOcr, finishPendingOcr } from './pending-ocr';
 
@@ -605,12 +611,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       input: WorkspacePaperInput,
       binary?: ArrayBuffer,
     ): Promise<{ paper: WorkspacePaper; duplicate: DuplicateMatch | null }> => {
-      const sha256 =
-        binary && globalThis.crypto?.subtle
-          ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', binary)), (v) =>
-              v.toString(16).padStart(2, '0'),
-            ).join('')
-          : undefined;
+      const sha256 = binary ? await pdfDigest(binary) : undefined;
       const updating = papersRef.current.some((p) => p.id === input.id && p.source !== 'demo');
       const library = papersRef.current.filter((p) => p.source !== 'demo' && p.id !== input.id);
       const fp = computePaperFingerprint(input.title, input.text, input.arxivId);

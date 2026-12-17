@@ -815,6 +815,54 @@
   padding: 0;
   border: 0;
 }
+.pdf-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 9px 12px;
+  background: var(--warn-wash);
+  border-inline-start: 3px solid var(--warn);
+  font: 13px/1.55 var(--font-sans);
+  color: var(--ink-2);
+}
+.pdf-recovery [role='status'] {
+  flex: 1 1 16rem;
+}
+.pdf-recovery strong,
+.pdf-recovery-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+}
+.pdf-recovery strong svg {
+  color: var(--warn);
+}
+.pdf-recovery-actions button {
+  padding-inline: 12px;
+  min-height: 36px;
+  border-radius: 8px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.pdf-recovery-actions button:first-of-type {
+  background: var(--accent);
+  color: var(--cta-ink);
+}
+.pdf-recovery-actions button:hover {
+  text-decoration: underline;
+}
+/* Leave the cited value visible below recovery, even when the error wraps. */
+.reader-layout[data-evidence='true'] .reader-context:has(.pdf-recovery) .reader-lines {
+  max-height: clamp(144px, calc(60dvh - 172px), 28rem);
+}
+.reader-context > .pdf-info {
+  padding: 4px 8px;
+  background: var(--shelf);
+  border-bottom: 1px solid var(--line);
+}
 .reader-ocr-draft {
   grid-column: 1/-1;
   color: var(--warn);

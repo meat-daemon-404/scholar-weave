@@ -38,7 +38,18 @@ vi.mock('../src/lib/workspace-store', () => ({
   useRuntime: () => ({ llmConfig: { mode: 'deterministic' }, serverLlm: { ready: false } }),
   useStudioUi: () => ({ activeCitationTarget: target, setActiveCitationTarget: clear }),
 }));
-vi.mock('../src/lib/pdf-idb', () => ({ loadPdfBinary: async () => null }));
+const doc = {
+  numPages: 8,
+  getPage: async () => ({
+    getViewport: () => ({
+      width: 500,
+      height: 700,
+      convertToViewportPoint: (x: number, y: number) => [x, 700 - y],
+    }),
+    render: () => ({ cancel: vi.fn(), promise: Promise.resolve() }),
+  }),
+};
+vi.mock('../src/lib/use-pdf-document', () => ({ usePdfDocument: () => ({ doc }) }));
 
 it('tracks the printed heading above the selected line and returns from a table to that exact anchor', async () => {
   const { container } = render(<ReaderRagPage />);

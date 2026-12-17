@@ -153,6 +153,42 @@ function openDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
+export async function pdfDigest(binary: ArrayBuffer) {
+  if (!globalThis.crypto?.subtle) return undefined;
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', binary));
+  return Array.from(bytes, (v) => v.toString(16).padStart(2, '0')).join('');
+}
+
+// Repair only the binary. Never reimport the paper or replace a newer OCR pass.
+// The identity check and write share one transaction, even across browser tabs.
+export async function restorePdfBinary(
+  paper: { id: string; sha256?: string; addedAt: string },
+  file: File,
+) {
+  const data = await file.arrayBuffer();
+  if (!paper.sha256 || (await pdfDigest(data)) !== paper.sha256) return 'mismatch';
+  const db = await openDb();
+  return new Promise<'changed' | 'restored'>((resolve, reject) => {
+    const tx = db.transaction([META_STORE, BINARIES_STORE], 'readwrite');
+    const request = tx.objectStore(META_STORE).get(paper.id);
+    let matched = false;
+    request.onsuccess = () => {
+      const meta: StoredMetaEnvelope | undefined = request.result;
+      if (
+        !meta?.hasBinary ||
+        meta.archived ||
+        meta.addedAt !== paper.addedAt ||
+        meta.sha256 !== paper.sha256
+      )
+        return;
+      tx.objectStore(BINARIES_STORE).put(data, paper.id);
+      matched = true;
+    };
+    tx.oncomplete = () => resolve(matched ? 'restored' : 'changed');
+    tx.onabort = () => reject(tx.error ?? new Error('PDF restore aborted'));
+  });
+}
+
 export async function savePdfBinary(paperId: string, data: ArrayBuffer): Promise<void> {
   if (!hasIndexedDb()) {
     binaryMemoryFallback.set(paperId, data.slice(0));
