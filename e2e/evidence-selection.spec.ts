@@ -182,3 +182,58 @@ test('filtered excerpts keep original indexes, no subset verdict and a recoverab
   await expect(filter).toBeDisabled();
   await expect(panel.getByRole('button', { name: '请选择证据' })).toBeDisabled();
 });
+
+test('已选原文可逐列核对，不引入未选的原文或判定', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 600 });
+  await page.goto('/');
+  const choose = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '导入我的论文' }).click();
+  await (
+    await choose
+  ).setFiles(
+    fixture(
+      'Observations from independent latency experiments on long documents',
+      Array.from({ length: 8 }, (_, i) => [
+        i ? 'Results' : 'Abstract',
+        'Model B latency was ' + (1234 + i) + '.12345 ms.',
+        'The number was measured across thirty independent repetitions.',
+      ]),
+    ),
+  );
+  await page.getByRole('button', { name: /论文矛盾检测/ }).click();
+  const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
+  const boxes = panel.getByRole('checkbox');
+  await expect(boxes).toHaveCount(8);
+  const summary = panel.locator('.comparison-detail summary');
+  await boxes.last().check();
+  await expect(summary).toHaveCount(0);
+  for (const i of [3, 0, 5]) await boxes.nth(i).check();
+  await panel.getByRole('button', { name: '只看已选' }).click();
+  await expect(summary).toHaveText('对照已选 4 处原文');
+  await summary.press('Enter');
+  const sheet = panel.getByRole('region', { name: '实验条件逐项对照' });
+  const readings = sheet.locator('thead b');
+  await expect(readings).toHaveText([
+    '1234.12345ms',
+    '1237.12345ms',
+    '1239.12345ms',
+    '1241.12345ms',
+  ]);
+  await expect(sheet.locator('q')).toHaveCount(4);
+  await expect(panel.getByText(/未单独判定/)).toBeVisible();
+  const next = panel.getByRole('button', { name: '下一列读数' });
+  await next.click();
+  await expect.poll(() => sheet.evaluate((e) => e.scrollLeft)).toBeGreaterThan(0);
+  await sheet.press('End');
+  await expect(next).toHaveAttribute('aria-disabled', 'true');
+  await expect(readings.last()).toBeInViewport({ ratio: 0.99 });
+  await sheet.press('ArrowLeft');
+  await expect(next).toHaveAttribute('aria-disabled', 'false');
+  await sheet.press('Home');
+  await expect.poll(() => sheet.evaluate((e) => e.scrollLeft)).toBe(0);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await expect(next).toHaveCount(0);
+  await sheet.press('Escape');
+  await expect(summary).toBeFocused();
+  await expect(panel.locator('.cons-result h3')).toHaveText('所选原文摘录');
+});

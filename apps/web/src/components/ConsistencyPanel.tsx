@@ -1005,9 +1005,15 @@ export function ConsistencyPanel({
                 </div>
               ))}
             </div>
-            {!check.demo && check.explicit && !multiple && (
-              <ComparisonDetail key={index} group={group} />
-            )}
+            {!check.demo &&
+              check.explicit &&
+              (!multiple || (canFilter && included.length >= 2)) && (
+                <ComparisonDetail
+                  key={multiple ? index + ':' + choice.join(',') : index}
+                  group={group}
+                  selected={multiple ? included : undefined}
+                />
+              )}
             {review && !queue && (
               <p className="cons-explain" role="status">
                 个人复核意见 · {review}。

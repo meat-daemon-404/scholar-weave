@@ -1,38 +1,101 @@
-import { useMemo, useState } from 'react';
-import { ChevronDown, ArrowUpRight, Columns2, ScanLine } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ArrowUpRight,
+  Columns2,
+  ScanLine,
+} from 'lucide-react';
 import type { PdfPage } from '@scholarweave/research-engine';
 import type { PaperCheck } from '../lib/inspect-paper';
 import type { CitationTarget } from '../lib/workspace-store';
 type Group = PaperCheck['groups'][number];
 
-export function ComparisonDetail({ group }: { group: Group }) {
-  const conditions = Array.from(
-    new Set(group.records.flatMap((r) => Object.keys(r.conditions ?? {}))),
+// Measure the space between the pinned row labels and the visible right edge.
+// Page labels, precision and zoom can all change individual column widths.
+function columns(sheet: HTMLDivElement) {
+  const [axis, ...cells] = Array.from(sheet.querySelectorAll('thead th'), (c) =>
+    c.getBoundingClientRect(),
   );
+  if (!axis || !sheet.clientWidth || sheet.scrollWidth <= sheet.clientWidth) return null;
+  const left = axis.right;
+  const right = sheet.getBoundingClientRect().left + sheet.clientLeft + sheet.clientWidth;
+  const before = cells.filter((c) => c.left < left - 1);
+  const after = cells.filter((c) => c.right > right + 1);
+  const first = before.length + 1,
+    last = cells.length - after.length;
+  return {
+    prev: before.length ? before[before.length - 1]!.left - left : 0,
+    next: after.length ? after[0]!.right - right : 0,
+    range: first > last ? '' : '第 ' + first + (last > first ? '–' + last : '') + ' 列 / ',
+  };
+}
+
+export function ComparisonDetail({
+  group,
+  selected,
+}: {
+  group: Group;
+  selected?: Group['records'];
+}) {
+  const records = selected ?? group.records;
+  // Never borrow missing conditions from an unselected source.
+  const context = selected ? undefined : group;
+  const sheet = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<ReturnType<typeof columns>>(null);
+  useEffect(() => {
+    const el = sheet.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const refresh = () => {
+      const next = columns(el);
+      setView((old) =>
+        old?.range === next?.range && !!old?.prev === !!next?.prev && !!old?.next === !!next?.next
+          ? old
+          : next,
+      );
+    };
+    const observer = new ResizeObserver(refresh);
+    observer.observe(el);
+    observer.observe(el.querySelector('table')!);
+    el.addEventListener('scroll', refresh);
+    return () => {
+      observer.disconnect();
+      el.removeEventListener('scroll', refresh);
+    };
+  }, []);
+  function move(dir: 'prev' | 'next') {
+    const el = sheet.current;
+    if (el) el.scrollLeft += columns(el)?.[dir] ?? 0;
+  }
+
+  const conditions = Array.from(new Set(records.flatMap((r) => Object.keys(r.conditions ?? {}))));
   const rows = conditions.map((key) => ({
     key,
-    values: group.records.map((r) => r.conditions?.[key] || '未注明'),
+    values: records.map((r) => r.conditions?.[key] || '未注明'),
   }));
   rows.unshift(
     ...[
       {
         key: '对象',
-        values: group.records.map((r) =>
+        values: records.map((r) =>
           r.ambiguity
             ? '归属待确认'
-            : r.variant || r.scope || group.variant || group.scope || '未注明',
+            : r.variant || r.scope || context?.variant || context?.scope || '未注明',
         ),
       },
-      { key: '数据集', values: group.records.map((r) => r.dataset || group.dataset || '未注明') },
-      { key: '指标', values: group.records.map((r) => r.metric + (r.unit ? ' · ' + r.unit : '')) },
+      { key: '数据集', values: records.map((r) => r.dataset || context?.dataset || '未注明') },
+      { key: '指标', values: records.map((r) => r.metric + (r.unit ? ' · ' + r.unit : '')) },
     ].filter((field) => !conditions.includes(field.key)),
   );
   const disagree = rows.filter((row) => new Set(row.values).size > 1);
   const ordered = [...disagree, ...rows.filter((row) => !disagree.includes(row))];
   const changed = disagree.filter((r) => conditions.includes(r.key));
-  const summary = changed.length
-    ? '核对' + changed.map((row) => row.key).join('、')
-    : '查看实验条件与原句';
+  const summary = selected
+    ? '对照已选 ' + records.length + ' 处原文'
+    : changed.length
+      ? '核对' + changed.map((row) => row.key).join('、')
+      : '查看实验条件与原句';
   return (
     <details
       className="comparison-detail"
@@ -57,15 +120,55 @@ export function ComparisonDetail({ group }: { group: Group }) {
         {summary}
         <ChevronDown size={15} />
       </summary>
-      {group.attribution && group.reason && (
+      {!selected && group.attribution && group.reason && (
         <p className="comparison-account">{group.attribution}</p>
       )}
-      <div className="comparison-sheet" tabIndex={0} role="region" aria-label="实验条件逐项对照">
+      {view && (
+        <div className="comparison-pager">
+          <button
+            type="button"
+            aria-label="上一列读数"
+            aria-disabled={!view.prev}
+            onClick={() => move('prev')}
+          >
+            <ChevronLeft size={18} />
+          </button>
+          <span aria-live="polite">
+            {view.range}共 {records.length} 列
+          </span>
+          <button
+            type="button"
+            aria-label="下一列读数"
+            aria-disabled={!view.next}
+            onClick={() => move('next')}
+          >
+            <ChevronRight size={18} />
+          </button>
+        </div>
+      )}
+      <div
+        className="comparison-sheet"
+        data-precision={records.some((r) => (String(r.value) + (r.unit ?? '')).length >= 10)}
+        ref={sheet}
+        onKeyDown={(e) => {
+          if (!view || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          if (e.key === 'ArrowLeft') move('prev');
+          else if (e.key === 'ArrowRight') move('next');
+          else if (e.key === 'Home') e.currentTarget.scrollLeft = 0;
+          else if (e.key === 'End') e.currentTarget.scrollLeft = e.currentTarget.scrollWidth;
+          else return;
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        tabIndex={0}
+        role="region"
+        aria-label="实验条件逐项对照"
+      >
         <table>
           <thead>
             <tr>
               <th scope="col">比较依据</th>
-              {group.records.map((r, n) => (
+              {records.map((r, n) => (
                 <th key={n} scope="col">
                   {r.location} · <span>第 {r.page} 页</span>{' '}
                   <b>
@@ -87,7 +190,7 @@ export function ComparisonDetail({ group }: { group: Group }) {
             ))}
             <tr>
               <th scope="row">原句</th>
-              {group.records.map((r, n) => (
+              {records.map((r, n) => (
                 <td key={n}>
                   {r.tablePosition && <b>{r.tablePosition}</b>}
                   <q>{r.excerpt || r.anchorLine}</q>
@@ -97,7 +200,10 @@ export function ComparisonDetail({ group }: { group: Group }) {
           </tbody>
         </table>
       </div>
-      <small>仅列出原文中识别到的条件。没有注明的条件仍需自行核对。</small>
+      <small>
+        {selected && '所选原文仅并列展示，未单独判定。'}
+        仅列出原文中识别到的条件。没有注明的条件仍需自行核对。
+      </small>
     </details>
   );
 }

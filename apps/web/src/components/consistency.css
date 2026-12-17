@@ -1674,6 +1674,38 @@
   }
 }
 
+.comparison-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.comparison-pager button {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--accent);
+}
+.comparison-pager button[aria-disabled='true'] {
+  color: var(--ink-2);
+  opacity: 0.55;
+  cursor: default;
+}
+.comparison-pager button[aria-disabled='false']:hover {
+  background: var(--surface-2);
+  border-color: var(--accent);
+}
+.comparison-sheet thead b {
+  width: max-content;
+  max-width: min(13em, 44cqi);
+}
 /* Align conditions across sources, with headers visible during long reviews. */
 .comparison-sheet {
   margin-top: 5px;
@@ -1843,6 +1875,30 @@
   }
 }
 @media (max-width: 550px) {
+  /* A clipped leading digit can turn a partial reading into another number.
+     Fit entire high-precision columns beside the pinned 5.1em axis. */
+  .comparison-sheet[data-precision='true'] {
+    container-type: inline-size;
+  }
+  .comparison-pager + .comparison-sheet {
+    max-height: max(160px, min(49vh, 100dvh - 390px));
+  }
+  @container (max-width:440px) {
+    .comparison-sheet[data-precision='true'] tr > :not(:first-child) {
+      min-width: calc((100cqi - 5.1em) / 2);
+    }
+    .comparison-sheet[data-precision='true'] thead b {
+      max-width: calc((100cqi - 66.3px) / 2 - 16px);
+    }
+  }
+  @container (max-width:304px) {
+    .comparison-sheet[data-precision='true'] tr > :not(:first-child) {
+      min-width: calc(100cqi - 5.1em);
+    }
+    .comparison-sheet[data-precision='true'] thead b {
+      max-width: calc(100cqi - 66.3px - 16px);
+    }
+  }
   .comparison-sheet :is(th, td) {
     padding: 8px;
     min-width: 6.75em;
