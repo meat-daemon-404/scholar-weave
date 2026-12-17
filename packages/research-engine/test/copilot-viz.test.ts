@@ -64,6 +64,20 @@ describe('chart and writing copilot', () => {
     ).toBeUndefined();
   });
 
+  it('shares a marker for exact repeats but fits every observation and keeps close pairs distinct', () => {
+    const options = { chartKind: 'scatter', xCol: 'Dose', yCol: 'Gain' } as const;
+    const csv = 'ID,Dose,Gain\nA,1,1\nB,1,1\nC,2,4\nD,3,3';
+    const plot = runVizCopilot(csv, options);
+    expect(plot.regression?.slope).toBeCloseTo(13 / 11, 10);
+    expect(plot.svg).toContain('n = 2');
+    expect(plot.svg.match(/<circle /g)).toHaveLength(3);
+    expect(plot.tikz).toContain('(1,1) (1,1) (2,4) (3,3)');
+    const close = runVizCopilot(csv.replace('B,1,1', 'B,1.000001,1'), options);
+    expect(close.svg.match(/<circle /g)).toHaveLength(4);
+    expect(close.svg).toContain('X = 1.000001');
+    expect(close.svg).not.toContain('n = 2');
+  });
+
   it('keeps column headings and quoted cells intact, and exports the selected geometry', () => {
     const data = 'Name,Gain_%,Loss,Score\n"A, 1 & 2",-2,6,4\nB,2,2,6';
     const line = runVizCopilot(data, { chartKind: 'line', includeSummaryRow: false });

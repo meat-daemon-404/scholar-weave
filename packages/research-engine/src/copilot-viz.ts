@@ -254,7 +254,7 @@ function scatterRegression(dataset: CsvDataset, x: string, y: string) {
 
 // The same SVG is used in the browser, PNG export and offline Markdown.
 // Estimate widths without a DOM, keeping full text across adjacent tspans.
-function radarLines(label: string, width: number, size: number) {
+function chartLines(label: string, width: number, size: number) {
   const lines: string[] = [];
   let line = '';
   let used = 0;
@@ -299,7 +299,7 @@ function radarKey(
   const width = compact ? 340 : 640;
   const items: string[] = [];
   function text(value: string, x: number, y: number, size = 13, bold = false) {
-    const lines = radarLines(value, width - x - 18, size);
+    const lines = chartLines(value, width - x - 18, size);
     const spans = lines
       .map((line, i) => `<tspan x="${x}" y="${y + i * 18}">${escapeXml(line)}</tspan>`)
       .join('');
@@ -342,9 +342,9 @@ function buildRadarSvg(
   const cols = metrics.map(({ column }) => column);
   const labels = dataset.rows.map((row, i) => String(row[dataset.labelColumn] ?? `Row ${i + 1}`));
   const needsKey =
-    cols.some((c) => radarLines(c, 100, 11).length > 1) ||
-    labels.some((label) => label.length > 18 || radarLines(label, 145, 11).length > 1) ||
-    radarLines(title + ' (Multi-Metric Radar)', 570, 14).length > 1;
+    cols.some((c) => chartLines(c, 100, 11).length > 1) ||
+    labels.some((label) => label.length > 18 || chartLines(label, 145, 11).length > 1) ||
+    chartLines(title + ' (Multi-Metric Radar)', 570, 14).length > 1;
   const key = needsKey ? radarKey(cols, labels, palette, title, compact) : undefined;
   const width = key?.width ?? 620;
   const height = key?.height ?? Math.max(340, 90 + dataset.rows.length * 24);
@@ -422,6 +422,98 @@ export function buildPublicationChartSvg(dataset: CsvDataset, opts: ChartOptions
   return renderChart(dataset, opts);
 }
 
+interface ScatterPoint {
+  x: number;
+  y: number;
+  label: string;
+  cx: number;
+  cy: number;
+}
+
+// Keep unobstructed short plots byte-stable. Bound the pairwise test for dense CSVs.
+function needsScatterKey(points: ScatterPoint[], right: number, top: number, fitted: boolean) {
+  if (points.length > 24) return true;
+  return points.some(({ cx, cy, label }, i) => {
+    const half = label.length * 5;
+    return (
+      label.length > 12 ||
+      cx + half > right + 25 ||
+      (fitted && cx + half >= right - 170 && cy <= top + 48) ||
+      points
+        .slice(0, i)
+        .some(
+          (p) => Math.abs(p.cx - cx) < half + p.label.length * 5 + 6 && Math.abs(p.cy - cy) < 24,
+        )
+    );
+  });
+}
+
+function scatterKey(
+  points: ScatterPoint[],
+  palette: readonly string[],
+  width: number,
+  height: number,
+) {
+  // Only identical numeric pairs share a key. Never bin by rounded SVG pixels
+  // or move observations apart: both would misrepresent the original data.
+  const groups = new Map<string, { point: ScatterPoint; labels: string[] }>();
+  for (const point of points) {
+    const key = point.x + ':' + point.y;
+    const group = groups.get(key);
+    if (group) group.labels.push(point.label);
+    else groups.set(key, { point, labels: [point.label] });
+  }
+  const entries = [...groups.values()];
+  const dots: string[] = [];
+  const rows: string[] = [];
+  const tags: { x: number; y: number }[] = [];
+  let y = height + 12;
+  entries.forEach(({ point, labels }, i) => {
+    const { cx, cy, x, y: value } = point;
+    const color = palette[i % palette.length] ?? '#0072B2';
+    const id = String(i + 1);
+    dots.push(
+      `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="6" fill="${color}" stroke="#fff" stroke-width="1.5"><title>${escapeXml(labels.join(' · '))} (X=${x}, Y=${value})</title></circle>`,
+    );
+    // Some points can be arbitrarily close; leave keyed coordinates in the
+    // legend rather than print colliding tags when neither side is free.
+    if (entries.length <= 24) {
+      const tag = [cy - 16, cy + 16].find(
+        (t) =>
+          entries.every((e) => Math.abs(e.point.cx - cx) > 16 || Math.abs(e.point.cy - t) > 14) &&
+          tags.every((other) => Math.abs(other.x - cx) > 20 || Math.abs(other.y - t) > 16),
+      );
+      if (tag !== undefined) {
+        tags.push({ x: cx, y: tag });
+        dots.push(
+          `<text x="${cx.toFixed(1)}" y="${(tag + 4).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="700" fill="#172b49" stroke="#fff" stroke-width="3" paint-order="stroke">${id}</text>`,
+        );
+      }
+    }
+    rows.push(
+      `<line x1="16" y1="${y - 17}" x2="${width - 16}" y2="${y - 17}" stroke="#dae2ef"/>`,
+      `<rect x="18" y="${y - 10}" width="11" height="11" rx="3" fill="${color}"/>`,
+    );
+    const pair =
+      `${id}  ·  X = ${x}  Y = ${value}` + (labels.length > 1 ? `  ·  n = ${labels.length}` : '');
+    for (const line of chartLines(pair, width - 60, 13)) {
+      rows.push(
+        `<text x="40" y="${y}" font-size="13" font-weight="700" fill="#172b49">${line}</text>`,
+      );
+      y += 18;
+    }
+    for (const label of labels) {
+      const spans = chartLines(label, width - 60, 13).map((line) => {
+        y += 18;
+        return `<tspan x="40" y="${y - 18}">${escapeXml(line)}</tspan>`;
+      });
+      rows.push(`<text font-size="13" fill="#334155">${spans.join('')}</text>`);
+    }
+    y += 12;
+  });
+  return { dots: dots.join('\n'), rows: rows.join('\n'), height: y - 8 };
+}
+
 function renderChart(
   dataset: CsvDataset,
   opts: ChartOptions,
@@ -442,7 +534,7 @@ function renderChart(
     return buildRadarSvg(dataset, theme, title, plan?.stats, compact);
   }
 
-  const width = 620;
+  const width = chartKind === 'scatter' && compact ? 380 : 620;
   const height = 340;
   const pad = { top: 48, right: 28, bottom: compact ? 70 : 64, left: compact ? 88 : 64 };
   const plotW = width - pad.left - pad.right;
@@ -463,24 +555,44 @@ function renderChart(
     const mapX = (x: number) => pad.left + (minX === maxX ? 0.5 : (x - minX) / spanX) * plotW;
     const mapY = (y: number) => pad.top + plotH - ((y - minY) / spanY) * plotH;
 
+    const points = dataset.rows.map((row, idx) => {
+      const x = Number(row[xCol]);
+      const y = Number(row[yCol]);
+      return { x, y, cx: mapX(x), cy: mapY(y), label: String(row[dataset.labelColumn] ?? idx + 1) };
+    });
+    const heading = title + ' (' + xCol + ' vs ' + yCol + ')';
+    const longAxes =
+      chartLines(yCol, plotH - 12, 12).length > 1 || chartLines(xCol, plotW - 12, 12).length > 1;
+    const lines = longAxes
+      ? [
+          ...(title === yCol + ' Comparison' ? [] : chartLines(title, width - 44, 14)),
+          ...chartLines('X · ' + xCol, width - 44, 14),
+          ...chartLines('Y · ' + yCol, width - 44, 14),
+        ]
+      : chartLines(heading, width - pad.left - 20, 14);
+    const keyed =
+      longAxes || lines.length > 1 || needsScatterKey(points, width - pad.right, pad.top, !!reg);
+    const key = keyed ? scatterKey(points, palette, width, height) : undefined;
+    const extra = key ? (lines.length - 1) * 20 + (reg ? 28 : 0) + 6 : 0;
     const trendSvg = reg
       ? `<line x1="${mapX(minX).toFixed(1)}" y1="${mapY(reg.slope * minX + reg.intercept).toFixed(1)}" x2="${mapX(maxX).toFixed(1)}" y2="${mapY(reg.slope * maxX + reg.intercept).toFixed(1)}" stroke="${palette[0] ?? '#E64B35'}" stroke-width="2" stroke-dasharray="6 4" />` +
-        `<rect x="${pad.left + plotW - 165}" y="${pad.top + 6}" width="158" height="24" rx="4" fill="#f8fafc" stroke="#cbd5e1" />` +
-        `<text x="${pad.left + plotW - 86}" y="${pad.top + 22}" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">R² = ${reg.rSquared.toFixed(3)} · slope = ${reg.slope.toFixed(2)}</text>`
+        (key
+          ? `<text x="22" y="14" font-size="13" font-weight="600" fill="#2452bc">R² = ${reg.rSquared} · slope = ${Number(reg.slope.toPrecision(4))}</text>`
+          : `<rect x="${pad.left + plotW - 165}" y="${pad.top + 6}" width="158" height="24" rx="4" fill="#f8fafc" stroke="#cbd5e1" />` +
+            `<text x="${pad.left + plotW - 86}" y="${pad.top + 22}" text-anchor="middle" font-size="11" font-weight="700" fill="#0f172a">R² = ${reg.rSquared.toFixed(3)} · slope = ${reg.slope.toFixed(2)}</text>`)
       : '';
 
-    const dotsSvg = dataset.rows
-      .map((row, idx) => {
-        const cx = mapX(Number(row[xCol]));
-        const cy = mapY(Number(row[yCol]));
-        const color = palette[idx % palette.length] ?? '#0072B2';
-        const label = String(row[dataset.labelColumn] ?? idx + 1);
-        return (
-          `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="6" fill="${color}" stroke="#ffffff" stroke-width="1.5" />` +
-          `<text x="${cx.toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="10" fill="#1e293b">${escapeXml(label.slice(0, 12))}</text>`
-        );
-      })
-      .join('\n  ');
+    const dotsSvg =
+      key?.dots ??
+      points
+        .map(({ cx, cy, label }, idx) => {
+          const color = palette[idx % palette.length] ?? '#0072B2';
+          return (
+            `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="6" fill="${color}" stroke="#ffffff" stroke-width="1.5" />` +
+            `<text x="${cx.toFixed(1)}" y="${(cy - 10).toFixed(1)}" text-anchor="middle" font-size="10" fill="#1e293b">${escapeXml(label)}</text>`
+          );
+        })
+        .join('\n  ');
 
     const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => {
       const val = minY + t * spanY;
@@ -493,16 +605,24 @@ function renderChart(
         `<text x="${mapX(value)}" y="${pad.top + plotH + 18}" text-anchor="middle" font-size="10.5" fill="#475569">${Number(value.toPrecision(4))}</text>`,
     );
     return [
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" style="background:#ffffff;font-family:Helvetica,Arial,sans-serif">`,
-      `  <text x="${pad.left}" y="26" font-size="14" font-weight="700" fill="#0f172a">${escapeXml(title)} (${escapeXml(xCol)} vs ${escapeXml(yCol)})</text>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${(key?.height ?? height) + extra}" width="100%" style="background:#ffffff;font-family:Helvetica,Arial,sans-serif">`,
+      key
+        ? lines
+            .map(
+              (line, i) =>
+                `<text x="22" y="${25 + i * 20}" font-size="14" font-weight="700" fill="#0f172a">${escapeXml(line)}</text>`,
+            )
+            .join('') + `<g transform="translate(0 ${extra})">`
+        : `  <text x="${pad.left}" y="26" font-size="14" font-weight="700" fill="#0f172a">${escapeXml(title)} (${escapeXml(xCol)} vs ${escapeXml(yCol)})</text>`,
       `  ${yTicks.join('\n  ')}`,
       `  <line x1="${pad.left}" y1="${pad.top}" x2="${pad.left}" y2="${pad.top + plotH}" stroke="#0f172a" stroke-width="1.2" />`,
       `  <line x1="${pad.left}" y1="${pad.top + plotH}" x2="${pad.left + plotW}" y2="${pad.top + plotH}" stroke="#0f172a" stroke-width="1.2" />`,
       `  ${trendSvg}`,
       `  ${dotsSvg}`,
       ...xTicks,
-      `  <text transform="translate(17 ${pad.top + plotH / 2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#0f172a">${escapeXml(yCol)}</text>`,
-      `  <text x="${pad.left + plotW / 2}" y="${height - 14}" text-anchor="middle" font-size="12" fill="#0f172a">${escapeXml(xCol)}</text>`,
+      `  <text transform="translate(17 ${pad.top + plotH / 2}) rotate(-90)" text-anchor="middle" font-size="12" fill="#0f172a">${longAxes ? 'Y' : escapeXml(yCol)}</text>`,
+      `  <text x="${pad.left + plotW / 2}" y="${height - 14}" text-anchor="middle" font-size="12" fill="#0f172a">${longAxes ? 'X' : escapeXml(xCol)}</text>`,
+      ...(key ? [key.rows, '</g>'] : []),
       `</svg>`,
     ].join('\n');
   }

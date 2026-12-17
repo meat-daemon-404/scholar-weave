@@ -318,6 +318,7 @@ export function CopilotVizPage({
   const compactFigure =
     narrow &&
     (chartKind === 'radar' ||
+      chartKind === 'scatter' ||
       (viz.dataset.rows.length <= 6 && (chartKind === 'bar' || chartKind === 'line')));
   const activeSvg = useMemo(
     () =>
@@ -328,7 +329,10 @@ export function CopilotVizPage({
   );
   // A receipt belongs to the exported figure, not to the next data set.
   if (exportStatus && (exportStatus.svg !== activeSvg || writing)) setExportStatus(null);
-  const inspectBars = mode === 'chart' && chartKind === 'bar' && viz.chartAvailable;
+  const isChart = mode === 'chart';
+  const inspectBars = isChart && chartKind === 'bar' && viz.chartAvailable;
+  const hasFigureKey =
+    isChart && (chartKind === 'radar' || chartKind === 'scatter') && activeSvg.includes('<tspan');
   const index = point?.svg === activeSvg ? point.index : 0;
   const inspected = viz.dataset.rows[index];
   function inspectBar(event: React.SyntheticEvent<HTMLDivElement>) {
@@ -688,7 +692,6 @@ export function CopilotVizPage({
     setWritingStatus(update ? '已更新原复核段，保留原引用编号。' : '已另存为新段。');
     setRevision(undefined);
   }
-  const isChart = mode === 'chart';
   const mermaidCode = !isChart || codeTab === 'mermaid';
   const xChoices =
     chartKind === 'scatter' ? viz.dataset.numericColumns.filter((col) => col !== viz.yColumn) : [];
@@ -1312,17 +1315,13 @@ export function CopilotVizPage({
                   onPointerOver={inspectBar}
                   onPointerDown={inspectBar}
                   data-bars={inspectBars}
-                  data-radar={isChart && chartKind === 'radar'}
+                  data-keyed={hasFigureKey}
                   className="viz-preview"
                   role="img"
                   aria-label={isChart ? '图表预览' : 'Mermaid 方法流程图'}
                   aria-describedby={isChart ? 'viz-caption' : undefined}
                   data-zoomed={zoomed}
-                  tabIndex={
-                    zoomed || (isChart && chartKind === 'radar' && activeSvg.includes('<tspan'))
-                      ? 0
-                      : -1
-                  }
+                  tabIndex={zoomed || hasFigureKey ? 0 : -1}
                   dangerouslySetInnerHTML={{ __html: activeSvg }}
                 />
                 {inspectBars && inspected && csvSource && viz.yColumn && (

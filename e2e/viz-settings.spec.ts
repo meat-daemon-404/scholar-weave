@@ -331,3 +331,63 @@ test('long radar axes and similar series retain their full names inside the expo
     }, raw),
   ).toEqual(texts);
 });
+
+test('crowded scatter plots keep the fit, repeated observations and full labels legible', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  const names = [
+    '多任务联合学习与检索增强消融实验模型_基础组',
+    '多任务联合学习与检索增强消融实验模型_实验组',
+    'Contrastive Learning with Retrieval <A&B>',
+    'Contrastive Learning with Retrieval <A&C>',
+  ];
+  const values = ['77,14', '77,14', '88,21.9', '88,22'];
+  await page.getByLabel('导入 CSV', { exact: true }).setInputFiles({
+    name: 'points.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(
+      ['Method,Accuracy,Latency_ms', ...names.map((n, i) => n + ',' + values[i])].join('\n'),
+    ),
+  });
+  await expect(
+    page.getByLabel('科研工作台右侧面板').getByText('points.csv', { exact: true }),
+  ).toBeVisible();
+  await page.getByLabel('图表类型').selectOption('scatter');
+  await page.getByLabel('散点图横轴', { exact: true }).selectOption('Latency_ms');
+  const plot = page.getByRole('img', { name: '图表预览' });
+  await expect(plot.locator('circle')).toHaveCount(3);
+  await expect(plot).toContainText('n = 2');
+  const texts = await plot.locator('text').allTextContents();
+  for (const name of names) expect(texts).toContain(name);
+  await expect(plot.locator('text').filter({ hasText: /R²/ })).toBeVisible();
+  const clean = await plot.locator('svg').evaluate((svg) => {
+    const frame = svg.getBoundingClientRect();
+    const boxes = Array.from(svg.querySelectorAll('text,circle'), (el) =>
+      el.getBoundingClientRect(),
+    );
+    // Raw coordinates can be closer than a point diameter. Labels must still clear both.
+    return Array.from(svg.querySelectorAll('text')).every((t) => {
+      const b = t.getBoundingClientRect();
+      return (
+        b.left >= frame.left &&
+        b.top >= frame.top &&
+        b.right <= frame.right &&
+        b.bottom <= frame.bottom &&
+        boxes.filter(
+          (a) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top,
+        ).length === 1
+      );
+    });
+  });
+  expect(clean).toBe(true);
+  await button(page, '插入草稿').click();
+  const draft = page.getByLabel('学术草稿', { exact: true });
+  await expect(draft).toHaveValue(/n=4/);
+  const src = await page
+    .getByRole('group', { name: /^草稿插图：图 1/ })
+    .locator('img')
+    .getAttribute('src');
+  expect(decodeURIComponent(src!)).toContain('X = 21.9');
+});
