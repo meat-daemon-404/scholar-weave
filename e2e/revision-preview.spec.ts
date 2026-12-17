@@ -1,4 +1,5 @@
-﻿import { test, expect } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { test, expect } from '@playwright/test';
 import { fixture } from './pdf-fixture';
 
 test.use({ serviceWorkers: 'block' });
@@ -189,4 +190,96 @@ test('paragraph search recovers without losing the selected kind or discarding a
   await expect(search).toHaveValue('');
   await expect(rows).toHaveCount(3);
   await expect(filter).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('matching titles identify both files before a reversible version choice', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 568, height: 320 } : { width: 1366, height: 768 });
+  const requests: string[] = [];
+  await page.route('**/api/**', (r) => {
+    if (r.request().url().endsWith('/api/research/health'))
+      return r.fulfill({ json: { defaultLlmConfigured: false } });
+    requests.push(r.request().url());
+    return r.abort();
+  });
+  await page.goto('/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const title = 'Experiment Alpine same title and data';
+  const files = [73, 79].map((value) =>
+    fixture(title, [
+      [
+        'Analysis',
+        'Abstract',
+        'Model A accuracy was 72%.',
+        'Model B accuracy was 81%.',
+        'Model C accuracy was 84%.',
+        'Model D accuracy was 91%.',
+      ],
+      [
+        'Results',
+        'Model A accuracy was ' + value + '%.',
+        'Model B accuracy was 83%.',
+        'Model C accuracy was 89%.',
+        'Model D accuracy was 93%.',
+      ],
+    ]),
+  );
+  const [oldId, newId] = files.map(
+    (f) => '#' + createHash('sha256').update(f.buffer).digest('hex').slice(0, 8),
+  );
+  const pick = async (name: string, i: number) => {
+    const chooser = page.waitForEvent('filechooser');
+    await button(name).press('Enter');
+    await (await chooser).setFiles(files[i]!);
+  };
+  await pick('导入我的论文', 0);
+  await page.locator('.scan-launch[data-demo=false]').press('Enter');
+  const report = page.locator('.consistency');
+  await expect(report).toContainText('73%');
+  await pick('上传 PDF 或 CSV', 1);
+  const compare = button(isMobile ? '发现相似文献，查看对比' : '查看差异');
+  await expect(compare).toBeFocused();
+  await expect(compare).toBeInViewport({ ratio: 1 });
+  const pairValues = report.locator('.cons-grid strong');
+  await expect(pairValues).toHaveText(['72%', '73%']);
+  for (const number of await pairValues.all()) await expect(number).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: /检测新论文/ })).toHaveCount(0);
+  if (isMobile) {
+    await expect(page.getByRole('status').filter({ hasText: '已入库' })).toContainText(newId!);
+    await expect(page.locator('.composer-note')).toBeInViewport({ ratio: 1 });
+  } else {
+    const pair = page.locator('.duplicate-pair');
+    await expect(pair.locator('bdi')).toHaveText([oldId + ' · ' + title, newId + ' · ' + title]);
+    await expect(pair.locator('em')).toHaveCount(1);
+    const keep = pair.locator('summary > span').filter({ hasText: '推荐' });
+    const keepId = (await keep.innerText()).includes(oldId!) ? oldId : newId;
+    const message = new Promise<string>((resolve) =>
+      page.once('dialog', async (d) => {
+        resolve(d.message());
+        await d.dismiss();
+      }),
+    );
+    await button('保留推荐版本').press('Enter');
+    const lines = (await message).split('\n');
+    expect(lines[0]).toContain(keepId);
+    expect(lines[1]).toContain(keepId === oldId ? newId : oldId);
+    expect(lines[2]).toContain('取消可保留两份');
+  }
+  await compare.press('Enter');
+  await expect(page.getByLabel(/基准版本/).locator('option:checked')).toContainText(oldId!);
+  await expect(page.getByLabel(/目标版本/).locator('option:checked')).toContainText(newId!);
+  await page.keyboard.press('Escape');
+  await expect(compare).toBeFocused();
+  await expect(button('已选 2 篇文献')).toBeVisible();
+  await expect(report).toHaveCount(1);
+  await expect(report).toContainText(oldId!);
+  const source = report.getByRole('button', { name: /定位.*73%/ }).first();
+  await source.press('Enter');
+  await expect(page.getByLabel('切换阅读文献').locator('option:checked')).toContainText(oldId!);
+  await expect(page.locator('.reader-line[aria-current=location] mark')).toHaveText('73');
+  await page.keyboard.press('Escape');
+  await expect(source).toBeFocused();
+  expect(requests).toEqual([]);
 });

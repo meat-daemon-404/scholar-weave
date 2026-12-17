@@ -208,9 +208,10 @@ export function ResearchComposer({
             ) : (
               <ImportNotice upload={upload} chooseFiles={attach} inspectImport={inspectImport} />
             ))}
-          {upload.lastDup && (
+          {upload.lastDup && !upload.similarReceipt && (
             <button
               type="button"
+              data-compare-import
               className="composer-scope composer-compare"
               aria-label="发现相似文献，查看对比"
               onClick={upload.openComparison}

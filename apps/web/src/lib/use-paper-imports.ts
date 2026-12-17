@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { paperLabel, usePaperLabels } from './paper-labels';
 import type { DuplicateMatch } from '@scholarweave/research-engine';
 import {
   useLibrary,
@@ -41,7 +42,9 @@ export function usePaperImports(
   closeDrawer: () => void,
 ) {
   const { papers, addPaper, removePaper, setActivePaperId } = useLibrary();
-  const { setStudioTab, setActiveCitationTarget, setComparison } = useStudioUi();
+  const { studioTab, setStudioTab, setActiveCitationTarget, setComparison } = useStudioUi();
+  const labels = usePaperLabels(papers);
+  const compareOrigin = useRef<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [localPdf, setLocalPdf] = useState<{ name: string; cancel?: () => void }>();
   const [original, setOriginal] = useState<{
@@ -54,7 +57,7 @@ export function usePaperImports(
   // Only a clean, single-document import can be condensed. Never collapse
   // partial indexing, duplicate suggestions or OCR warnings into a success.
   const [batch, setBatch] = useState<ImportRow[]>();
-  const [receipt, setReceipt] = useState<{ id: string; message: string }>();
+  const [receipt, setReceipt] = useState<{ id: string; message: string; similar: boolean }>();
   const [lastDup, setLastDup] = useState<{
     newPaperId: string;
     newPaperTitle: string;
@@ -160,7 +163,7 @@ export function usePaperImports(
         });
         if (!multiple) {
           const message = '已入库' + detail;
-          if (!duplicate && !notice) setReceipt({ id: paper.id, message });
+          if (!notice) setReceipt({ id: paper.id, message, similar: !!duplicate });
           setBusyMsg(message);
         }
       } catch (err) {
@@ -246,9 +249,17 @@ export function usePaperImports(
       setLastDup(null);
       return;
     }
+    // A title and page count can be identical even when the numbers differ.
+    const describe = (p: WorkspacePaper) =>
+      (p.id === lastDup.newPaperId ? '新上传' : '库内') +
+      '《' +
+      paperLabel(labels, p.id, p.title) +
+      '》(' +
+      p.pageCount +
+      ' 页)';
     if (
       !window.confirm(
-        `保留《${keep.title}》(${keep.pageCount} 页)\n移至回收站《${drop.title}》(${drop.pageCount} 页)\n取消可保留两份。`,
+        '保留：' + describe(keep) + '\n移至回收站：' + describe(drop) + '\n取消可保留两份。',
       )
     )
       return;
@@ -256,7 +267,7 @@ export function usePaperImports(
     setActivePaperId(keepId);
     setLastDup(null);
     setBatch(undefined);
-    setBusyMsg('已合并去重，保留推荐版本');
+    setBusyMsg('已保留' + describe(keep) + '，另一份已移至回收站。');
   }
 
   const visibleDuplicate =
@@ -265,16 +276,34 @@ export function usePaperImports(
     papers.some((p) => p.id === lastDup.match.existingId)
       ? lastDup
       : null;
+  // The source rail can unmount in split view. Restore the equivalent
+  // comparison control only for the same pair, not after a tab change.
+  const duplicateId = visibleDuplicate?.newPaperId;
+  useEffect(() => {
+    if (studioTab === 'dedup') return;
+    const id = compareOrigin.current;
+    compareOrigin.current = null;
+    if (!id || studioTab || id !== duplicateId) return;
+    if (
+      document.activeElement === document.body ||
+      document.activeElement?.closest('.workspace-bar')
+    )
+      document.querySelector<HTMLButtonElement>('[data-compare-import]')?.focus();
+  }, [studioTab, duplicateId]);
+
+  const single = !importing && receipt?.message === busyMsg ? receipt : undefined;
   return {
     importing,
     localPdf,
     original,
     busyMsg,
     batch,
-    importedId: !importing && receipt?.message === busyMsg ? receipt.id : undefined,
+    importedId: single?.similar ? undefined : single?.id,
+    similarReceipt: !!single?.similar && single.id === duplicateId,
     lastDup: visibleDuplicate,
     openComparison: () => {
       if (!visibleDuplicate) return;
+      compareOrigin.current = visibleDuplicate.newPaperId;
       setComparison([visibleDuplicate.match.existingId, visibleDuplicate.newPaperId]);
       setStudioTab('dedup');
       closeDrawer();

@@ -72,6 +72,7 @@ export function ImportNotice({
   inspectImport,
 }: ImportProps & { chooseFiles: () => void }) {
   const { busyMsg, importing, dismiss } = upload;
+  const { inline, drawer } = useShelf();
   const { activePaper, selectedPaperIds, papers } = useLibrary();
   const labels = usePaperLabels(papers);
   const canInspect =
@@ -95,10 +96,12 @@ export function ImportNotice({
       trigger.current = current;
       cancel.current?.focus();
     } else if (trigger.current && (current === document.body || current === trigger.current)) {
-      (scan.current ?? trigger.current).focus();
+      const compare =
+        upload.lastDup && document.querySelector<HTMLButtonElement>('[data-compare-import]');
+      (compare ?? scan.current ?? trigger.current).focus();
     }
     if (!upload.localPdf) trigger.current = null;
-  }, [upload.localPdf]);
+  }, [upload.localPdf, upload.lastDup]);
   if (!busyMsg) return null;
   if (upload.batch)
     return (
@@ -109,6 +112,35 @@ export function ImportNotice({
         chooseFiles={chooseFiles}
       />
     );
+  // A cleanly parsed similar PDF is not a clean receipt. Lead to the
+  // version comparison, never a single-paper scan or an automatic merge.
+  if (!inline && !drawer && upload.similarReceipt && upload.lastDup) {
+    const id = upload.lastDup.newPaperId;
+    return (
+      <div role="status" className="import-notice import-receipt similar-receipt">
+        <ReceiptTitle key={id} message={paperLabel(labels, id, busyMsg)} compact />
+        <button
+          type="button"
+          data-compare-import
+          className="receipt-scan"
+          aria-label="发现相似文献，查看对比"
+          onClick={upload.openComparison}
+        >
+          相似对比
+        </button>
+        <button
+          type="button"
+          aria-label="关闭相似提示，保留两份"
+          onClick={() => {
+            upload.dismissDuplicate();
+            dismiss();
+          }}
+        >
+          <X size={15} />
+        </button>
+      </div>
+    );
+  }
   if (upload.importedId) {
     const label = paperLabel(labels, activePaper.id, activePaper.title);
     return (
@@ -397,17 +429,30 @@ function ShelfContents({ upload, inspectImport }: ImportProps) {
                 <X size={16} />
               </button>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                className="rounded-lg bg-card px-3 py-2 text-ink"
-                onClick={upload.openComparison}
-              >
+            <details className="duplicate-pair" key={lastDup.newPaperId}>
+              <summary aria-label="查看两份文献标题及推荐归属">
+                {(
+                  [
+                    [lastDup.match.existingId, lastDup.match.existingTitle, '库内'],
+                    [lastDup.newPaperId, lastDup.newPaperTitle, '新上传'],
+                  ] as const
+                ).map(([id, title, role]) => (
+                  <span key={id}>
+                    <b>{role}</b>
+                    <bdi>{paperLabel(labels, id, title)}</bdi>
+                    {id === lastDup.match.diff.recommendedKeepId && <em>推荐</em>}
+                  </span>
+                ))}
+                <ChevronDown size={14} aria-hidden />
+              </summary>
+            </details>
+            <div className="duplicate-actions">
+              <button type="button" data-compare-import onClick={upload.openComparison}>
                 查看差异
               </button>
               <button
                 type="button"
-                className="rounded-lg bg-cta px-3 py-2 text-cta-ink"
+                title="确认后将另一份移至回收站"
                 onClick={() => void handleKeepRecommended()}
               >
                 保留推荐版本{keepVersion && ' ' + keepVersion}

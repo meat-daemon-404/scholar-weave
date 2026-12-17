@@ -2414,3 +2414,25 @@
     }
   }
 }
+
+/* In a short review pane the duplicate receipt and the document identity
+   both need a line. Tighten only the gaps, not the two readings or controls. */
+@media (max-height: 600px) {
+  .chat-pane:has(.similar-receipt)
+    .research-turn:last-child
+    .consistency[data-explicit='true'][data-demo='false']:has(.cons-document) {
+    & .cons-head {
+      padding-block: 4px;
+      min-height: 36px;
+    }
+    & .cons-body {
+      padding-block-start: 2px;
+    }
+    & .cons-caption {
+      margin-block-start: 1px;
+    }
+    & .cons-grid[data-count='2'] {
+      margin-block-start: 2px;
+    }
+  }
+}
