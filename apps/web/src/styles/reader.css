@@ -850,11 +850,28 @@
 }
 .reader-view .reader-line > span:first-child button {
   width: 100%;
+  min-height: 24px;
+  scroll-margin-block: 8px;
   border-radius: 4px;
   font: 12px/1.9 var(--font-mono);
   color: var(--accent);
 }
-.reader-view .reader-line > span:first-child button:is(:hover, :focus-visible),
+/* Keep solid blue for the evidence address. A browsing cursor is hollow
+   and stays inside the gutter, including at the left edge on mobile. */
+.reader-view .reader-line:not([aria-current]):has(button:focus-visible) {
+  background: var(--surface-1);
+}
+.reader-view .reader-line > span:first-child button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.reader-view .reader-line[aria-current] > span:first-child button:focus-visible {
+  outline-color: var(--cta-ink);
+  outline-offset: -3px;
+}
+.reader-view .reader-line:not([aria-current]) > span:first-child button:hover {
+  background: var(--accent-soft);
+}
 .reader-view .reader-line[aria-current] > span:first-child button {
   background: var(--accent);
   color: var(--cta-ink);

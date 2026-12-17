@@ -1,6 +1,7 @@
 import { paperLabel, usePaperLabels } from '../lib/paper-labels';
 import { checkPaper, type PaperCheck } from '../lib/inspect-paper';
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   useDeferredValue,
   useEffect,
   useId,
@@ -155,6 +156,35 @@ function textOrigin(paper: WorkspacePaper, page?: PdfPage) {
   return 'PDF 提取文本';
 }
 
+const lineHelp = '上下键逐行浏览，Home / End 到首尾行，回车在原页定位';
+
+function moveLineFocus(event: ReactKeyboardEvent<HTMLButtonElement>) {
+  if (
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey ||
+    event.nativeEvent.isComposing
+  )
+    return;
+  if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+  const group = event.currentTarget.closest('.reader-lines');
+  if (!group) return;
+  event.preventDefault();
+  // Only native PDF rows with usable text have buttons. Never land on a blank row.
+  const buttons = Array.from(group.querySelectorAll('button'));
+  const current = buttons.indexOf(event.currentTarget);
+  const next = {
+    Home: 0,
+    End: buttons.length - 1,
+    ArrowUp: current - 1,
+    ArrowDown: current + 1,
+  }[event.key];
+  if (next === undefined || !buttons[next]) return;
+  buttons[next].focus({ preventScroll: true });
+  buttons[next].scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
 type ScanProps = { onScan?: (result: PaperCheck) => void };
 export function ReaderRagPage({ onScan }: ScanProps) {
   const { activePaper } = useLibrary();
@@ -220,6 +250,9 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
   const pdfSource = usePdfDocument(activePaper.hasBinary ? activePaper.id : null);
   const evidenceRef = useRef<HTMLDivElement | null>(null);
   const paperTextRef = useRef<HTMLDivElement | null>(null);
+  // Browsing the transcription must not move the citation or its PDF highlight.
+  const followTranscript = useRef(false);
+  const [lineCursor, setLineCursor] = useState<number | null>(null);
   const selectionController = useRef<AbortController | null>(null);
   const documentController = useRef<AbortController | null>(null);
   // PaperReader is keyed by paper/version. A configuration change also discards both
@@ -395,12 +428,20 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
   }, [domId, scrollTarget, viewMode]);
 
   useLayoutEffect(() => {
+    setLineCursor(null);
     const region = evidenceRef.current;
     if (viewMode !== 'document' || !region) return;
     const lines = paperTextRef.current;
     if (!evidence) {
       // The transcript reuses its scroll container across PDF pages.
       if (lines) lines.scrollTop = 0;
+      if (followTranscript.current) {
+        // The previous row may be reused offscreen or absent on a shorter page.
+        followTranscript.current = false;
+        const entry = lines?.querySelector<HTMLButtonElement>('.reader-line button') ?? region;
+        entry.focus({ preventScroll: true });
+        entry.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      }
       return;
     }
     const hit = lines?.querySelector<HTMLElement>('[aria-current="location"]');
@@ -496,6 +537,8 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
       const offset = event.key === 'ArrowLeft' ? -1 : 1;
       const next = currentPage + offset;
       if (next < 1 || next > pageCount) return;
+      followTranscript.current =
+        event.target instanceof Element && event.target.matches('.reader-line button');
       setCurrentPage(next);
       setChosenChapter('');
       setEvidence(null);
@@ -845,6 +888,12 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
   const effectiveShowToc = showToc && !focusMode;
   const revealing = !!evidence && !evidence.local && viewMode === 'document';
   const highlightedLine = evidence?.line;
+  const entryLine =
+    lineCursor ?? (highlightedLine?.page === currentPage ? highlightedLine.lineIdx : undefined);
+  const tabStop =
+    entryLine != null && currentPageObj?.lines[entryLine]?.str.trim()
+      ? entryLine
+      : currentPageObj?.lines.findIndex((line) => line.str.trim());
   const approximate =
     evidence &&
     highlightedLine &&
@@ -1511,7 +1560,13 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                       role="region"
                       aria-label={textOrigin(activePaper, currentPageObj)}
                     >
+                      {activePaper.hasBinary && !currentPageObj.ocrStatus && (
+                        <span hidden id={domId + '-line-help'}>
+                          {lineHelp}
+                        </span>
+                      )}
                       {currentPageObj.lines.map((line, index) => {
+                        const rowId = domId + '-line-' + currentPage + '-' + index;
                         const hit =
                           highlightedLine?.page === currentPage &&
                           highlightedLine.lineIdx === index;
@@ -1523,7 +1578,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                           <div
                             key={index}
                             tabIndex={-1}
-                            id={domId + '-line-' + currentPage + '-' + index}
+                            id={rowId}
                             aria-current={hit ? 'location' : undefined}
                             data-reference-end={
                               inEntry && index === highlightedLine.lineIdx + referenceCount - 1
@@ -1539,7 +1594,11 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                               line.str.trim() ? (
                                 <button
                                   type="button"
-                                  title="在原页中定位此行"
+                                  tabIndex={index === tabStop ? 0 : -1}
+                                  onFocus={() => setLineCursor(index)}
+                                  onKeyDown={moveLineFocus}
+                                  title={lineHelp}
+                                  aria-describedby={rowId + '-text ' + domId + '-line-help'}
                                   aria-label={'在原页定位第 ' + (index + 1) + ' 行'}
                                   onClick={() => {
                                     rememberLocation();
@@ -1552,7 +1611,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                                 <span aria-hidden="true">{index + 1}</span>
                               )}
                             </span>
-                            <span>
+                            <span id={rowId + '-text'}>
                               {inEntry ? (
                                 <mark>{line.str}</mark>
                               ) : hit && evidence && !approximate ? (

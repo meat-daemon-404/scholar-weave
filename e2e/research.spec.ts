@@ -388,6 +388,49 @@ async function openWorkbook(page: Page, isMobile: boolean) {
   await expect(page.getByRole('button', { name: '放大原页' })).toBeVisible();
 }
 
+test('a long PDF transcript takes one tab stop and only commits a line on activation', async ({
+  page,
+  isMobile,
+}) => {
+  await openWorkbook(page, isMobile);
+  const lines = page.locator('.reader-lines');
+  const numbers = lines.getByRole('button');
+  const entry = lines.locator('button[tabindex="0"]');
+  await expect(numbers).toHaveCount(23);
+  await expect(entry).toHaveText('1');
+  await numbers.first().press('End');
+  await expect(numbers.last()).toBeFocused();
+  await expect(numbers.last()).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('ArrowUp');
+  await expect(numbers.nth(21)).toBeFocused();
+  await expect(entry).toHaveText('22');
+  await expect(entry).toHaveAccessibleDescription(/Source transcription on line 22.*上下键/);
+  await page.keyboard.press('Tab');
+  await expect(lines.locator('button:focus')).toHaveCount(0);
+  await page.keyboard.press('Shift+Tab');
+  await expect(numbers.nth(21)).toBeFocused();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowDown');
+  await expect(numbers.nth(1)).toBeFocused();
+  await expect(numbers.nth(1)).toBeInViewport({ ratio: 1 });
+  await expect(lines.locator('[aria-current]')).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  const hit = lines.locator('[aria-current=location]');
+  await expect(hit).toBeFocused();
+  await expect(hit.locator('mark')).toHaveText('Source transcription on line 2');
+  await page.keyboard.press('ArrowRight');
+  await expect(lines).toContainText('Reading source page 2');
+  await expect(entry).toHaveText('1');
+  await expect(hit).toHaveCount(0);
+  await numbers.first().press('End');
+  await expect(numbers.last()).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(lines).toContainText('Reading source page 1');
+  await expect(numbers.first()).toBeFocused();
+  await expect(numbers.first()).toBeInViewport({ ratio: 1 });
+  await fitsScreen(page);
+});
+
 test('arrow keys pan a magnified source without losing the page or dismissing the dialog', async ({
   page,
   isMobile,

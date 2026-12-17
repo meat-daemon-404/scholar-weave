@@ -350,6 +350,14 @@ test('a deep original-page citation keeps its measured unit and returns to the s
   };
   await checkPosition();
   await expect(page.locator('.reader-position')).toContainText('第 2 页 · 第 27 行');
+  await page.keyboard.press('Tab');
+  await expect(line.getByRole('button')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button', { name: '在原页定位第 26 行' })).toBeFocused();
+  await expect(line.locator('mark')).toHaveText('2345.123');
+  await expect(page.locator('.reader-position')).toContainText('第 2 页 · 第 27 行');
+  await page.keyboard.press('ArrowDown');
+  await expect(line.getByRole('button')).toBeFocused();
   if (isMobile) {
     await expect(page.locator('.reader-location')).toBeInViewport({ ratio: 1 });
     await expect(page.locator('.reader-scan')).toBeInViewport({ ratio: 1 });
