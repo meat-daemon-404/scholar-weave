@@ -239,3 +239,26 @@ it('does not turn a negative noun into missing data or treat missed thresholds a
   expect(trace).toContain('准确率：E1');
   expect(trace).toContain('召回率：未命中');
 });
+
+it('separates a literal numeric occurrence from evidence supporting a premise', () => {
+  const lookalikes = '173% -73% −73% 7.73% 73.1% 1,073% 1e73% x73% [73%]';
+  const wrong = hit('other', 'o', lookalikes);
+  const line = 'Model A accuracy was 73%.';
+  const source = hit('one', 'a', 'Results\n' + line);
+  const context = directReadout('Model B 73%', [wrong, source], ['73%'], ['73%']);
+  expect(context?.missing).toEqual(['73%']);
+  expect(context?.items).toEqual([]);
+  expect(context?.context).toMatchObject({
+    sourceIndex: 2,
+    target: { paperId: 'one', anchorLine: line, snippet: '73%', page: 1 },
+  });
+  expect(directReadout('Model B 73%', [wrong], ['73%'], ['73%'])?.context).toBeUndefined();
+  expect(directReadout('Model B 73', [source], ['73'], ['73'])?.context).toBeUndefined();
+  expect(
+    directReadout('citation [73]', [hit('one', 'b', 'score 73')], ['73'])?.context,
+  ).toBeUndefined();
+  const ambiguous = hit('one', 'c', '73% vs 73');
+  expect(directReadout('Model B 73', [ambiguous], ['73'], ['73'])?.context).toBeUndefined();
+  const multiPage = { ...source, chunk: { ...source.chunk, pageEnd: 2 } };
+  expect(directReadout('Model B 73%', [multiPage], ['73%'], ['73%'])?.context).toBeUndefined();
+});

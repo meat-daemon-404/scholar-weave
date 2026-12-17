@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
+import { fixture } from './pdf-fixture';
+
 test.use({ serviceWorkers: 'block' });
 
 async function ask(page: Page, question: string) {
@@ -24,6 +26,11 @@ test('the local warning describes what the current evidence cannot verify', asyn
     '28.4 BLEU on WMT 2014 English-to-German',
   );
   await expect(wrong.locator('.answer-status')).toContainText('原文摘录');
+  const scores = wrong.locator('.quick-readout');
+  await expect(scores).toContainText('归属仍待核');
+  await expect(scores).toContainText('示例节选');
+  await expect(scores.locator('[data-same-value=true]')).toContainText('英译德');
+  await expect(scores.getByRole('button', { name: /英译法/ })).toContainText('41.8 BLEU');
   const valid = await ask(page, 'Transformer 在 WMT 2014 英译法取得了 41.8 BLEU 吗？');
   await expect(valid.locator('.excerpt-warn')).toHaveCount(0);
 });
@@ -49,4 +56,62 @@ test('a simulated swapped score stays out of the final answer and clipboard', as
   const valid = await ask(page, 'Transformer WMT 2014 英译德 BLEU');
   await expect(valid.locator('.answer-status')).toContainText('语义待复核');
   await expect(valid.getByRole('button', { name: '复制回答' })).toBeVisible();
+});
+
+test('a number found for another model opens its original line without promoting the claim', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 568, height: 320 } : { width: 1366, height: 768 });
+  const requests: string[] = [];
+  await page.route('**/api/**', (r) => {
+    if (r.request().url().endsWith('/api/research/health'))
+      return r.fulfill({ json: { defaultLlmConfigured: false } });
+    requests.push(r.request().url());
+    return r.abort();
+  });
+  await page.goto('/');
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      fixture('Alpine study', [
+        [
+          'Abstract',
+          'Model A accuracy was 72%.',
+          'Model B accuracy was 81%.',
+          'Model C accuracy was 84%.',
+          'Model D accuracy was 91%.',
+        ],
+        [
+          'Results',
+          'Model A accuracy was 73%.',
+          'Model B accuracy was 81%.',
+          'Model C accuracy was 89%.',
+          'Model D accuracy was 93%.',
+        ],
+      ]),
+    );
+  await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
+  const turn = await ask(page, 'Results Model B 73%');
+  const card = turn.locator('.quick-readout');
+  const context = card.getByRole('button', { name: /核对数值 73% 的上下文/ });
+  await expect(card).toContainText('归属仍待核');
+  await expect(context).toContainText('Model A accuracy was 73%.');
+  await expect(context).toBeInViewport({ ratio: 1 });
+  await expect(context.locator('mark')).toHaveText('73%');
+  await expect(turn.locator('.excerpt-warn')).toContainText('未能核实');
+  await context.press('Enter');
+  const line = page.locator('.reader-line[aria-current=location]');
+  await expect(line).toContainText('Model A accuracy was 73%.');
+  await expect(line.locator('mark')).toHaveText('73%');
+  await page.keyboard.press('Escape');
+  await expect(context).toBeFocused();
+  const absent = await ask(page, 'Results Model A 97%');
+  await expect(absent.locator('.quick-readout')).toContainText('当前证据未支持 97%');
+  await expect(absent.locator('.number-context')).toHaveCount(0);
+  const mixed = await ask(page, 'Results Model B 73% and 97%');
+  await expect(mixed.locator('.quick-readout')).toContainText('说法待核 · 73%、97%');
+  await expect(mixed.locator('.number-context mark')).toHaveText('73%');
+  expect(requests).toEqual([]);
 });

@@ -1467,23 +1467,73 @@ export function QuickReadout({
   result,
   open,
   source,
+  position,
 }: {
   result: DirectReadout;
   open: (target: CitationTarget) => void;
   source?: string;
+  position?: string;
 }) {
   const caution = !!result.missing.length;
+  const context = result.context;
+  const overlap = !!context || result.items.some((item) => result.missing.includes(item.value));
+  const label = overlap
+    ? result.missing.length === 1
+      ? '出现相同数值，归属仍待核'
+      : '说法待核 · ' + result.missing.join('、')
+    : '当前证据未支持 ' + result.missing.join('、');
   return (
     <div className="quick-readout" data-caution={caution}>
       <strong>
         {caution ? <ShieldQuestion size={16} /> : <TextSearch size={16} />}
-        {caution ? '当前证据未支持 ' + result.missing.join('、') : '从原文提取'}
-        {source && <small>{source}</small>}
+        {caution ? label : '从原文提取'}
+        {source && context && (
+          <small className="number-origin" title={source}>
+            {source}
+          </small>
+        )}
+        {source && !context && (
+          <small>
+            {source} · {position}
+          </small>
+        )}
       </strong>
+      {context && (
+        <button
+          className="number-context"
+          type="button"
+          onClick={() => open(context.target)}
+          title={source}
+          aria-label={[
+            '核对数值 ' + context.target.snippet + ' 的上下文',
+            'E' + context.sourceIndex,
+            source,
+            position,
+            context.before + context.target.snippet + context.after,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        >
+          <small>
+            E{context.sourceIndex} · {position}
+          </small>
+          <span>
+            {context.before}
+            <mark>{context.target.snippet}</mark>
+            {context.after}
+          </span>
+          <ArrowUpRight size={15} aria-hidden />
+        </button>
+      )}
       {result.items.length > 0 && (
         <div>
           {result.items.map((item) => (
-            <button type="button" key={item.name} onClick={() => open(item.target)}>
+            <button
+              type="button"
+              key={item.name}
+              onClick={() => open(item.target)}
+              data-same-value={caution && result.missing.includes(item.value)}
+            >
               <span>{item.name}</span>
               <b>{item.value}</b>
               <small>E{item.sourceIndex}</small>
@@ -1492,7 +1542,7 @@ export function QuickReadout({
           ))}
         </div>
       )}
-      {caution && !result.items.length && (
+      {caution && !result.items.length && !context && (
         <p>
           <BookOpenText size={14} /> 可查看下方候选原文，或补充资料后再核对。
         </p>

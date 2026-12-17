@@ -877,7 +877,9 @@ export function useResearchChat() {
       });
 
     const readout =
-      csvAnswer || analysis || comparison ? undefined : directReadout(question, ragHits, pending);
+      csvAnswer || analysis || comparison
+        ? undefined
+        : directReadout(question, ragHits, pending, initialBlockedNumbers);
     const mergedSteps: TraceStep[] = [...initialSteps];
 
     // 0ms optimistic render with local grounded evidence cards immediately clickable

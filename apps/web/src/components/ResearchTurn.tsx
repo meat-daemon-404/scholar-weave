@@ -234,7 +234,8 @@ export const ResearchTurn = memo(function ResearchTurn({
   const [reasoningOpen, setReasoningOpen] = useState(false);
   const { state, Icon, label } = answerState(turn);
   const firstSource = turn.evidenceSnippets.find(
-    (e) => e.evidenceId === turn.readout?.items[0]?.sourceIndex,
+    (e) =>
+      e.evidenceId === (turn.readout?.items[0]?.sourceIndex ?? turn.readout?.context?.sourceIndex),
   );
   async function copy() {
     try {
@@ -332,17 +333,16 @@ export const ResearchTurn = memo(function ResearchTurn({
             <QuickReadout
               result={turn.readout}
               open={(target) => {
-                const index = turn.readout?.items.find(
-                  (item) => item.target === target,
-                )?.sourceIndex;
+                const index =
+                  turn.readout?.items.find((item) => item.target === target)?.sourceIndex ??
+                  turn.readout?.context?.sourceIndex;
                 const source = turn.evidenceSnippets.find(
                   (s) => s.evidenceId === index && s.paperId === target.paperId,
                 );
                 onOpenCitation({ ...source, ...target });
               }}
-              source={
-                firstSource ? firstSource.label + ' · ' + sourcePosition(firstSource) : undefined
-              }
+              position={firstSource && sourcePosition(firstSource)}
+              source={firstSource && excerptLabel(firstSource)}
             />
           )}
           {turn.isolated ? (

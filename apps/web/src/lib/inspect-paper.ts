@@ -6,6 +6,7 @@ import {
   type PdfPage,
   type RagSearchHit,
 } from '@scholarweave/research-engine';
+import { literalSpan } from './pdf-focus';
 import type { WorkspacePaper, CitationTarget } from './workspace-store';
 
 // Short, manually transcribed excerpts from arXiv:1706.03762v7, pp. 1 and 8.
@@ -134,8 +135,38 @@ export function matchPoint(paper: WorkspacePaper, r: Observation) {
     );
 }
 
+// A literal occurrence is a navigation hint only. Never add it to the
+// extracted measurements, the audit, the prompt, or the copied answer.
+function numberContext(hits: RagSearchHit[], numbers: readonly string[]) {
+  if (!numbers.length) return;
+  const wanted = new Set(numbers);
+  for (const [i, { chunk }] of hits.entries()) {
+    if (chunk.pageStart !== chunk.pageEnd) continue;
+    for (const raw of chunk.text.split('\n')) {
+      const line = raw.trim();
+      for (const match of line.matchAll(
+        /(?<![A-Za-z0-9_.,+\-−[])-?\d+(?:,\d{3})*(?:\.\d+)?(?:e[+-]?\d+)?%?(?![A-Za-z0-9_%％\]]|[.,]\d|\s+[%％])/gi,
+      )) {
+        const snippet = match[0];
+        // If the reader would mark a different occurrence (e.g. the 73
+        // in "73% vs 73"), don't offer an ambiguous shortcut.
+        if (!wanted.has(snippet) || literalSpan(line, snippet)?.start !== match.index) continue;
+        const left = line.slice(0, match.index);
+        const right = line.slice(match.index + snippet.length);
+        return {
+          sourceIndex: i + 1,
+          target: { paperId: chunk.paperId, page: chunk.pageStart, anchorLine: line, snippet },
+          before: left.length > 42 ? '…' + left.slice(-42) : left,
+          after: right.length > 30 ? right.slice(0, 30) + '…' : right,
+        };
+      }
+    }
+  }
+}
+
 export interface DirectReadout {
   missing: string[];
+  context?: ReturnType<typeof numberContext>;
   items: { name: string; value: string; target: CitationTarget; sourceIndex: number }[];
 }
 
@@ -145,6 +176,7 @@ export function directReadout(
   goal: string,
   hits: RagSearchHit[],
   missing: string[],
+  unverifiedNumbers: readonly string[] = [],
 ): DirectReadout | undefined {
   const items: DirectReadout['items'] = [];
   const time = /训练时长|训练时间|训练了多久|多久|多少天|几天|how long|duration/i.test(goal);
@@ -202,7 +234,12 @@ export function directReadout(
       .match(/^\s*(?:块|张|个|台)?\s*(TPU|GPU|BLEU|P100|小时|天|%)/i);
     return unit ? x + ' ' + unit[1] : x;
   });
-  return items.length || missing.length ? { items, missing: claims } : undefined;
+  if (!items.length && !missing.length) return;
+  return {
+    items,
+    missing: claims,
+    context: items.length ? undefined : numberContext(hits, unverifiedNumbers),
+  };
 }
 
 export function reviewKey(check: PaperCheck, group: PaperCheck['groups'][number]) {
