@@ -127,3 +127,84 @@ test('compact evidence controls identify the active metric without shifting the 
   }
   await expect(page.locator('blockquote mark')).toHaveText('41.8 BLEU');
 });
+
+test('the score, units and source controls remain distinct at text zoom and narrow breakpoints', async ({
+  page,
+  isMobile,
+}) => {
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.goto('/');
+  const strip = page.locator('.proof-strip');
+  const current = strip.locator('button[aria-pressed=true]');
+  const cases = isMobile
+    ? ([
+        [349, 100],
+        [320, 200],
+        [390, 150],
+        [460, 125],
+      ] as const)
+    : ([
+        [991, 100],
+        [844, 200],
+        [1366, 150],
+      ] as const);
+  for (const [width, scale] of cases) {
+    await page.setViewportSize({ width, height: 768 });
+    let height: number | undefined;
+    for (const [index, value] of ['41.8 BLEU', '28.4 BLEU', '3.5 days'].entries()) {
+      if (index) await current.press('ArrowRight');
+      else await current.press('Home');
+      await expect(current).toBeFocused();
+      await expect(strip.locator('mark')).toHaveText(value);
+      await strip.evaluate((bar, zoom) => {
+        const nodes = [bar, ...bar.querySelectorAll<HTMLElement>('button,blockquote,mark,span,b')];
+        nodes.forEach((node) => node.style.removeProperty('font-size'));
+        const sizes = nodes.map((node) => parseFloat(getComputedStyle(node).fontSize));
+        if (zoom !== 100)
+          nodes.forEach((node, i) => (node.style.fontSize = (sizes[i]! * zoom) / 100 + 'px'));
+      }, scale);
+      await strip.scrollIntoViewIfNeeded();
+      const report = await strip.evaluate((bar) => {
+        const bounds = bar.getBoundingClientRect();
+        const problems: string[] = [];
+        const boxes: { name: string; left: number; right: number; top: number; bottom: number }[] =
+          [];
+        for (const item of bar.querySelectorAll('button,blockquote > span,.proof-label')) {
+          if (!item.getClientRects().length) continue;
+          const name = item.getAttribute('aria-label') ?? item.textContent ?? '';
+          const box = item.getBoundingClientRect();
+          const content = document.createRange();
+          content.selectNodeContents(item);
+          const text = content.getBoundingClientRect();
+          const left = Math.min(box.left, text.left),
+            right = Math.max(box.right, text.right);
+          if (left < bounds.left - 1 || right > bounds.right + 1) problems.push('clipped ' + name);
+          if (item.tagName === 'BUTTON' && (left < box.left - 1 || right > box.right + 1))
+            problems.push('overflow ' + name);
+          for (const other of boxes)
+            if (
+              left < other.right - 0.5 &&
+              right > other.left + 0.5 &&
+              box.top < other.bottom - 0.5 &&
+              box.bottom > other.top + 0.5
+            )
+              problems.push(name + ' overlaps ' + other.name);
+          boxes.push({ name, left, right, top: box.top, bottom: box.bottom });
+        }
+        return { height: bounds.height, problems };
+      });
+      expect(report.problems, width + 'px / ' + scale + '% / ' + value).toEqual([]);
+      height ??= report.height;
+      expect(Math.abs(report.height - height)).toBeLessThan(1);
+      await expect(current).toBeInViewport({ ratio: 1 });
+    }
+    await current.press('Tab');
+    await expect(action(page, '下一条证据')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(action(page, '查看 3.5 days 的示例原句')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(action(page, '查看示例原文')).toBeFocused();
+  }
+});

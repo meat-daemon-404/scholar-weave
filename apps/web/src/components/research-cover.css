@@ -725,9 +725,16 @@
   background: var(--surface-1);
   color: var(--ink-2);
   font-size: 13px;
-  justify-content: space-between;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.proof-switch,
+.proof-actions {
+  flex: none;
 }
 .proof-strip button {
+  flex-shrink: 0;
+  scroll-margin-block: 8px;
   min-height: 40px;
   justify-content: center;
   gap: 6px;
@@ -763,15 +770,26 @@
 }
 .proof-strip blockquote {
   display: flex;
-  flex: 1;
+  /* Reserve one stable measure for all three scores. Let whole control
+     groups wrap instead of squeezing a number under the next button. */
+  flex: 1 0 7.3em;
+  container: proof / inline-size;
   align-items: center;
   justify-content: center;
   gap: 5px;
-  font:
-    16px/1.3 Georgia,
-    serif;
+  font: inherit;
   white-space: nowrap;
   min-width: 0;
+}
+.proof-strip blockquote:not(.proof-locations) {
+  font-family: Georgia, serif;
+}
+.proof-strip blockquote:not(.proof-locations) > span,
+.proof-strip blockquote:not(.proof-locations) mark {
+  font-size: 1.15em;
+}
+.proof-strip .cover-quote-link {
+  line-height: 1.2;
 }
 .proof-strip mark {
   color: var(--accent);
@@ -825,9 +843,6 @@
   .cover-points button {
     padding-inline: 8px;
   }
-  .proof-strip blockquote span {
-    display: none;
-  }
 }
 @container (681px <= width <= 960px) {
   .case-study {
@@ -850,6 +865,9 @@
   }
 }
 @container (max-width:753px) {
+  .cover-points button {
+    min-width: calc(4em + 4px);
+  }
   .proof-strip .cover-points button[aria-pressed='false'] {
     display: none;
   }
@@ -947,13 +965,12 @@
     flex: 1 0 auto;
   }
   .proof-strip {
-    flex-wrap: wrap;
     padding: 4px 9px;
     gap: 0 4px;
     border-radius: 0 0 17px 17px;
   }
   .proof-actions {
-    gap: 0;
+    gap: 0.65em;
   }
   .proof-actions button {
     padding-inline: 4px;
@@ -975,14 +992,11 @@
   .proof-strip {
     padding-inline: 4px;
     font-size: 12px;
-    flex-wrap: nowrap;
   }
   .cover-points button {
     width: 50px;
   }
-  .proof-strip blockquote {
-    font-size: 15px;
-  }
+
   .proof-actions button {
     gap: 2px;
   }
@@ -1014,9 +1028,7 @@
   .proof-strip {
     gap: 0;
   }
-  .proof-strip blockquote {
-    font-size: 13px;
-  }
+
   .cover-points button {
     width: 46px;
     font-size: 11px;
@@ -1063,16 +1075,26 @@
   }
 }
 
-.research-cover[data-compact='false'] .proof-locations {
-  container: proof / inline-size;
-}
 .proof-strip .proof-locations {
-  font: inherit;
   font-variant-numeric: tabular-nums;
+}
+.proof-strip blockquote > span {
+  display: none;
+}
+/* Only show surrounding context if it fits the actual reading column. */
+@container proof (min-width: 20em) {
+  .proof-strip .proof-locations > span {
+    display: inline;
+  }
+}
+@container proof (min-width: 26em) {
+  .proof-strip blockquote:not(.proof-locations) > span {
+    display: inline;
+  }
 }
 /* Keep the excerpt attributed when the live reading column can fit it,
    including the two-row phone layout. */
-@container proof (min-width: 102px) {
+@container proof (min-width: 7.6em) {
   .proof-strip .proof-locations .proof-origin {
     display: inline;
   }
@@ -1092,10 +1114,7 @@
     display: none;
   }
   .research-cover[data-compact='false'] .proof-read {
-    width: 46px;
-  }
-  .proof-strip .proof-locations {
-    font-size: 13px;
+    min-width: 46px;
   }
 }
 @container (max-width: 360px) {
@@ -1108,17 +1127,12 @@
 }
 
 /* A narrow handset still needs room for both source actions and the score. */
-@container (max-width: 348px) {
+@container (max-width: 379px) {
   .research-cover[data-compact='false'] .proof-strip {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
     padding: 2px 6px 4px;
   }
-  .research-cover[data-compact='false'] .proof-switch {
-    justify-content: space-between;
-  }
   .research-cover[data-compact='false'] .proof-actions {
-    grid-column: 1 / -1;
+    flex-basis: 100%;
     border-top: 1px solid var(--line);
   }
   .research-cover[data-compact='false'] .proof-actions button {
