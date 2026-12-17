@@ -28,6 +28,7 @@ export type PaperCheck = ConsistencyReport & {
   digest?: string;
   total: number;
   explicit: boolean;
+  questionFocus?: { subjects: string[]; matches: number[] };
 };
 export type EvidenceNote = {
   paperId: string;
@@ -55,6 +56,37 @@ export function checkPaper(paper: WorkspacePaper, explicit = true): PaperCheck |
     total: paper.pageCount,
     explicit,
   };
+}
+
+// Navigation only. Keep the detector's order, evidence, and review keys intact.
+// Match a complete model or method label, never the value proposed by the user.
+function questionFocus(question: string, groups: PaperCheck['groups']) {
+  const ids = new Set<string>();
+  const text = question.normalize('NFKC');
+  for (const match of text.matchAll(
+    /(?:\b(models?|methods?)\s+|(模型|方法)\s*)([A-Z0-9][\w-]{0,18})(?![\w-]|\.\d)/gi,
+  )) {
+    const id = match[3]!;
+    // Don't treat English prose ("the model achieved") or metrics as names.
+    const kind = match[2] === '模型' || /^model/i.test(match[1] ?? '') ? 'model' : 'method';
+    const key = kind + ' ' + id.toLowerCase();
+    // Unrecognized identifiers should be short labels, not words in prose.
+    if (!/^[a-z]\d{0,2}$|^\d{1,3}$/i.test(id) && !groups.some((g) => g.scope.toLowerCase() === key))
+      continue;
+    if (/^f1$/i.test(id) || text[match.index + match[0].length] === '%') continue;
+    ids.add(key);
+    const tail = text.slice(match.index + match[0].length);
+    const extra = tail.match(
+      /^\s*(?:and\b|or\b|vs\.?|\bto\b|[/,、&和或与及])\s*([A-Z]\d{0,2})(?![\w-]|[.%])/i,
+    );
+    if (extra) ids.add(kind + ' ' + extra[1]!.toLowerCase());
+  }
+  if (!ids.size) return;
+  const matches = groups.flatMap((group, index) => {
+    const scope = group.scope.toLowerCase().replace(/\s+/g, ' ').trim();
+    return ids.has(scope) ? [index] : [];
+  });
+  return { subjects: [...ids], matches };
 }
 
 export function checkForQuestion(paper: WorkspacePaper | undefined, question: string) {
@@ -103,7 +135,7 @@ export function checkForQuestion(paper: WorkspacePaper | undefined, question: st
     return metrics.length ? metrics.some((m) => m === g.metric) : explicit;
   });
   return groups.length && (explicit || groups.some((g) => g.differs) || metrics.includes('BLEU'))
-    ? { ...report, groups }
+    ? { ...report, groups, questionFocus: questionFocus(question, groups) }
     : undefined;
 }
 

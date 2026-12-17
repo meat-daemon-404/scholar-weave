@@ -323,7 +323,10 @@ export function ConsistencyPanel({
   const [titleOpen, setTitleOpen] = useState(false);
   const summaryId = useId();
   const scopeId = useId();
-  const [index, setIndex] = useState(0);
+  const focus = check.questionFocus;
+  const unique =
+    focus?.subjects.length === 1 && focus.matches.length === 1 ? focus.matches[0] : undefined;
+  const [index, setIndex] = useState(unique ?? 0);
   const [selection, setSelection] = useState<Record<number, number[]>>({});
   const [chosenOnly, setChosenOnly] = useState(false);
   const list = useRef<HTMLDivElement>(null);
@@ -671,6 +674,21 @@ export function ConsistencyPanel({
                       ? (group.records.some((o) => o.kind === 'abstract') ? '摘要' : '正文') +
                         '和表格出现相同数值'
                       : '所列位置的数值相同');
+  const focusedLabel = focus?.subjects.length === 1 ? objectLabel(focus.subjects[0]!) : '';
+  const firstRecord = group?.records[0];
+  const sameReading =
+    unique === index &&
+    group?.status === 'equal' &&
+    !multiple &&
+    !method &&
+    !unreadable &&
+    !limitation &&
+    firstRecord &&
+    !review &&
+    !group.attribution &&
+    !unaligned &&
+    !group.conversion &&
+    group.records.every((r) => r.unit === firstRecord.unit && r.value === firstRecord.value);
   const sourcePages = Array.from(new Set(group?.records.map((r) => r.page))).sort((a, b) => a - b);
   const slots = Math.min(42, check.total);
   const scope = check.demo
@@ -823,13 +841,58 @@ export function ConsistencyPanel({
             {recognized > 0 && ' · 其中 ' + recognized + ' 页可核对 OCR 候选'}
           </p>
         )}
+        {focus && group && (
+          <div className="cons-question" data-current={unique === index} aria-live="polite">
+            {unique === index ? (
+              <>
+                <span>提问对象</span>
+                <b>{subject}</b>
+                {pair && group.records.length === 2 && !review && (
+                  <strong>{group.records.map((r) => r.value + r.unit).join(' / ')}</strong>
+                )}
+                {sameReading && (
+                  <strong>
+                    原文 {firstRecord.value}
+                    {firstRecord.unit}
+                  </strong>
+                )}
+              </>
+            ) : unique !== undefined ? (
+              <>
+                <b>当前 · {subject}</b>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigate(unique);
+                    groupPicker.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  回到 {focusedLabel}
+                </button>
+              </>
+            ) : (
+              <>
+                <span>
+                  {!focusedLabel
+                    ? '涉及多个对象，请逐组核对'
+                    : !focus.matches.length
+                      ? '未匹配到 ' + focusedLabel + ' 的对照组'
+                      : focusedLabel + ' 有多组记录，请逐组核对'}
+                </span>
+                <b>当前 · {subject}</b>
+              </>
+            )}
+          </div>
+        )}
         <div className="cons-result">
           <h3 id={summaryId} aria-live="polite">
-            {canFilter && summary === difference
-              ? filtered && subset
-                ? '所选原文摘录'
-                : '整组' + summary
-              : summary}
+            {sameReading
+              ? group.records.length + ' 处读数相同'
+              : canFilter && summary === difference
+                ? filtered && subset
+                  ? '所选原文摘录'
+                  : '整组' + summary
+                : summary}
           </h3>
           {pair && !review && (
             <span className="cons-caution">
@@ -894,7 +957,7 @@ export function ConsistencyPanel({
                 >
                   {comparable.map((g, j) => (
                     <option value={j} key={j}>
-                      {j + 1} ·{' '}
+                      {j + 1} · {unique === j && '提问对象 · '}
                       {reviewable.length > 0 &&
                         (acceptsOpinion(g) ? reviewed[j] || '待复核' : '仅对照') + ' · '}
                       {[g.dataset, objectLabel(g.scope), g.metric].filter(Boolean).join(' · ')} · 第{' '}
@@ -932,7 +995,7 @@ export function ConsistencyPanel({
                     复核工具 <ChevronDown size={14} aria-hidden />
                   </button>
                 )}
-                {subject}{' '}
+                {!focus && subject}{' '}
                 {!check.demo && check.title.length > 32 ? (
                   <button
                     type="button"

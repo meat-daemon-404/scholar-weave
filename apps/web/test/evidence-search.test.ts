@@ -262,3 +262,44 @@ it('separates a literal numeric occurrence from evidence supporting a premise', 
   const multiPage = { ...source, chunk: { ...source.chunk, pageEnd: 2 } };
   expect(directReadout('Model B 73%', [multiPage], ['73%'], ['73%'])?.context).toBeUndefined();
 });
+
+it('uses the exact subject to open a group without reordering or removing any evidence', () => {
+  const input = {
+    source: 'upload',
+    id: 'group-focus',
+    hasBinary: true,
+    pageCount: 2,
+    pages: [
+      {
+        num: 1,
+        text: 'Abstract\nModel A accuracy was 72%.\nModel B accuracy was 81%.\nModel B2 accuracy was 87%.',
+      },
+      {
+        num: 2,
+        text: 'Results\nModel A accuracy was 73%.\nModel B accuracy was 81%.\nModel B2 accuracy was 86%.',
+      },
+    ],
+  } as WorkspacePaper;
+  const groups = checkForQuestion(input, 'Accuracy?')!.groups;
+  expect(groups).toHaveLength(3);
+  for (const question of [
+    'Model B accuracy was 73%?',
+    '模型Ｂ的准确率是多少？',
+    'model b accuracy',
+  ]) {
+    const check = checkForQuestion(input, question)!;
+    expect(check.groups).toEqual(groups);
+    expect(check.questionFocus?.matches).toEqual([groups.findIndex((g) => g.scope === 'model b')]);
+  }
+  expect(checkForQuestion(input, 'Model B2 accuracy')?.questionFocus?.matches).toEqual([
+    groups.findIndex((g) => g.scope === 'model b2'),
+  ]);
+  expect(checkForQuestion(input, 'Method B accuracy')?.questionFocus?.matches).toEqual([]);
+  expect(
+    checkForQuestion(input, 'Model B and Model A accuracy')?.questionFocus?.subjects,
+  ).toHaveLength(2);
+  expect(checkForQuestion(input, '模型B和A的准确率')?.questionFocus?.subjects).toHaveLength(2);
+  expect(
+    checkForQuestion(input, 'What accuracy did the model achieve?')?.questionFocus,
+  ).toBeUndefined();
+});
