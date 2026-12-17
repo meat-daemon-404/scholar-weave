@@ -47,3 +47,98 @@ test('the opening revision shows both source lines and follows the physical PDFs
   await expect(preview).toHaveCount(0);
   await expect(page.getByText('请选择两个不同的版本。')).toBeVisible();
 });
+
+test('a pending second PDF is not missing, and a failed read stays recoverable after swapping sides', async ({
+  page,
+  isMobile,
+}) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 568 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.route('**/api/research/agent/**', (r) => r.abort());
+  await page.goto('/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('文献与版本').click();
+  const source = (title: string, value: number) =>
+    fixture(title, [
+      [
+        'Abstract',
+        'Model B latency was ' + value + ' ms.',
+        'The number was measured across thirty independent repetitions.',
+      ],
+    ]);
+  const prefix = 'Experiment ' + 'chapter-'.repeat(12);
+  await page
+    .getByLabel('上传本地 PDF')
+    .setInputFiles([
+      source(prefix + 'Baseline', 1234),
+      source(prefix + 'Revised', 3456),
+      source('Reference', 5678),
+    ]);
+  await expect(page.locator('.batch-receipt')).toContainText('入库 3');
+  await page.reload();
+  await button('文献与版本').click();
+  await expect(page.locator('.ingest-item').filter({ hasText: 'Reference' })).toBeVisible();
+  // Only defer delivery of IDB values to the app. The backing store is intact for retry.
+  await page.evaluate(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (key) {
+      const req = get.call(this, key);
+      if (this.name !== 'paper_pages' || !String(key).includes('upload-experiment')) return req;
+      const pending = {} as { result?: unknown; onsuccess?: () => void };
+      req.onsuccess = () => {
+        const event = 'read:' + key;
+        document.addEventListener(
+          event,
+          (e) => {
+            pending.result = (e as CustomEvent).detail ? req.result : undefined;
+            pending.onsuccess?.();
+          },
+          { once: true },
+        );
+        document.body.setAttribute('data-ready-' + key, 'true');
+      };
+      return pending as IDBRequest;
+    };
+  });
+  await button('跨版本对比').click();
+  const a = page.getByLabel(/基准版本/),
+    b = page.getByLabel(/目标版本/);
+  const options = await a.locator('option').allTextContents();
+  await a.selectOption({ index: options.findIndex((s) => s.includes('Baseline')) });
+  await b.selectOption({ index: options.findIndex((s) => s.includes('Revised')) });
+  const base = await a.inputValue(),
+    updated = await b.inputValue();
+  const settle = async (key: string, ok: boolean) => {
+    await expect(page.locator('body')).toHaveAttribute('data-ready-' + key, 'true');
+    await page.evaluate(
+      ({ key, ok }) => {
+        document.body.removeAttribute('data-ready-' + key);
+        document.dispatchEvent(new CustomEvent('read:' + key, { detail: ok }));
+      },
+      { key, ok },
+    );
+  };
+  const status = page.locator('.comparison-message');
+  await settle(base, true);
+  await expect(status).toContainText('A 已读取');
+  await expect(status).toContainText('B 读取中');
+  await expect(button('重新读取')).toHaveCount(0);
+  await button('交换对比版本').click();
+  await expect(status).toContainText('A 读取中');
+  await expect(status).toContainText('B 已读取');
+  await settle(updated, false);
+  await expect(status).toContainText('未读到文献 A 的全文');
+  const retry = button('重新读取');
+  await expect(retry).toBeInViewport({ ratio: 1 });
+  await retry.press('Enter');
+  await expect(button('正在重读…')).toBeFocused();
+  await expect(button('正在重读…')).toBeDisabled();
+  await expect(status).not.toContainText('未读到');
+  await settle(updated, true);
+  await expect(page.locator('.version-summary')).toBeVisible();
+  await expect(page.locator('.ingest-compare')).toBeFocused();
+  await expect(a).toHaveValue(updated);
+  await expect(b).toHaveValue(base);
+});

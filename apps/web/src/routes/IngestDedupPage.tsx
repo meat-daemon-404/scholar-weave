@@ -243,43 +243,73 @@ export function IngestDedupPage({
     [papers, paperBId],
   );
 
-  const [texts, setTexts] = useState<Record<string, PaperColdPages | null>>({});
-  const [retryRead, setRetryRead] = useState(0);
-  const missing = [paperA, paperB].find((p) => !p.pages && texts[p.id] === null);
+  // A swap only changes presentation. A different pair or retry starts a
+  // fresh request: undefined = pending, null = a completed read with no text.
+  const [first, second] =
+    activeTab === 'dedup' && paperA.id !== paperB.id
+      ? [paperA, paperB]
+          .filter((p) => !p.pages)
+          .map((p) => p.id)
+          .sort()
+      : [];
+  const pair = useMemo(() => ({ first, second }), [first, second]);
+  const [retry, setRetry] = useState<{ pair: typeof pair }>();
+  const request = useMemo(() => ({ ...pair, retrying: retry?.pair === pair }), [pair, retry]);
+  type PageMap = Partial<Record<string, PaperColdPages | null>>;
+  const [read, setRead] = useState<{ request: typeof request; pages: PageMap }>();
+  const texts = read?.request === request ? read.pages : undefined;
+  const retryFocus = useRef(false);
   useEffect(() => {
-    if (activeTab !== 'dedup' || paperA.id === paperB.id) return;
     let stale = false;
-    void Promise.all(
-      [paperA, paperB]
-        .filter((p) => !p.pages)
-        .map(async (p) => {
-          const doc = await loadPaperPages(p.id).catch(() => null);
-          if (!stale)
-            setTexts((prev) => {
-              // Retain only the current pair, and reuse its page maps across swaps.
-              const companion = p.id === paperA.id ? paperB : paperA;
-              return { [p.id]: doc, [companion.id]: prev[companion.id] ?? null };
-            });
-        }),
-    );
+    for (const id of [request.first, request.second]) {
+      if (!id) continue;
+      void loadPaperPages(id)
+        .catch(() => null)
+        .then((doc) => {
+          if (stale) return;
+          setRead((prev) => ({
+            request,
+            pages: { ...(prev?.request === request ? prev.pages : {}), [id]: doc },
+          }));
+        });
+    }
     return () => {
       stale = true;
     };
-  }, [activeTab, paperA, paperB, retryRead]);
+  }, [request]);
+  const sides = [paperA, paperB].map((paper, i) => ({
+    label: i === 0 ? 'A' : 'B',
+    pages: paper.pages ?? texts?.[paper.id]?.pages,
+    missing: !paper.pages && texts?.[paper.id] === null,
+  }));
+  const waiting = sides.some((s) => !s.pages && !s.missing);
+  const unavailable = sides
+    .filter((s) => s.missing)
+    .map((s) => s.label)
+    .join('、');
 
   const dedup = useMemo(() => {
-    if (
-      activeTab !== 'dedup' ||
-      paperA.id === paperB.id ||
-      (!paperA.pages && !texts[paperA.id]) ||
-      (!paperB.pages && !texts[paperB.id])
-    )
-      return null;
-    return comparePaperVersions(
-      paperA.pages ? paperA : { ...paperA, ...texts[paperA.id]! },
-      paperB.pages ? paperB : { ...paperB, ...texts[paperB.id]! },
-    );
+    if (activeTab !== 'dedup' || paperA.id === paperB.id) return null;
+    const a = paperA.pages ? paperA : texts?.[paperA.id];
+    const b = paperB.pages ? paperB : texts?.[paperB.id];
+    if (!a || !b) return null;
+    return comparePaperVersions({ ...paperA, ...a }, { ...paperB, ...b });
   }, [activeTab, paperA, paperB, texts]);
+  useLayoutEffect(() => {
+    if (!retryFocus.current) return;
+    if (!request.retrying) {
+      retryFocus.current = false;
+      return;
+    }
+    if (waiting) return;
+    retryFocus.current = false;
+    if (dedup && document.activeElement === document.body) {
+      const result = root.current?.querySelector<HTMLElement>('.ingest-compare');
+      result?.focus({ preventScroll: true });
+      result?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    }
+  }, [request, waiting, dedup]);
+
   async function retryPage(page: number) {
     if (isParsing || !activePaper.pages) return;
     const update = (state: ScanFeedback['state'], message: string) =>
@@ -858,7 +888,11 @@ export function IngestDedupPage({
       )}
 
       {activeTab === 'dedup' && (
-        <section className="ingest-compare flex flex-col gap-3">
+        <section
+          tabIndex={-1}
+          aria-label="跨版本对比工作区"
+          className="ingest-compare flex flex-col gap-3"
+        >
           <div className="version-selectors">
             <label className="flex flex-col gap-1 text-xs text-ink-2">
               <span>
@@ -941,26 +975,34 @@ export function IngestDedupPage({
                 </>
               ) : paperA.id === paperB.id ? (
                 '请选择两个不同的版本。'
-              ) : missing ? (
-                <>
-                  <strong>无法读取《{missing.title}》的全文</strong>
-                  <span>请重试，或回到文献库重新导入原件。</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTexts((prev) => {
-                        const next = { ...prev };
-                        delete next[missing.id];
-                        return next;
-                      });
-                      setRetryRead((r) => r + 1);
-                    }}
-                  >
-                    重新读取
-                  </button>
-                </>
               ) : (
-                '正在读取原件…'
+                <div className="version-read">
+                  <strong>
+                    {waiting ? '正在读取本机全文' : '未读到文献 ' + unavailable + ' 的全文'}
+                  </strong>
+                  <div className="version-read-pair">
+                    {sides.map((side) => (
+                      <span key={side.label} data-missing={side.missing}>
+                        <b>{side.label}</b>{' '}
+                        {side.missing ? '未读到' : side.pages ? '已读取' : '读取中'}
+                      </span>
+                    ))}
+                  </div>
+                  {!waiting && <span>请重试，或回到文献库重新导入原件。</span>}
+                  {(!waiting || request.retrying) && (
+                    <button
+                      type="button"
+                      aria-disabled={waiting}
+                      onClick={(e) => {
+                        if (waiting) return;
+                        retryFocus.current = document.activeElement === e.currentTarget;
+                        setRetry({ pair });
+                      }}
+                    >
+                      {waiting ? '正在重读…' : '重新读取'}
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
