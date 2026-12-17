@@ -881,6 +881,8 @@
 }
 
 .sw-net-frame {
+  /* Anchor the offscreen keyboard hint here so it cannot scroll the outer page. */
+  position: relative;
   overflow: hidden;
   box-shadow: var(--shadow);
 }
@@ -1356,5 +1358,149 @@
   }
   .sw-net-frame[data-network='true'] .sw-net-label:not([data-tight-alias]) {
     font-size: 11px;
+  }
+}
+
+/* Use the short edge for the plot, not a stacked header. Keep the full-width
+   reading order when a report or a missing-text warning precedes the plot. */
+@media (orientation: landscape) and (max-height: 480px) {
+  @container (min-width:530px) and (max-width:900px) {
+    .sw-net > section > .net-launch {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      margin-top: 6px;
+      padding: 12px 16px;
+      gap: 16px;
+      background:
+        linear-gradient(105deg, #091733 12%, transparent 80%),
+        radial-gradient(ellipse at 77% 50%, #194b79, transparent 50%),
+        radial-gradient(#c7e9ff2b 0.7px, transparent 1px) 0 0 /18px 18px,
+        #101f48;
+      & .net-start > svg {
+        display: none;
+      }
+      & .net-start h2 {
+        font-size: 21px;
+      }
+      & .net-start p {
+        font-size: 13px;
+        line-height: 1.5;
+        margin: 4px 0 10px;
+      }
+      & .net-start .sw-net-button {
+        min-height: 36px;
+      }
+      & .net-sample {
+        padding: 0;
+        gap: 3px;
+        border: 0;
+      }
+      & .net-sample > svg {
+        max-height: clamp(75px, calc(100dvh - 250px), 170px);
+      }
+      & .net-sample span:last-child {
+        min-height: 36px;
+      }
+    }
+    .sw-net > section:has(> .sw-net-guide + .sw-net-frame) {
+      display: grid;
+      grid-template-columns: clamp(154px, 26cqi, 208px) minmax(0, 1fr);
+      column-gap: 10px;
+      grid-template-rows: max-content max-content 1fr;
+      & > * {
+        grid-column: 1/-1;
+        min-width: 0;
+      }
+      & > .sw-net-header,
+      & > .sw-net-guide {
+        grid-column: 1;
+        align-self: start;
+      }
+      & > .sw-net-header {
+        gap: 6px;
+      }
+      & > .sw-net-header h1 {
+        font-size: 15px;
+        text-wrap: balance;
+      }
+      & > .sw-net-header .sw-net-actions {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        width: 100%;
+        gap: 4px;
+      }
+      & > .sw-net-header .sw-net-button {
+        justify-content: flex-start;
+        min-height: 32px;
+        padding: 3px 8px;
+      }
+      & > .sw-net-header .sw-net-button:first-child {
+        grid-column: 1/-1;
+      }
+      & > .sw-net-header .sw-net-button:not(:first-child) {
+        justify-content: center;
+        padding-inline: 3px;
+        font-size: 12px;
+      }
+      & > .sw-net-header .sw-net-button:not(:first-child) svg {
+        display: none;
+      }
+      & > .sw-net-guide {
+        row-gap: 4px;
+        line-height: 1.45;
+      }
+      & > .sw-net-guide span {
+        overflow-wrap: anywhere;
+      }
+      & > .sw-net-guide .sw-net-inspect {
+        min-height: 34px;
+        background: var(--accent-soft);
+        padding-inline: 5px;
+        border-radius: 7px;
+      }
+      & > .sw-net-frame {
+        grid-area: 1/2/4/3;
+        margin-top: 0;
+        align-self: start;
+        & .sw-net-tools {
+          padding: 3px 5px;
+          gap: 3px;
+          flex-wrap: wrap;
+        }
+        & .sw-net-search {
+          flex: 1 1 96px;
+          height: 34px;
+        }
+        & .sw-net-search:not(:focus-within) {
+          border-bottom-color: transparent;
+        }
+        & .sw-net-search input {
+          font-size: 16px;
+          text-overflow: ellipsis;
+        }
+        & .sw-net-search:has([role='status']) {
+          flex-basis: 238px;
+        }
+        & .net-switch {
+          margin: 0;
+          padding: 0;
+        }
+        & :is(.net-switch, .sw-net-zoom) button,
+        & .sw-net-project {
+          min-width: 32px;
+          width: 32px;
+          height: 34px;
+          padding: 0;
+          justify-content: center;
+        }
+        & :is(.net-switch, .sw-net-zoom) button span,
+        & .sw-net-project span {
+          display: none;
+        }
+        & .sw-net-viewport {
+          scroll-margin-block-start: 96px;
+          height: clamp(162px, calc(100dvh - 162px), 320px);
+        }
+      }
+    }
   }
 }

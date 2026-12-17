@@ -299,3 +299,38 @@ test('a route row locates the directed hop, and dismissing a path preserves keyb
   await expect(target).toBeFocused();
   await expect(target).toHaveValue('');
 });
+
+test('short landscape keeps the example, plot and node action in view', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 568, height: 320 } : { width: 844, height: 390 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.goto('/');
+  const action = (name: string) => page.getByRole('button', { name, exact: true });
+  await action('图谱').click();
+  const sample = action('查看示例图谱');
+  await expect(sample).toBeInViewport({ ratio: 0.99 });
+  await sample.click();
+  const chart = page.getByLabel('可滚动引用图谱');
+  await expect(chart).toBeInViewport({ ratio: 0.99 });
+  await expect(chart.getByRole('button')).toHaveCount(22);
+  const node = chart.getByRole('button', { name: /^Retrieval-Augmented/ });
+  await node.click();
+  const inspect = page.getByRole('button', { name: /^查看引用详情：/ });
+  await expect(inspect).toBeInViewport({ ratio: 0.99 });
+  await expect(chart).toBeInViewport({ ratio: 0.99 });
+  await inspect.click();
+  const back = action('返回选中节点');
+  await expect(back).toBeInViewport({ ratio: 0.99 });
+  // Only the workspace should scroll. Moving the document clips the navigation bar.
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await back.click();
+  await expect(action('专注看图')).toBeInViewport({ ratio: 0.99 });
+  await expect(node).toBeFocused();
+  await expect(node).toBeInViewport();
+  await expect(inspect).toBeInViewport({ ratio: 0.99 });
+  await expect(chart).toBeInViewport({ ratio: 0.99 });
+});
