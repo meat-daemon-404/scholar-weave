@@ -1283,3 +1283,93 @@
     display: none;
   }
 }
+
+/* A citation is a pair: the original line and the machine-readable text.
+   On short screens use the available width rather than stacking two lenses. */
+@media (orientation: landscape) and (max-height: 500px) {
+  @container paper (min-width: 510px) {
+    .reader-layout[data-evidence='true']
+      .reader-context:has(.reader-canvas[data-lens='true']):has(.reader-line[aria-current]) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      --lens-height: clamp(106px, calc(100dvh - 205px), 230px);
+      scroll-margin-block: 4px;
+      & .reader-canvas {
+        display: contents;
+      }
+      & :is(.reader-location, .reader-caution, .pdf-info) {
+        grid-column: 1/-1;
+      }
+      & .reader-location {
+        padding: 4px 10px;
+        gap: 4px 9px;
+      }
+      & .pdf-info {
+        padding: 2px 6px;
+        gap: 4px;
+        background: var(--shelf);
+        border-bottom: 1px solid var(--line);
+      }
+      & .pdf-info .reader-nav {
+        flex: 1 0 auto;
+        margin-right: 0;
+        gap: 4px;
+      }
+      & .pdf-info .reader-zoom button {
+        padding-inline: 4px;
+        font-size: 12px;
+      }
+      & .pdf-info .chapter-jump {
+        flex-basis: 76px;
+        gap: 3px;
+      }
+      & .chapter-jump svg {
+        display: none;
+      }
+      & .chapter-jump select {
+        padding-inline: 4px 16px;
+        min-width: 32px;
+      }
+      & .pdf-window {
+        height: var(--lens-height);
+        border: 0;
+        border-radius: 0;
+      }
+      & .reader-lines {
+        max-height: var(--lens-height);
+        padding-block: 2px;
+        border-inline-start: 1px solid var(--line);
+      }
+      & .reader-line {
+        padding: 4px 8px 4px 2px;
+        gap: 6px;
+        font-size: calc(14px + var(--reading-step));
+      }
+      & .reader-line[aria-current] > span:last-child {
+        font-size: calc(16px + var(--reading-step));
+        line-height: calc(1.45 + var(--leading-step));
+      }
+    }
+  }
+}
+@media (orientation: portrait) and (max-height: 620px) {
+  @container paper (max-width: 480px) {
+    .reader-layout[data-evidence='true']
+      .reader-context:has(.reader-canvas[data-lens='true']):has(.reader-line[aria-current]) {
+      scroll-margin-block: 4px;
+      & .reader-location {
+        padding-block: 4px;
+      }
+      & .pdf-window {
+        height: clamp(110px, 22dvh, 136px);
+      }
+      & .reader-lines {
+        max-height: clamp(112px, 23dvh, 144px);
+        padding-block: 2px;
+      }
+      & .reader-line[aria-current] {
+        padding-block: 6px;
+      }
+    }
+  }
+}

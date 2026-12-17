@@ -105,3 +105,39 @@ test('landscape J12 shows both resolutions alongside their original readings', a
   ])
     await expect(item).toBeInViewport({ ratio: 1 });
 });
+
+test('compact citation keeps the PDF line, extracted measurement and return action in view', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 568, height: 320 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.route('**/api/research/agent/**', (r) => r.abort());
+  await page.goto('/');
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '导入我的论文' }).click();
+  await (await chooser).setFiles(resolve('examples/J12.pdf'));
+  await page.locator('.scan-launch[data-demo=false]').click();
+  const report = page.getByRole('region', { name: '论文内部矛盾检测' });
+  const source = report.getByRole('button', { name: /定位.*84\.5%/ });
+  await source.press('Enter');
+  const text = page.locator('.reader-line[aria-current=location]');
+  const original = page.getByRole('region', { name: /PDF 原件第 2 页，引文所在行已高亮/ });
+  const back = page.getByRole('button', { name: '返回问答', exact: true });
+  await expect(text).toBeFocused();
+  await expect(text.locator('mark')).toHaveText('84.5');
+  await expect(original.locator('.pdf-line-mark')).toBeInViewport({ ratio: 0.99 });
+  for (const el of [
+    text.locator('.reader-measure'),
+    page.locator('.reader-position'),
+    page.getByRole('button', { name: '放大原页' }),
+    back,
+  ]) {
+    await expect(el).toBeInViewport({ ratio: 1 });
+  }
+  await back.click();
+  await expect(source).toBeFocused();
+  await expect(report.locator('.cons-verdict')).toContainText('不直接计算差值');
+});
