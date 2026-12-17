@@ -278,3 +278,90 @@ test('retain full precision and move between evidence and review tools on a shor
   await expect(panel.getByLabel('跳至指定对照组')).toHaveValue('1');
   expect(requests).toEqual([]);
 });
+
+test('a deep original-page citation keeps its measured unit and returns to the selected group', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 640 } : { width: 1366, height: 768 });
+  const body = Array.from(
+    { length: 24 },
+    (_, i) =>
+      'The recorded experimental setup for this study is described here ' +
+      String.fromCharCode(65 + i) +
+      '.',
+  );
+  const requests: string[] = [];
+  await page.route('**/api/research/{agent,arxiv,models}/**', (r) => {
+    requests.push(r.request().method());
+    return r.abort();
+  });
+  await page.goto('/');
+  const picking = page.waitForEvent('filechooser');
+  await click(page, '导入我的论文');
+  await (
+    await picking
+  ).setFiles(
+    fixture('Analysis of measured latency', [
+      [
+        'Measurements',
+        'Abstract',
+        'Model B accuracy was 84.12345%.',
+        'Model B latency was 1234.567 ms.',
+      ],
+      [
+        'Results',
+        ...body,
+        'Model B accuracy was 87.98765%.',
+        'Model B latency was 2345.123 ms.',
+        ...body.slice(0, 4),
+      ],
+    ]),
+  );
+  await page.getByRole('button', { name: /论文矛盾检测/ }).click();
+  const report = page.getByRole('region', { name: '论文内部矛盾检测' });
+  const selector = report.getByLabel('跳至指定对照组');
+  await selector.selectOption({ index: 1 });
+  const includeFirst = report.getByRole('checkbox').first();
+  await includeFirst.press('Space');
+  await expect(includeFirst).not.toBeChecked();
+  const card = report.getByRole('button', { name: /定位.*2345.123ms/ });
+  await card.press('Enter');
+  const line = page.locator('.reader-line[aria-current=location]');
+  await expect(line).toBeFocused();
+  await expect(line).toContainText('Model B latency was 2345.123 ms.');
+  await expect(line.locator('mark')).toHaveText('2345.123');
+  const measure = line.locator('.reader-measure');
+  await expect(measure).toHaveText('2345.123 ms');
+  const checkPosition = async () => {
+    await expect(measure).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() =>
+        measure.evaluate((el) => {
+          const b = el.getBoundingClientRect();
+          return (
+            b.height <= parseFloat(getComputedStyle(el).lineHeight) + 1 &&
+            el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2))
+          );
+        }),
+      )
+      .toBe(true);
+  };
+  await checkPosition();
+  await expect(page.locator('.reader-position')).toContainText('第 2 页 · 第 27 行');
+  if (isMobile) {
+    await expect(page.locator('.reader-location')).toBeInViewport({ ratio: 1 });
+    await expect(page.locator('.reader-scan')).toBeInViewport({ ratio: 1 });
+  } else {
+    await click(page, '全宽展开');
+    await checkPosition();
+    await click(page, '还原分栏');
+    await checkPosition();
+  }
+  await page.keyboard.press('Escape');
+  await expect(card).toBeFocused();
+  await expect(card).toBeInViewport({ ratio: 0.99 });
+  await expect(selector).toHaveValue('1');
+  await expect(includeFirst).not.toBeChecked();
+  expect(requests).toEqual([]);
+});

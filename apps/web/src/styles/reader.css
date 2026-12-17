@@ -1120,3 +1120,46 @@
     padding-inline: 3px;
   }
 }
+
+/* A number and its literal unit belong together. The original characters
+   (including spaces) stay selectable; large print can still wrap inside. */
+.reader-measure {
+  display: inline-block;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.reader-line .reader-measure {
+  font-weight: 600;
+  color: var(--ink);
+}
+.reader-view .reader-line .reader-measure mark {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--gold) 18%, transparent);
+  box-shadow: inset 0 -2px 0 var(--gold);
+}
+@container paper (width < 390px) {
+  /* Keep the source, line address and scan action together on small PDFs.
+     OCR, E-number and long labels can still wrap without hiding their text. */
+  .reader-view[data-original='true']
+    .reader-layout[data-evidence='true']
+    .reader-location:not(.sr-only) {
+    gap: 4px;
+    padding: 5px 6px;
+  }
+  .reader-view[data-original='true'] .reader-layout[data-evidence='true'] .reader-position {
+    padding-inline: 4px;
+  }
+  .reader-view[data-original='true'] .reader-layout[data-evidence='true'] .reader-scan {
+    min-height: 36px;
+    padding-inline: 6px;
+    white-space: nowrap;
+  }
+  .reader-view[data-original='true']
+    .reader-layout[data-evidence='true']
+    .reader-location:has(.reader-position)
+    > svg {
+    display: none;
+  }
+}

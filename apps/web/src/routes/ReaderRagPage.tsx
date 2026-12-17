@@ -96,6 +96,26 @@ function markExcerpt(line: string, snippet: string) {
   const match = literalSpan(line, snippet);
   if (!match) return line;
   const { start, end } = match;
+  // Keep short measurements on one line without adding a unit from the
+  // report or expanding the literal evidence mark beyond the cited number.
+  const unit = /^[+−-]?\d{1,10}(?:[.,]\d{1,8})?$/.test(snippet)
+    ? line
+        .slice(end)
+        .match(
+          /^[ \t\u00a0\u202f]{0,3}(?:[%‰％]|(?:ms|µs|μs|ns|s|min|hours?|days?|[kMG]?Hz|[KMGT]?B|BLEU)(?![\w/]))/,
+        )?.[0]
+    : undefined;
+  if (unit)
+    return (
+      <>
+        {line.slice(0, start)}
+        <span className="reader-measure">
+          <mark>{line.slice(start, end)}</mark>
+          {unit}
+        </span>
+        {line.slice(end + unit.length)}
+      </>
+    );
   return (
     <>
       {line.slice(0, start)}
