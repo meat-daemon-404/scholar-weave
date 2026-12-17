@@ -771,6 +771,25 @@
   font-size: 13px;
   border-bottom: 1px solid var(--line);
 }
+.batch-results footer {
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--line);
+}
+.batch-results .import-retry {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+}
+.batch-results .import-retry:hover {
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+}
 .batch-results ol {
   overflow-y: auto;
   overscroll-behavior: contain;

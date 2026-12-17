@@ -49,10 +49,6 @@ export function usePaperImports(
     setReceipt(undefined);
     setBatch(undefined);
     const files = Array.from(fileList);
-    if (!files.some((f) => /\.(pdf|csv)$/i.test(f.name))) {
-      setBusyMsg('请选择 PDF 文献或 CSV 表格');
-      return;
-    }
     setImporting(true);
     try {
       await importFiles(files);
@@ -86,6 +82,8 @@ export function usePaperImports(
       try {
         if (csv) {
           const content = await file.text();
+          // A successful read of whitespace must not evict a usable attachment.
+          if (!content.trim()) throw new Error('CSV 文件为空。');
           onAttachCsv({ name, content });
           // The composer accepts one CSV. A failed read does not replace it.
           if (attached) {
@@ -123,6 +121,10 @@ export function usePaperImports(
         results.push({ name, result: '失败', detail });
         if (!multiple) setBusyMsg(`${name} ${csv ? '读取' : '导入'}失败：${detail}`);
       }
+    }
+    if (!multiple && (results[0]?.result === '失败' || results[0]?.result === '跳过')) {
+      if (results[0].result === '跳过') setBusyMsg('请选择 PDF 文献或 CSV 表格');
+      setBatch(results);
     }
     if (multiple) {
       const failed = results.filter((r) => r.result === '失败').length;

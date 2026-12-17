@@ -203,7 +203,7 @@ export function ResearchComposer({
                 {upload.busyMsg}
               </span>
             ) : (
-              <ImportNotice upload={upload} />
+              <ImportNotice upload={upload} chooseFiles={attach} />
             ))}
           {upload.lastDup && (
             <button
