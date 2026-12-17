@@ -34,7 +34,12 @@ for (const [name, first, second, headline, explanation] of [
             ['3. Results', second],
           ]),
         );
-      await page.locator('.scan-launch[data-demo=false]').first().click();
+      const preview = page.locator('.scan-launch[data-demo=false]').first();
+      await expect(
+        preview.getByText(name === 'Subgroups' ? '实验条件不同' : '有记录待确认'),
+      ).toBeVisible();
+      await expect(preview).not.toContainText('≠');
+      await preview.click();
       const panel = page.locator('.consistency').last();
       await expect(panel.locator('h3')).toHaveText(headline);
       await expect(panel).toHaveAttribute('data-diff', 'false');

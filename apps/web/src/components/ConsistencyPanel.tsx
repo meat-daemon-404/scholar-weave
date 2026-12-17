@@ -106,6 +106,36 @@ function exportChecks(check: PaperCheck, reviewed: Record<number, string>) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
+function subjectsDiffer(unmatched: Observation[]) {
+  const [first, second] = unmatched;
+  return (
+    unmatched.length === 2 &&
+    first &&
+    second &&
+    first.metric === second.metric &&
+    (['scope', 'dataset', 'variant'] as const).some(
+      (field) => first[field] && second[field] && first[field] !== second[field],
+    )
+  );
+}
+
+// No numeric conflict is not a clean bill of health. Count only paired
+// records; singletons and OCR text cannot establish agreement.
+function inspectionSummary(check: PaperCheck) {
+  if (!check.scanned) return '无可检测的原生文本';
+  if (check.truncated || check.scanned < check.total) return '仅检查了部分文本';
+  if (check.unmatchedTables) return '有表格待核对';
+  const pairs = check.groups.filter((g) => g.records.length > 1);
+  if (!pairs.length) {
+    const unmatched = check.groups.flatMap((g) => g.records);
+    if (subjectsDiffer(unmatched)) return '实验对象未对齐';
+    return check.measurements ? check.measurements + ' 处读数未配对' : '未找到可比读数';
+  }
+  if (pairs.every((g) => g.status === 'equal')) return pairs.length + ' 组可比数值相同';
+  if (pairs.every((g) => g.status === 'conditions')) return '实验条件不同';
+  return '有记录待确认';
+}
+
 function ScanReading({ row }: { row: Observation }) {
   return (
     <span className="scan-reading">
@@ -165,7 +195,7 @@ export function InspectionLaunch({
       </span>
       <span className="scan-heading">
         <span className="scan-title">论文矛盾检测</span>
-        <span className="scan-label" data-difference={!!target}>
+        <span className="scan-label">
           {check.demo ? '示例 · ' : ''}
           {target ? (
             <>
@@ -174,10 +204,15 @@ export function InspectionLaunch({
               <span className="scan-detail"> 在不同位置有分歧</span>
             </>
           ) : (
-            '比对当前论文的摘要、表格与正文'
+            inspectionSummary(check)
           )}
         </span>
       </span>
+      {!target && !check.demo && (
+        <span className="scan-coverage">
+          已查 {check.scanned} / {check.total} 页
+        </span>
+      )}
       {record && other && (
         <span className="scan-pair">
           <ScanReading row={record} />
@@ -279,15 +314,7 @@ export function ConsistencyPanel({
     return prior;
   });
   const unmatched = check.groups.flatMap((g) => (g.records.length === 1 ? g.records : []));
-  const [first, second] = unmatched;
-  const differentSubjects =
-    unmatched.length === 2 &&
-    first &&
-    second &&
-    first.metric === second.metric &&
-    (['scope', 'dataset', 'variant'] as const).some(
-      (field) => first[field] && second[field] && first[field] !== second[field],
-    );
+  const differentSubjects = subjectsDiffer(unmatched);
   const conflicts = comparable.filter((g) => g.differs);
   const group = comparable[index];
   const sibling = comparable.length === 2 ? comparable[1 - index] : undefined;

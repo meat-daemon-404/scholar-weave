@@ -144,6 +144,7 @@ test('an uploaded document with no matched pair leaves the source accessible', a
     fixture('One measurement', [['A short paper', 'Abstract', 'Model A accuracy is 95%.']]),
   );
   await expect(page.getByText(/已入库「/).first()).toBeAttached();
+  await expect(page.getByRole('button', { name: /论文矛盾检测/ })).toContainText('1 处读数未配对');
   await page.getByRole('button', { name: /论文矛盾检测/ }).click();
   const region = page.getByRole('region', { name: '论文内部矛盾检测' });
   await expect(region).toContainText('已检查 1 / 1 页');
@@ -406,3 +407,55 @@ test('show the first differing reading with its source page before opening the r
     '87.98765%',
   ]);
 });
+
+for (const [name, first, second, preview, detail] of [
+  [
+    'No measurements',
+    'A novel architecture.',
+    'It consists of stacked blocks.',
+    '未找到可比读数',
+    '无法判断是否一致',
+  ],
+  [
+    'Equal pair',
+    'Model Y accuracy was 90%.',
+    'The final Model Y accuracy was 90%.',
+    '1 组可比数值相同',
+    '所列位置的数值相同',
+  ],
+  [
+    'Distinct models',
+    'Model A accuracy was 75%.',
+    'Model B accuracy was 81%.',
+    '实验对象未对齐',
+    '实验对象未对齐',
+  ],
+] as const) {
+  test(
+    'inspection preview distinguishes coverage from agreement: ' + name,
+    async ({ page, isMobile }) => {
+      await page.setViewportSize(
+        isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 },
+      );
+      await page.goto('/');
+      await page
+        .locator('input[type=file]')
+        .first()
+        .setInputFiles(
+          fixture(name, [
+            ['Abstract', first],
+            ['3. Results', second],
+          ]),
+        );
+      const entry = page.getByRole('button', { name: /论文矛盾检测/ });
+      await expect(entry.getByText(preview, { exact: true })).toBeVisible();
+      await expect(entry).toBeInViewport({ ratio: 1 });
+      if (!isMobile) await expect(entry.getByText('已查 2 / 2 页')).toBeVisible();
+      await expect(entry).not.toContainText('≠');
+      await entry.press('Enter');
+      const report = page.getByRole('region', { name: '论文内部矛盾检测' });
+      await expect(report).toContainText(detail);
+      await expect(report.getByRole('button', { name: '手动对照原文' })).toBeVisible();
+    },
+  );
+}

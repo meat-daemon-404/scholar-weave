@@ -160,6 +160,14 @@
 .scan-link {
   margin-left: auto;
 }
+.scan-coverage {
+  margin-left: auto;
+  font-size: 13px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.scan-coverage + .scan-link,
 .scan-pair + .scan-link {
   margin-left: 10px;
   padding-left: 20px;
@@ -470,7 +478,6 @@
   }
 }
 @container (max-width:735px) {
-  .scan-label[data-difference='false'],
   .scan-detail,
   .composer-tools button.scan-short span {
     display: none;
@@ -487,6 +494,7 @@
     min-height: 49px;
     gap: 7px;
   }
+  .scan-coverage + .scan-link,
   .scan-pair + .scan-link {
     border: 0;
     margin-left: 6px;
@@ -494,6 +502,10 @@
   }
 }
 @container (max-width:490px) {
+  .scan-coverage + .scan-link {
+    margin-left: auto;
+  }
+  .scan-coverage,
   .scan-scope {
     display: none;
   }
