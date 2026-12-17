@@ -140,6 +140,18 @@ describe('chart and writing copilot', () => {
     ]);
   });
 
+  it('does not relink an intact quotation to a different same-title PDF in the library', () => {
+    const a = { title: 'Dataset', sha256: 'a'.repeat(64) };
+    const b = { title: 'Dataset', sha256: 'b'.repeat(64) };
+    const draft =
+      '> 83% [2]\n## References\n[2] Dataset (本地文献库 · PDF SHA-256: ' + a.sha256 + ')';
+    const audit = (...digests: string[]) =>
+      auditWritingDraft(draft, [a, b], new Map([[2, new Set(digests)]]));
+    expect(audit(a.sha256).validCitationCount).toBe(1);
+    expect(audit(b.sha256).unresolvedCitations).toEqual([2]);
+    expect(audit(b.sha256, a.sha256).unresolvedCitations).toEqual([2]);
+  });
+
   it('builds an outline from matching source passages and real workspace references', () => {
     const papers = [
       {

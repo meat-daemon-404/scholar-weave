@@ -119,6 +119,37 @@ test('same title and page count keep distinct identities from report to original
     await expect(page.locator('.draft-source summary')).toContainText(label);
     if (!i) await button('问答').click();
   }
+  const original = await draft.inputValue();
+  const index = button('查看参考文献');
+  await index.press('Enter');
+  const dialog = page.getByRole('dialog', { name: '草稿参考文献' });
+  await expect(dialog.getByRole('listitem')).toHaveCount(2);
+  await dialog.locator('summary').last().click();
+  await expect(dialog.locator('code').last()).toHaveText(digests[1]!);
+  expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.keyboard.press('Escape');
+  await expect(index).toBeFocused();
+  await index.click();
+  await button('定位参考文献 [2]').click();
+  await expect(draft).toBeFocused();
+  expect(await draft.evaluate((el: HTMLTextAreaElement) => el.selectionStart)).toBe(
+    original.indexOf('[2] Same title'),
+  );
+  await expect(draft).toHaveValue(original);
+  const wrong = original.replace(digests[1]!, digests[0]!);
+  await draft.fill(wrong);
+  await index.click();
+  await expect(dialog.getByRole('note')).toHaveText('引文与参考条目的原件不一致');
+  await button('关闭参考文献').click();
+  const repair = page.getByLabel('为 [2] 回选文献');
+  await expect(repair.locator('option:disabled')).toHaveCount(1);
+  const correct = repair.locator('option').filter({ hasText: digests[1]!.slice(0, 8) });
+  await repair.selectOption({ value: (await correct.getAttribute('value'))! });
+  await expect(draft).toHaveValue(original);
+  await expect(repair).toHaveCount(0);
+  await button('撤销替换草稿').click();
+  await expect(draft).toHaveValue(wrong);
+  await draft.fill(original);
   const save = page.waitForEvent('download');
   await button('下载草稿').click();
   const md = Buffer.concat(await (await (await save).createReadStream()).toArray()).toString(

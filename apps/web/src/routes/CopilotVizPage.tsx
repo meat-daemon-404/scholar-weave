@@ -39,6 +39,7 @@ import {
 } from '@scholarweave/research-engine';
 import { translateAcademicText, translationAvailable } from '../lib/academic-translation';
 import { useWorkspace, type WorkspacePaper } from '../lib/workspace-store';
+import { DraftReferences } from '../components/DraftReferences';
 import { WritingChecklist } from '../components/WritingChecklist';
 import { FigureStage } from '../components/FigureStage';
 import { FigureDataTable } from '../components/FigureDataTable';
@@ -152,8 +153,8 @@ function citationEntry(paper: WorkspacePaper): string {
 
 // Textareas have no DOM range for a wrapped line. Measure the prefix with
 // the same text width and typography, never modifying the editor or undo stack.
-function showDraftBlock(editor: HTMLTextAreaElement, block: string, focus = false) {
-  const start = editor.value.indexOf(block);
+function showDraftBlock(editor: HTMLTextAreaElement, block: string | number, focus = false) {
+  const start = typeof block === 'number' ? block : editor.value.indexOf(block);
   if (start < 0 || !editor.clientWidth) return;
   if (focus) {
     editor.focus({ preventScroll: true });
@@ -368,13 +369,31 @@ export function CopilotVizPage({
     if (codeTab === 'table' && !viz.dataset.rows.length) return '';
     return renderVizCode(viz, codeTab, { theme: codeTheme, includeSummaryRow });
   }, [mode, mermaidFlow, viz, codeTab, codeTheme, includeSummaryRow]);
+  const references = useMemo(() => splitWritingReferences(draft), [draft]);
+  const linkedNotes = useMemo(
+    () => Object.entries(notes).filter(([, block]) => references.body.includes(block)),
+    [references.body, notes],
+  );
+  const bindings = useMemo(() => {
+    const sources = new Map<number, Set<string>>();
+    for (const [key, block] of linkedNotes) {
+      const digest = key.match(/^(?:scholarweave:review:1|sw-pair):([a-f0-9]{64}):/)?.[1];
+      const number = Number(block.match(/\[(\d+)\]$/)?.[1]);
+      if (!digest || !Number.isSafeInteger(number) || number <= 0) continue;
+      const files = sources.get(number) ?? new Set<string>();
+      files.add(digest);
+      sources.set(number, files);
+    }
+    return sources;
+  }, [linkedNotes]);
   const writingAudit = useMemo(
     () =>
       auditWritingDraft(
         draft,
         library.map(({ title, sha256 }) => ({ title, sha256 })),
+        bindings,
       ),
-    [draft, library],
+    [draft, library, bindings],
   );
   const svgAvailable = mode === 'chart' ? viz.chartAvailable : activeSvg.includes('<marker');
   const activeCode =
@@ -568,7 +587,16 @@ export function CopilotVizPage({
     }
   }
 
+  function canAssociate(number: number, paper: WorkspacePaper) {
+    const bound = bindings.get(number);
+    return !bound || (bound.size === 1 && !!paper.sha256 && bound.has(paper.sha256));
+  }
+
   function repairReference(number: number, paper: WorkspacePaper) {
+    if (!canAssociate(number, paper)) {
+      setWritingStatus('原文与引文来源不一致，请核对引用编号。');
+      return;
+    }
     const { bibliography, entries } = splitWritingReferences(draft);
     const matches = entries.filter((e) => e.number === number);
     if (number <= 0 || !Number.isSafeInteger(number) || matches.length > 1) {
@@ -692,7 +720,6 @@ export function CopilotVizPage({
 
   // Keep the editor in place even when editing invalidates the last source link.
   const draftNotes = writing ? Object.entries(notes) : [];
-  const linkedNotes = draftNotes.filter(([, block]) => draft.includes(block));
   const activeNote = linkedNotes.find(([key]) => key === draftSource) ?? linkedNotes.at(-1);
   const writingTools = (
     <>
@@ -806,6 +833,14 @@ export function CopilotVizPage({
             </header>
             <div className="draft-storage">
               <span role="status">{message}</span>
+              <DraftReferences
+                entries={references.entries}
+                unresolved={writingAudit.unresolvedCitations}
+                bindings={bindings}
+                locate={(offset) => {
+                  if (draftEditor.current) showDraftBlock(draftEditor.current, offset, true);
+                }}
+              />
               {(!!draft || !!figures.length) && (
                 <button
                   type="button"
@@ -919,7 +954,8 @@ export function CopilotVizPage({
                 >
                   {linkedNotes.map(([key, block], i) => (
                     <option value={key} key={key}>
-                      {i + 1} / {linkedNotes.length} · {block.replace(/^>\s*/, '').split('\n')[0]}
+                      {i + 1} / {linkedNotes.length} · {block.match(/\[\d+\]$/)?.[0]}{' '}
+                      {block.replace(/^>\s*/, '').split('\n')[0]}
                     </option>
                   ))}
                 </select>
@@ -1103,9 +1139,17 @@ export function CopilotVizPage({
                           if (source) repairReference(n, source);
                         }}
                       >
-                        <option value="">选择要关联的原文</option>
+                        <option value="">
+                          {bindings.has(n)
+                            ? bindings.get(n)?.size !== 1
+                              ? '多份原件共用编号，请手动分开'
+                              : library.some((p) => canAssociate(n, p))
+                                ? '选择引文对应的原件'
+                                : '请重新勾选引文原件'
+                            : '选择要关联的原文'}
+                        </option>
                         {library.map((p) => (
-                          <option key={p.id} value={p.id}>
+                          <option key={p.id} value={p.id} disabled={!canAssociate(n, p)}>
                             {paperLabel(labels, p.id, p.title)}
                           </option>
                         ))}

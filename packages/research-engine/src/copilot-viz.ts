@@ -1072,18 +1072,25 @@ const REFERENCE_ENTRY = /^\s*(?:[-*]\s+)?\[(\d+)\]\s+(.+)$/gm;
 export function splitWritingReferences(draft: string) {
   const heading = REFERENCE_HEADING.exec(draft);
   if (!heading)
-    return { body: draft, bibliography: '', entries: [] as { number: number; text: string }[] };
+    return {
+      body: draft,
+      bibliography: '',
+      entries: [] as { number: number; text: string; offset: number }[],
+    };
   const body = draft.slice(0, heading.index).trimEnd();
-  const entries = Array.from(
-    draft.slice(heading.index + heading[0].length).matchAll(REFERENCE_ENTRY),
-    (match) => ({ number: Number(match[1]), text: match[2]!.trim() }),
-  );
+  const start = heading.index + heading[0].length;
+  const entries = Array.from(draft.slice(start).matchAll(REFERENCE_ENTRY), (match) => ({
+    number: Number(match[1]),
+    text: match[2]!.trim(),
+    offset: start + match.index! + match[0].indexOf('['),
+  }));
   return { body, bibliography: draft.slice(heading.index).trimStart(), entries };
 }
 
 export function auditWritingDraft(
   draft: string,
   knownTitles: readonly (string | { title: string; sha256?: string })[] = [],
+  boundSources?: ReadonlyMap<number, ReadonlySet<string>>,
 ): WritingAuditResult {
   const { body, entries } = splitWritingReferences(draft);
   const headings = body
@@ -1121,6 +1128,9 @@ export function auditWritingDraft(
     // A generated file reference must match that file, not another PDF with the
     // same title. Older, untagged references still work when unambiguous.
     const tagged = entry.match(/ · pdf sha-256: ([^)]*)\)$/);
+    // A valid library file is not necessarily the PDF that supplied this quotation.
+    const bound = boundSources?.get(number);
+    if (bound && bound.size !== 1) return true;
     const matches = sources.filter(({ title, sha256 }) => {
       if (tagged && (!/^[a-f0-9]{64}$/.test(tagged[1]!) || sha256 !== tagged[1])) return false;
       return (
@@ -1130,7 +1140,8 @@ export function auditWritingDraft(
         entry.startsWith(title + '. ')
       );
     });
-    return matches.length !== 1;
+    const digest = matches[0]?.sha256;
+    return matches.length !== 1 || !!(bound && (!digest || !bound.has(digest)));
   });
   const validCitationCount = referenced.length - unresolvedCitations.length;
   return {
