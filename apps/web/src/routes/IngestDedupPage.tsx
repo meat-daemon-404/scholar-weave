@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   BookOpenText,
   CloudUpload,
+  ChevronDown,
   Files,
   LibraryBig,
   BookOpen,
@@ -30,6 +31,7 @@ import { importSummary, type ImportRow } from '../lib/use-paper-imports';
 import { importLocalPaper } from '../lib/import-local-paper';
 import { loadPdfBinary, loadPaperPages, type PaperColdPages } from '../lib/pdf-idb';
 import { parsePdfBuffer } from '../lib/pdf-parser';
+import { paperLabel, usePaperLabels } from '../lib/paper-labels';
 import { useWorkspace } from '../lib/workspace-store';
 
 function libraryMatch(text: string, search: string) {
@@ -80,6 +82,36 @@ function buildBibtexEntry(paper: {
   return lines.join('\n');
 }
 
+// Native selects clip the end of long titles. Keep the distinguishing suffix
+// visible and the complete text available without hover or opening a picker.
+function PairTitles({ a, b, library = false }: { a: string; b: string; library?: boolean }) {
+  return (
+    <details className="version-identity">
+      <summary aria-label="查看两份文献的完整标题">
+        <span>
+          <b>{library ? '库内' : 'A'}</b>
+          <span>
+            <bdi>{a}</bdi>
+          </span>
+        </span>
+        <ChevronDown size={15} aria-hidden />
+        <span>
+          <b>{library ? '新上传' : 'B'}</b>
+          <span>
+            <bdi>{b}</bdi>
+          </span>
+        </span>
+      </summary>
+      <p>
+        <strong>{library ? '库内' : '基准 A'}</strong> <bdi>{a}</bdi>
+      </p>
+      <p>
+        <strong>{library ? '新上传' : '目标 B'}</strong> <bdi>{b}</bdi>
+      </p>
+    </details>
+  );
+}
+
 export function IngestDedupPage({
   onAsk,
 }: { onAsk?: (paperId: string, page: number, text: string) => void } = {}) {
@@ -99,6 +131,28 @@ export function IngestDedupPage({
   const [activeTab, setActiveTab] = useState<'library' | 'dedup' | 'ocr' | 'textbook' | 'extract'>(
     comparison ? 'dedup' : 'library',
   );
+  const labels = usePaperLabels(papers);
+  const root = useRef<HTMLDivElement>(null);
+  const origin = useRef<string | null>(null);
+  // Buttons inside the library unmount on comparison. Restore by source ID,
+  // not by row position: a search can change which rows are visible.
+  useLayoutEffect(() => {
+    if (!origin.current || !root.current) return;
+    const el = root.current;
+    if (activeTab === 'dedup') {
+      el.querySelector('select')?.focus({ preventScroll: true });
+      el.querySelector('.sw-segmented')?.scrollIntoView({ block: 'start', behavior: 'instant' });
+      return;
+    }
+    if (activeTab === 'library') {
+      const back = Array.from(el.querySelectorAll<HTMLButtonElement>('[data-compare-origin]')).find(
+        (node) => node.dataset.compareOrigin === origin.current,
+      );
+      back?.focus({ preventScroll: true });
+      back?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
+    origin.current = null;
+  }, [activeTab]);
   const [paperAId, setPaperAId] = useState<string>(comparison?.[0] ?? DEMO_PAPER_V1.id);
   const [paperBId, setPaperBId] = useState<string>(comparison?.[1] ?? DEMO_PAPER_V7.id);
   useEffect(() => {
@@ -415,7 +469,7 @@ export function IngestDedupPage({
     }
     if (
       !window.confirm(
-        `保留《${keep.title}》(${keep.pageCount} 页)\n移至回收站《${drop.title}》(${drop.pageCount} 页)\n取消可保留两份。`,
+        `保留《${paperLabel(labels, keep.id, keep.title)}》(${keep.pageCount} 页)\n移至回收站《${paperLabel(labels, drop.id, drop.title)}》(${drop.pageCount} 页)\n取消可保留两份。`,
       )
     )
       return;
@@ -426,7 +480,7 @@ export function IngestDedupPage({
   }
 
   return (
-    <div className="ingest-view sw-enter flex flex-col gap-4">
+    <div ref={root} className="ingest-view sw-enter flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="sw-segmented" role="group" aria-label="文献库与解析">
           {[
@@ -562,45 +616,51 @@ export function IngestDedupPage({
             )}
 
             {lastDuplicate && (
-              <div className="rounded-xl border border-warn/40 bg-warn/10 p-3.5 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <strong className="text-warn">
-                    疑似重复文献（{lastDuplicate.match.diff.sampled ? '抽样' : ''}相似度{' '}
-                    {(lastDuplicate.match.diff.textSimilarity * 100).toFixed(1)}%）
-                  </strong>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPaperAId(lastDuplicate.match.existingId);
-                        setPaperBId(lastDuplicate.newPaperId);
-                        setActiveTab('dedup');
-                      }}
-                      className="rounded-lg border border-line bg-card px-2.5 py-1 text-[11px] text-ink hover:border-ink-3"
-                    >
-                      查看详细差异
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleKeepRecommended()}
-                      className="rounded-lg bg-cta px-2.5 py-1 text-[11px] font-semibold text-cta-ink transition-all duration-150 hover:bg-cta-hover active:scale-[0.985]"
-                    >
-                      保留推荐版本
-                    </button>
-                  </div>
+              <section className="ingest-pair" aria-label="疑似重复文献">
+                <div className="pair-heading">
+                  <strong>疑似重复文献</strong>
+                  <span>
+                    {lastDuplicate.match.diff.sampled ? '抽样' : '文本'}相似度{' '}
+                    <b>{(lastDuplicate.match.diff.textSimilarity * 100).toFixed(1)}%</b>
+                  </span>
                 </div>
-                <p className="mt-1.5 mb-0 text-ink-2">
-                  新上传「{lastDuplicate.newPaperTitle}」与库内「{lastDuplicate.match.existingTitle}
-                  」可能是同一研究的不同版本（
+                <PairTitles
+                  library
+                  a={paperLabel(
+                    labels,
+                    lastDuplicate.match.existingId,
+                    lastDuplicate.match.existingTitle,
+                  )}
+                  b={paperLabel(labels, lastDuplicate.newPaperId, lastDuplicate.newPaperTitle)}
+                />
+                <p>
                   {lastDuplicate.match.diff.reason === 'arxiv_base_match'
                     ? 'arXiv 编号相同'
                     : lastDuplicate.match.diff.reason === 'title_similarity'
                       ? '标题高相似度'
                       : '部分正文重合'}
-                  ；新增 {lastDuplicate.match.diff.summary.addedParagraphs} 段，修订{' '}
-                  {lastDuplicate.match.diff.summary.modifiedParagraphs} 段）。
+                  {' · '}新增 {lastDuplicate.match.diff.summary.addedParagraphs} 段 · 修订{' '}
+                  {lastDuplicate.match.diff.summary.modifiedParagraphs} 段
                 </p>
-              </div>
+                <div className="pair-actions">
+                  <button
+                    type="button"
+                    data-compare-origin="suggestion"
+                    onClick={() => {
+                      origin.current = 'suggestion';
+                      setPaperAId(lastDuplicate.match.existingId);
+                      setPaperBId(lastDuplicate.newPaperId);
+                      setActiveTab('dedup');
+                    }}
+                  >
+                    <GitCompare size={15} aria-hidden />
+                    查看详细差异
+                  </button>
+                  <button type="button" onClick={() => void handleKeepRecommended()}>
+                    保留推荐版本
+                  </button>
+                </div>
+              </section>
             )}
 
             {parsedPreview && (
@@ -746,7 +806,9 @@ export function IngestDedupPage({
                       </button>
                       <button
                         type="button"
+                        data-compare-origin={p.id}
                         onClick={() => {
+                          origin.current = p.id;
                           if (p.id === paperA.id)
                             setPaperAId(papers.find((x) => x.id !== p.id)?.id ?? p.id);
                           setPaperBId(p.id);
@@ -810,7 +872,8 @@ export function IngestDedupPage({
               >
                 {papers.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.title} {p.arxivId && !p.title.includes(p.arxivId) ? `(${p.arxivId})` : ''}
+                    {paperLabel(labels, p.id, p.title)}{' '}
+                    {p.arxivId && !p.title.includes(p.arxivId) ? `(${p.arxivId})` : ''}
                   </option>
                 ))}
               </select>
@@ -840,13 +903,24 @@ export function IngestDedupPage({
               >
                 {papers.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.title} {p.arxivId && !p.title.includes(p.arxivId) ? `(${p.arxivId})` : ''}
+                    {paperLabel(labels, p.id, p.title)}{' '}
+                    {p.arxivId && !p.title.includes(p.arxivId) ? `(${p.arxivId})` : ''}
                   </option>
                 ))}
               </select>
             </label>
           </div>
 
+          {paperA.id !== paperB.id &&
+            (labels.has(paperA.id) ||
+              labels.has(paperB.id) ||
+              paperA.title.length > 20 ||
+              paperB.title.length > 20) && (
+              <PairTitles
+                a={paperLabel(labels, paperA.id, paperA.title)}
+                b={paperLabel(labels, paperB.id, paperB.title)}
+              />
+            )}
           {dedup ? (
             <VersionComparison
               key={JSON.stringify([paperA.id, paperB.id].sort())}

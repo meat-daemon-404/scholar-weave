@@ -520,3 +520,66 @@ test('audit jump reveals the exact quarantined turn before exports and survives 
   await expect(jumps.nth(isMobile ? 0 : 1)).toBeFocused();
   expect(requests).toBe(5);
 });
+
+test('similar library titles keep their original document IDs, suffixes and return focus across swaps', async ({
+  page,
+  isMobile,
+}) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 568 });
+  const prefix = 'Experiment comparison for long-form documents ' + 'chapter-'.repeat(11);
+  const source = (suffix: string, reading: string) =>
+    fixture(prefix + suffix, [
+      [
+        'Abstract',
+        'Model B latency was ' + reading + ' ms.',
+        'The number was measured across thirty independent repetitions.',
+      ],
+    ]);
+  await button(page, '文献与版本').click();
+  await page
+    .getByLabel('上传本地 PDF')
+    .setInputFiles([source('Baseline-281', '1234.12345'), source('Revised-326', '3456.12345')]);
+  const compare = button(page, '查看详细差异');
+  await expect(compare).toBeVisible();
+  const names = page.locator('.version-identity summary bdi');
+  const original = await names.allTextContents();
+  expect(original).toHaveLength(2);
+  expect(original[0]).toMatch(/^#[a-f0-9]{8,} · .*Baseline-281$/);
+  expect(original[1]).toMatch(/^#[a-f0-9]{8,} · .*Revised-326$/);
+  expect(original[0]!.slice(0, 9)).not.toBe(original[1]!.slice(0, 9));
+  await compare.press('Enter');
+  const a = page.getByLabel(/基准版本/),
+    b = page.getByLabel(/目标版本/);
+  await expect(a).toBeFocused();
+  await expect(a).toBeInViewport({ ratio: 1 });
+  await expect(a.locator('option:checked')).toContainText(original[0]!);
+  await expect(b.locator('option:checked')).toContainText(original[1]!);
+  const idA = await a.inputValue(),
+    idB = await b.inputValue();
+  expect(idA).not.toBe(idB);
+  const toggle = page.locator('.version-identity summary');
+  await toggle.press('Enter');
+  const full = page.locator('.version-identity p');
+  await expect(full.first()).toBeVisible();
+  await expect(full.first()).toContainText(original[0]!);
+  await expect(full.last()).toContainText(original[1]!);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await toggle.press('Enter');
+  await button(page, '交换对比版本').press('Enter');
+  await expect(names).toHaveText([original[1]!, original[0]!]);
+  await expect(a).toHaveValue(idB);
+  await expect(b).toHaveValue(idA);
+  const library = page.getByRole('button', { name: /^文献库/ });
+  await library.click();
+  await expect(compare).toBeFocused();
+  await expect(names).toHaveText(original);
+  const search = page.getByLabel('筛选文献库');
+  await search.fill('Revised-326');
+  const row = page.locator('.ingest-item').getByRole('button', { name: '版本对比', exact: true });
+  await row.press('Enter');
+  await expect(a).toBeFocused();
+  await library.click();
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport({ ratio: 1 });
+  await expect(search).toHaveValue('Revised-326');
+});
