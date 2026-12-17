@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { fixture } from './pdf-fixture';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -118,4 +119,66 @@ test.describe('touch graph inspection', () => {
     await expect(page.getByRole('heading', { name: /^工作区引用网络/ })).toBeFocused();
     await expect(jump).toHaveCount(0);
   });
+});
+
+test('similar filenames stay distinct on the graph and an isolated paper opens in the reader', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.goto('/');
+  const prefix =
+    'Comparative_Evaluation_of_Experiments_with_Multiple_Benchmarks_and_Statistical_Evidence_';
+  const names = ['2024_Baseline', '2025_Replication', '2026_Validation'].map((s) => prefix + s);
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      names.map((name, i) =>
+        fixture(name, [
+          ['Abstract', 'Model ' + (i + 1) + ' accuracy was 87%.'],
+          ['Results', 'Model ' + (i + 1) + ' accuracy was 84%.'],
+        ]),
+      ),
+    );
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
+  await button('文献与版本').click();
+  await expect(page.locator('.ingest-item')).toHaveCount(3);
+  await button('图谱').click();
+  await expect(page.getByText('工作区引用网络 · 3 篇 · 0 条引用')).toBeVisible();
+  await expect(page.getByText(/未匹配到库内引用/)).toBeVisible();
+  const chart = page.getByLabel('可滚动引用图谱');
+  const labels = chart.locator('.sw-net-label');
+  await expect(labels).toHaveCount(3);
+  expect((await labels.allTextContents()).sort()).toEqual([
+    '…Baseline',
+    '…Replication',
+    '…Validation',
+  ]);
+  await expect
+    .poll(() => labels.evaluateAll((els) => els.every((el) => el.scrollWidth <= el.clientWidth)))
+    .toBe(true);
+  const search = page.getByLabel('定位图谱节点');
+  await search.fill('Replication');
+  await expect(button('按年份排列')).toBeVisible();
+  await search.press('Enter');
+  const node = chart.getByRole('button', { name: names[1], exact: true });
+  await expect(node).toHaveAttribute('aria-pressed', 'true');
+  await button('查看引用详情：' + names[1]).click();
+  await expect(page.getByRole('heading', { name: names[1], exact: true })).toBeFocused();
+  const choice = page.getByLabel('选择路径终点文献');
+  await expect(choice.locator('option').filter({ hasText: '…Baseline' })).toHaveCount(1);
+  const read = button('精读这篇论文');
+  await read.click();
+  await expect(page.getByLabel('切换阅读文献').locator('option:checked')).toContainText(names[1]);
+  await button('返回引用图谱').click();
+  await expect(read).toBeFocused();
+  await expect(search).toHaveValue('Replication');
+  await expect(node).toHaveAttribute('aria-pressed', 'true');
+  await button('查看示例图谱').click();
+  await expect(read).toHaveCount(0);
 });

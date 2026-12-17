@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import {
   ArrowDown,
   ArrowDownLeft,
+  BookOpen,
   CalendarDays,
   Maximize2,
   Minimize2,
@@ -104,6 +105,42 @@ function searchKey(text: string) {
     .replace(/[^\p{L}\p{N}]/gu, '');
 }
 
+// Similar filenames can have identical visible prefixes in a narrow node.
+// Use a literal distinguishing word, not a generated title or inferred year.
+// Group before filtering so captions survive community and layout changes.
+function graphDisambiguators(nodes: CitationGraphNode[]) {
+  const groups = new Map<string, CitationGraphNode[]>();
+  for (const node of nodes) {
+    const prefix = searchKey(paperLabel(node, false)).slice(0, 8);
+    const group = groups.get(prefix) ?? [];
+    group.push(node);
+    groups.set(prefix, group);
+  }
+  const labels = new Map<string, string>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const counts = new Map<string, number>();
+    const entries = group.map((node) => {
+      const words = node.title.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+      for (const word of new Set(words.map(searchKey))) {
+        counts.set(word, (counts.get(word) ?? 0) + 1);
+      }
+      return { node, words };
+    });
+    for (const { node, words } of entries) {
+      const caption = paperLabel(node, false);
+      const token = words
+        .reverse()
+        .find(
+          (word) =>
+            counts.get(searchKey(word)) === 1 && /\p{L}/u.test(word) && !caption.startsWith(word),
+        );
+      if (token) labels.set(node.id, '…' + token);
+    }
+  }
+  return labels;
+}
+
 function graphSearch(nodes: CitationGraphNode[], search: string, example: boolean) {
   const query = searchKey(search);
   const exact = new Set<string>();
@@ -166,6 +203,7 @@ interface ArxivSearchResult {
 }
 
 interface CanvasProps {
+  disambiguators: ReadonlyMap<string, string>;
   example: boolean;
   nodes: CitationGraphNode[];
   edges: CitationGraphResult['edges'];
@@ -244,6 +282,7 @@ const ZOOM_STEPS = [0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8];
 const FIT = ZOOM_STEPS.indexOf(1);
 
 function CitationCanvas({
+  disambiguators,
   example,
   nodes,
   edges,
@@ -273,7 +312,8 @@ function CitationCanvas({
         ? 'transformer-2017'
         : 'mcculloch-1943'
       : '';
-  const captionFor = (paper: CitationGraphNode) => paperLabel(paper, example);
+  const captionFor = (paper: CitationGraphNode) =>
+    disambiguators.get(paper.id) ?? paperLabel(paper, example);
   const viewport = useRef<HTMLDivElement>(null);
   const layout = useMemo(() => layoutCitationNodes(nodes), [nodes]);
   const [size, setSize] = useState({ width: layout.width, height: layout.height });
@@ -864,7 +904,15 @@ export function DiscoveryGraphPage() {
   const arxivInput = useRef<HTMLInputElement>(null);
   const graphStart = useRef<HTMLHeadingElement>(null);
   const detailTitle = useRef<HTMLHeadingElement>(null);
-  const { papers, addPaper, researchProfile, openCitationInReader } = useWorkspace();
+  const {
+    papers,
+    addPaper,
+    researchProfile,
+    openCitationInReader,
+    setActivePaperId,
+    setActiveCitationTarget,
+    setStudioTab,
+  } = useWorkspace();
 
   const [query, setQuery] = useState('');
   // Returning from a citation preserves the selected network. Importing a
@@ -953,6 +1001,10 @@ export function DiscoveryGraphPage() {
   }, [showDemo, scanning, realPapers, coldText]);
 
   const graph = useMemo(() => buildCitationGraph(graphPapers, confirmed), [graphPapers, confirmed]);
+  const disambiguators = useMemo(
+    () => (showDemo ? new Map<string, string>() : graphDisambiguators(graph.nodes)),
+    [graph.nodes, showDemo],
+  );
   const ranked = useMemo(
     () =>
       graph.nodes
@@ -994,6 +1046,7 @@ export function DiscoveryGraphPage() {
       ? currentNode
       : primaryNode;
   const selectedId = selectedNode?.id;
+  const selectedSource = !showDemo && realPapers.find((p) => p.id === selectedId);
   const inspected = selectedNodeId === selectedId ? selectedNode : undefined;
   const pending = graph.pending.filter((item) => item.source === selectedId);
   const unmatched = selectedId ? (graph.unmatched.get(selectedId) ?? []) : [];
@@ -1391,13 +1444,20 @@ export function DiscoveryGraphPage() {
                 }}
               >
                 <strong>
-                  {showDemo && paperLabel(inspected, true) + ' · '}
+                  {showDemo
+                    ? paperLabel(inspected, true) + ' · '
+                    : disambiguators.has(inspected.id) && disambiguators.get(inspected.id) + ' · '}
                   {inspected.title}
                 </strong>
-                查看引用 <ArrowDown size={14} aria-hidden />
+                {showDemo || graph.edges.length ? '查看引用' : '查看详情'}{' '}
+                <ArrowDown size={14} aria-hidden />
               </button>
             ) : (
-              <span>{GRAPH_KEY}</span>
+              <span>
+                {!showDemo && !graph.edges.length
+                  ? '未匹配到库内引用，选中论文可打开精读。'
+                  : GRAPH_KEY}
+              </span>
             )}
           </p>
         )}
@@ -1429,6 +1489,7 @@ export function DiscoveryGraphPage() {
               </div>
             )}
             <CitationCanvas
+              disambiguators={disambiguators}
               key={`${showDemo}-${communityFilter}`}
               example={showDemo}
               nodes={visibleNodes}
@@ -1486,7 +1547,7 @@ export function DiscoveryGraphPage() {
                     onClick={() => followCitation(node)}
                   >
                     <b>{rank + 1}</b>
-                    <span>{paperLabel(node, false)}</span>
+                    <span>{disambiguators.get(node.id) ?? paperLabel(node, false)}</span>
                     <small>
                       {node.year || '年份未知'} · 被引 {node.inDegree}
                     </small>
@@ -1522,13 +1583,29 @@ export function DiscoveryGraphPage() {
                   全网入度 {selectedNode.inDegree} · 出度 {selectedNode.outDegree} · PageRank{' '}
                   <strong>{selectedNode.pageRank}</strong>
                 </p>
-                {inspected && (
+                {(inspected || selectedSource) && (
                   <div className="sw-net-retrace">
-                    <button type="button" onClick={returnToNode}>
-                      <ArrowUp size={14} aria-hidden />
-                      返回选中节点
-                    </button>
-                    <p>{GRAPH_KEY}</p>
+                    {selectedSource && (
+                      <button
+                        type="button"
+                        data-reader-return="引用图谱"
+                        onClick={() => {
+                          setActivePaperId(selectedSource.id);
+                          setActiveCitationTarget(null);
+                          setStudioTab('reader');
+                        }}
+                      >
+                        <BookOpen size={15} aria-hidden />
+                        {selectedSource.hasBinary ? '精读这篇论文' : '阅读摘要'}
+                      </button>
+                    )}
+                    {inspected && (
+                      <button type="button" onClick={returnToNode}>
+                        <ArrowUp size={14} aria-hidden />
+                        返回选中节点
+                      </button>
+                    )}
+                    {inspected && graph.edges.length > 0 && <p>{GRAPH_KEY}</p>}
                   </div>
                 )}
               </div>
@@ -1552,9 +1629,11 @@ export function DiscoveryGraphPage() {
                     .filter((node) => node.id !== selectedNode.id)
                     .map((node) => (
                       <option key={node.id} value={node.id}>
-                        {!showDemo && node.shortTitle && node.shortTitle !== node.title
-                          ? node.shortTitle + ' · '
-                          : ''}
+                        {disambiguators.has(node.id)
+                          ? disambiguators.get(node.id) + ' · '
+                          : !showDemo && node.shortTitle && node.shortTitle !== node.title
+                            ? node.shortTitle + ' · '
+                            : ''}
                         {node.title.slice(0, 56)}
                         {!showDemo && node.arxivId ? ' · ' + node.arxivId : ''}
                         {node.year ? ` (${node.year})` : ''}
@@ -1612,7 +1691,9 @@ export function DiscoveryGraphPage() {
                                 onClick={() => followCitation(paper)}
                               >
                                 <i style={{ backgroundColor: COMMUNITY_COLORS[paper.community] }} />
-                                <span>{paperLabel(paper, showDemo)}</span>
+                                <span>
+                                  {disambiguators.get(paper.id) ?? paperLabel(paper, showDemo)}
+                                </span>
                               </button>
                             ))}
                           </div>
