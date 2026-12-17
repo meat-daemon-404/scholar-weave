@@ -172,6 +172,11 @@ test('similar filenames stay distinct on the graph and an isolated paper opens i
   await expect(page.getByRole('heading', { name: names[1], exact: true })).toBeFocused();
   const choice = page.getByLabel('选择路径终点文献');
   await expect(choice.locator('option').filter({ hasText: '…Baseline' })).toHaveCount(1);
+  await choice.selectOption({ index: 1 });
+  await expect(page.locator('.sw-net-route')).toContainText('没有连接这两篇文献的已知路径');
+  await expect(page.locator('.sw-net-route').getByRole('button')).toHaveCount(0);
+  await button('清除路径').press('Enter');
+  await expect(choice).toBeFocused();
   const read = button('精读这篇论文');
   await read.click();
   await expect(page.getByLabel('切换阅读文献').locator('option:checked')).toContainText(names[1]);
@@ -250,4 +255,47 @@ test('multiple graph matches cycle in both directions without changing zoom or q
   await activate('清除');
   await expect(field).toBeFocused();
   expect(await current()).toBe(second);
+});
+
+test('a route row locates the directed hop, and dismissing a path preserves keyboard access', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  await page.goto('/');
+  const action = (name: string) => page.getByRole('button', { name, exact: true });
+  await action('图谱').click();
+  await action('查看示例图谱').click();
+  const target = page.getByLabel('选择路径终点文献');
+  const chart = page.getByLabel('可滚动引用图谱');
+  const walk = page.getByRole('group', { name: '引用路径导览' });
+  const route = page.getByRole('list', { name: '按路径顺序排列的文献' });
+  await target.selectOption('mcculloch-1943');
+  const third = route.getByRole('button', { name: /上篇引用本篇.*Gradient-Based/ });
+  if (isMobile) await third.tap();
+  else await third.press('Enter');
+  await expect(third).toHaveAttribute('aria-current', 'step');
+  await expect(action('查看全链')).toBeFocused();
+  await expect(walk).toBeInViewport({ ratio: 0.99 });
+  await expect(chart).toBeInViewport({ ratio: 0.99 });
+  await expect(walk.getByRole('status')).toContainText('第 3 跳');
+  await expect(chart.locator('[data-current-link="true"]')).toHaveCount(1);
+  await page.keyboard.press('ArrowRight');
+  await expect(route.getByRole('button').last()).toHaveAttribute('aria-current', 'step');
+  await expect(third).not.toHaveAttribute('aria-current');
+  await page.keyboard.press('Escape');
+  await expect(chart).toBeFocused();
+  await expect(target).toHaveValue('');
+  await chart.getByRole('button', { name: /^A Logical Calculus/ }).press('Enter');
+  await target.selectOption('transformer-2017');
+  await expect(route.getByRole('button', { name: /本篇引用上篇/ })).toHaveCount(4);
+  await route.getByRole('button').last().press('Space');
+  await expect(walk.getByRole('status')).toContainText('第 4 跳');
+  await action('退出路径导览').press('Enter');
+  await expect(chart).toBeFocused();
+  await expect(route).toHaveCount(0);
+  await target.selectOption('transformer-2017');
+  await action('清除路径').press('Enter');
+  await expect(target).toBeFocused();
+  await expect(target).toHaveValue('');
 });

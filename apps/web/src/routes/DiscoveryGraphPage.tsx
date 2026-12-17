@@ -817,7 +817,11 @@ function CitationCanvas({
         current={step}
         title={captionFor}
         onStep={onStep}
-        onTrace={(id) => onTarget(id, true)}
+        onTrace={(id) => {
+          // The dismiss button (or the entire walk in a real library) unmounts.
+          if (!id) viewport.current?.focus();
+          onTarget(id, true);
+        }}
       />
       <span id="sw-net-keys" className="visually-hidden">
         用加号或减号缩放，按 0 适应画布。按 Tab
@@ -953,6 +957,7 @@ export function DiscoveryGraphPage() {
   const shelf = useShelf();
   const arxivInput = useRef<HTMLInputElement>(null);
   const graphStart = useRef<HTMLHeadingElement>(null);
+  const targetSelect = useRef<HTMLSelectElement>(null);
   const detailTitle = useRef<HTMLHeadingElement>(null);
   const {
     papers,
@@ -1335,6 +1340,14 @@ export function DiscoveryGraphPage() {
     });
   }
 
+  function inspectHop(index: number) {
+    setWalkStep(index);
+    const guide = graphStart.current?.closest('section')?.querySelector<HTMLElement>('.sw-walk');
+    guide?.querySelector<HTMLButtonElement>('.walk-follow')?.focus({ preventScroll: true });
+    guide?.closest('.sw-net-frame')?.scrollIntoView?.({ block: 'center' });
+    guide?.scrollIntoView?.({ block: 'nearest' });
+  }
+
   function returnToNode() {
     const node = graphStart.current
       ?.closest('section')
@@ -1662,6 +1675,7 @@ export function DiscoveryGraphPage() {
               <div className="sw-net-path">
                 <label htmlFor="sw-net-target">最短引用路径</label>
                 <select
+                  ref={targetSelect}
                   id="sw-net-target"
                   aria-label="选择路径终点文献"
                   value={pathTargetId}
@@ -1691,29 +1705,77 @@ export function DiscoveryGraphPage() {
                     ))}
                 </select>
                 {pathTargetId && (
-                  <button type="button" onClick={() => setPathTargetId('')}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      targetSelect.current?.focus();
+                      setPathTargetId('');
+                    }}
+                  >
                     <X size={14} /> 清除路径
                   </button>
                 )}
               </div>
             </div>
             {pathTargetId && (
-              <div className="sw-net-route" role="status">
-                {shortestPath ? (
-                  <>
-                    <strong>路径（{shortestPath.length - 1} 跳）</strong>
-                    <span>按双向关联查找，图中箭头指向被引文献。</span>
-                    <ol>
-                      {shortestPath.map((id, index) => (
+              <div className="sw-net-route">
+                <div role="status">
+                  {shortestPath ? (
+                    <>
+                      <strong>路径（{steps.length} 跳）</strong>
+                      <span>双向查找 · 选择任一跳，在图中查看引用方向</span>
+                    </>
+                  ) : (
+                    '当前图谱没有连接这两篇文献的已知路径。'
+                  )}
+                </div>
+                {shortestPath && (
+                  <ol aria-label="按路径顺序排列的文献">
+                    {shortestPath.map((id, index) => {
+                      const hop = steps[index - 1];
+                      const paper = nodeById.get(id);
+                      const caption = paper?.title ?? id;
+                      const alias = disambiguators.get(id);
+                      const name = alias ? alias + ' · ' + caption : caption;
+                      const relation = hop?.forward
+                        ? hop.reverse
+                          ? '两篇互引'
+                          : '上篇引用本篇'
+                        : hop?.reverse
+                          ? '本篇引用上篇'
+                          : '';
+                      return (
                         <li key={id}>
-                          {index > 0 && <span>{steps[index - 1]?.arrow}</span>}{' '}
-                          {nodeById.get(id)?.title ?? id}
+                          {hop ? (
+                            <button
+                              type="button"
+                              aria-current={walkStep === index - 1 ? 'step' : undefined}
+                              onClick={() => inspectHop(index - 1)}
+                            >
+                              <b>
+                                <span className="visually-hidden">图中查看第 </span>
+                                {index}
+                                <span className="visually-hidden"> 跳：</span>
+                              </b>
+                              <span>
+                                <small>
+                                  {index === steps.length && '终点 · '}
+                                  {relation}
+                                </small>
+                                {name}
+                              </span>
+                              <ArrowUpRight size={16} aria-hidden />
+                            </button>
+                          ) : (
+                            <div>
+                              <b>起</b>
+                              <span>{name}</span>
+                            </div>
+                          )}
                         </li>
-                      ))}
-                    </ol>
-                  </>
-                ) : (
-                  '当前图谱没有连接这两篇文献的已知路径。'
+                      );
+                    })}
+                  </ol>
                 )}
               </div>
             )}
