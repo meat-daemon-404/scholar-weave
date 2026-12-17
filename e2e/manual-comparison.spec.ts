@@ -74,3 +74,55 @@ for (const width of [1366, 390]) {
     },
   );
 }
+
+test('resume an unmatched record without replacing the first selection', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.goto('/');
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      fixture('Different subjects', [
+        ['Abstract', 'Model A accuracy was 75%.'],
+        ['3. Results', 'Model B accuracy was 81%.'],
+      ]),
+    );
+  await page.getByRole('button', { name: /论文矛盾检测/ }).click();
+  const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
+  const first = panel.getByRole('button', { name: '选入对照' }).first();
+  const other = panel.locator('.manual-options button');
+  const toggle = panel.locator('.manual-toggle');
+  const marks = panel.locator('.manual-source mark');
+  await first.click();
+  await expect(marks).toHaveText(['75%']);
+  await expect(other).toHaveCount(1);
+  await expect(other).toBeFocused();
+  await expect(other).toContainText('Model B accuracy was 81%');
+  if (isMobile) {
+    await other.tap();
+  } else {
+    await toggle.click();
+    await expect(toggle).toContainText('1/2');
+    await expect(panel.getByRole('button', { name: '已选', exact: true })).toBeDisabled();
+    await panel.getByRole('button', { name: '选为第二处' }).press('Enter');
+  }
+  await expect(marks).toHaveText(['75%', '81%']);
+  await expect(panel.locator('.manual-source').last()).toBeFocused();
+  await expect(panel.locator('.manual-use')).toBeInViewport({ ratio: 1 });
+  await expect(panel).toHaveAttribute('data-diff', 'false');
+  await expect(panel).toContainText('手动选取不计入自动检测');
+  await toggle.click();
+  await expect(toggle).toContainText('2/2');
+  await expect(panel.locator('.manual-start')).toHaveCount(0);
+  await toggle.click();
+  await expect(marks).toHaveText(['75%', '81%']);
+  await panel.getByRole('button', { name: '移除第 2 处' }).click();
+  await expect(marks).toHaveText(['75%']);
+  await expect(page.getByLabel('查找原文数值')).toBeFocused();
+});

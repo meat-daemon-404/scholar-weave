@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, FilePenLine, Plus, Search, X } from 'lucide-react';
 import type { PdfPage } from '@scholarweave/research-engine';
 import type { CitationTarget } from '../lib/workspace-store';
@@ -35,20 +35,20 @@ export function ManualComparison({
   onQuote,
   digest,
   initial,
+  suggestions,
 }: {
   pages: PdfPage[];
   paperId: string;
   open: (target: CitationTarget) => void;
   onQuote?: (text: string, key?: string) => void;
   digest?: string;
-  initial?: Line;
+  initial?: Line[];
+  suggestions: Line[];
 }) {
-  const [chosen, setChosen] = useState<Line[]>(() =>
-    initial ? [initial] : savedSelection(pages, digest),
-  );
+  const [chosen, setChosen] = useState<Line[]>(() => initial ?? savedSelection(pages, digest));
   const hasOcr = pages.some((p) => p.ocrStatus === 'recognized');
   const [includeOcr, setIncludeOcr] = useState(
-    () => !!initial?.ocr || chosen.some((r) => r.ocr) || pages.every((p) => !!p.ocrStatus),
+    () => chosen.some((r) => r.ocr) || pages.every((p) => !!p.ocrStatus),
   );
   const [saveFailed, setSaveFailed] = useState(false);
   const [seen, setSeen] = useState<string[]>([]);
@@ -68,13 +68,34 @@ export function ManualComparison({
   }
   const [query, setQuery] = useState('');
   const [offset, jump] = useState(0);
-  const second = useRef<HTMLButtonElement>(null);
+  const section = useRef<HTMLElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const matches = useMemo(
+  const results = useMemo(
     () => findMeasurements(pages, query, includeOcr),
     [pages, query, includeOcr],
   );
+  const suggesting = !query.trim() && chosen.length === 1;
+  const matches = suggesting
+    ? suggestions.filter((row, i) => {
+        const same = (c: Line) => c.page === row.page && c.anchorLine === row.anchorLine;
+        return !chosen.some(same) && suggestions.findIndex(same) === i;
+      })
+    : results;
   const complete = chosen.length === 2;
+  // Enter through the next actionable control. Keep both excerpts and
+  // the quote action in view together when the chat pane has room.
+  useLayoutEffect(() => {
+    const root = section.current;
+    if (!root) return;
+    const target = complete
+      ? root.querySelectorAll<HTMLButtonElement>('.manual-source')[1]
+      : (root.querySelector<HTMLButtonElement>('.manual-options button') ?? input.current);
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    const pane = root.closest('.chat-scroll');
+    const fits = pane && root.offsetHeight + 12 <= pane.clientHeight;
+    (fits ? root : target).scrollIntoView({ block: 'nearest' });
+  }, [complete]);
   const ocrRows = chosen.filter((row) => row.ocr);
   const canConfirm = ocrRows.every((r) => seen.includes(pairKey(paperId, [r])));
   function update(text: string) {
@@ -82,7 +103,7 @@ export function ManualComparison({
     jump(0);
   }
   return (
-    <section className="manual-compare" aria-label="手动对照原文">
+    <section ref={section} className="manual-compare" aria-label="手动对照原文">
       <div className="manual-title">
         <strong>手动对照原文</strong>
         <span role="status">已选 {chosen.length} / 2</span>
@@ -90,7 +111,9 @@ export function ManualComparison({
       <p>
         {complete
           ? '请核对两处的指标和条件。手动选取不计入自动检测。'
-          : '输入原文中的数字，再选取两处记录。'}
+          : chosen.length
+            ? '再选一处原文，核对指标和实验条件。'
+            : '输入原文中的数字，再选取两处记录。'}
       </p>
       {saveFailed && <p role="status">本次选择仅在当前界面保留。</p>}
       {hasOcr && !complete && (
@@ -111,7 +134,6 @@ export function ManualComparison({
           <div className="manual-picked">
             <button
               type="button"
-              ref={i === 1 ? second : undefined}
               className="manual-source"
               onClick={() => {
                 if (row.ocr) setSeen([...seen, pairKey(paperId, [row])]);
@@ -185,21 +207,23 @@ export function ManualComparison({
               onChange={(e) => update(e.target.value)}
             />
           </label>
-          {query.trim() && (
-            <div className="manual-hits">
+          {(query.trim() || (suggesting && matches.length > 0)) && (
+            <div className={suggesting ? 'manual-hits manual-options' : 'manual-hits'}>
               <div role="status">
-                {matches.length
-                  ? '找到 ' +
-                    matches.length +
-                    ' 行' +
-                    (matches.length > pageSize
-                      ? '，显示 ' +
-                        (offset + 1) +
-                        '–' +
-                        Math.min(matches.length, offset + pageSize) +
-                        ' 行'
-                      : '')
-                  : '没有找到这个数值，请核对原文写法。'}
+                {suggesting
+                  ? '其他未配对记录 · 仅供手选'
+                  : matches.length
+                    ? '找到 ' +
+                      matches.length +
+                      ' 行' +
+                      (matches.length > pageSize
+                        ? '，显示 ' +
+                          (offset + 1) +
+                          '–' +
+                          Math.min(matches.length, offset + pageSize) +
+                          ' 行'
+                        : '')
+                    : '没有找到这个数值，请核对原文写法。'}
               </div>
               {matches.slice(offset, offset + pageSize).map((row) => {
                 const selected = chosen.some(
@@ -214,7 +238,6 @@ export function ManualComparison({
                     onClick={() => {
                       choose([...chosen, row]);
                       if (!chosen.length) input.current?.select();
-                      else requestAnimationFrame(() => second.current?.focus());
                     }}
                   >
                     <b>

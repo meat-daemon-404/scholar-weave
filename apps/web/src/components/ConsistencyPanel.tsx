@@ -281,7 +281,7 @@ export function ConsistencyPanel({
   const { papers, selectedPaperIds } = useLibrary();
   const { openCitationInReader, setStudioExpanded } = useStudioUi();
   const [manual, setManual] = useState(false);
-  const [initial, setInitial] = useState<SourceLine>();
+  const [initial, setInitial] = useState<SourceLine[]>();
   const [scopeOpen, setScopeOpen] = useState(false);
   const scopeButton = useRef<HTMLButtonElement>(null);
   const tools = useRef<HTMLDivElement>(null);
@@ -377,15 +377,25 @@ export function ConsistencyPanel({
     check.explicit && !check.demo && !manual && paper?.pages
       ? savedSelection(paper.pages, paper.sha256)
       : undefined;
-  function startManual(row?: SourceLine) {
-    if (paper?.sha256 && row) {
+  const alreadyPicked = (o: Observation) =>
+    saved?.some((r) => r.page === o.page && r.anchorLine === o.anchorLine.trim());
+  function manualRow(o: Observation) {
+    return findMeasurements(paper?.pages?.filter((p) => p.num === o.page) ?? [], o.value).find(
+      (r) => r.anchorLine === o.anchorLine.trim(),
+    );
+  }
+  function startManual(o: Observation) {
+    const row = manualRow(o);
+    const next =
+      row && !alreadyPicked(o) && (saved?.length ?? 0) < 2 ? [...(saved ?? []), row] : saved;
+    if (paper?.sha256 && next?.length) {
       try {
-        sessionStorage.setItem('sw-picked:' + paper.sha256, pairKey(paper.sha256, [row]));
+        sessionStorage.setItem('sw-picked:' + paper.sha256, pairKey(paper.sha256, next));
       } catch {
-        /* The first record remains available in the current view. */
+        /* The selected records remain available in the current view. */
       }
     }
-    setInitial(row);
+    setInitial(next);
     setManual(true);
   }
   const review = reviewed[index] ?? '';
@@ -1070,28 +1080,15 @@ export function ConsistencyPanel({
                       </strong>
                       <ArrowUpRight size={14} />
                     </button>
-                    {check.explicit && !manual && paper.pages && (
+                    {check.explicit && !manual && paper.pages && saved?.length !== 2 && (
                       <button
                         className="manual-start"
                         type="button"
-                        onClick={(e) => {
-                          const el = e.currentTarget.closest('.cons-body');
-                          const hit = findMeasurements(
-                            paper.pages?.filter((p) => p.num === o.page) ?? [],
-                            o.value,
-                          ).find((r) => r.anchorLine === o.anchorLine.trim());
-                          startManual(hit);
-                          requestAnimationFrame(() =>
-                            el
-                              ?.querySelector<HTMLInputElement>(
-                                '.manual-compare input[type=search]',
-                              )
-                              ?.focus(),
-                          );
-                        }}
+                        disabled={alreadyPicked(o)}
+                        onClick={() => startManual(o)}
                       >
                         <TextSearch size={15} />
-                        选入对照
+                        {alreadyPicked(o) ? '已选' : saved?.length ? '选为第二处' : '选入对照'}
                       </button>
                     )}
                   </div>
@@ -1175,20 +1172,9 @@ export function ConsistencyPanel({
               type="button"
               className="manual-toggle"
               aria-expanded={manual}
-              onClick={(e) => {
-                const button = e.currentTarget;
+              onClick={() => {
                 setInitial(undefined);
                 setManual(!manual);
-                if (!manual)
-                  requestAnimationFrame(() => {
-                    const field = button
-                      .closest('.cons-body')
-                      ?.querySelector<HTMLInputElement>(
-                        '.manual-compare input[type=search], .manual-source',
-                      );
-                    field?.focus({ preventScroll: true });
-                    field?.scrollIntoView({ block: 'nearest' });
-                  });
               }}
             >
               <TextSearch size={15} />
@@ -1328,6 +1314,7 @@ export function ConsistencyPanel({
             key={paper.id}
             digest={paper.sha256}
             initial={initial}
+            suggestions={group ? [] : unmatched.slice(0, 4).flatMap((o) => manualRow(o) ?? [])}
             pages={paper.pages}
             paperId={paper.id}
             open={(target) => {

@@ -5,6 +5,7 @@
   border-top: 1px solid var(--line);
   padding-block: 14px 6px;
   margin-top: 10px;
+  scroll-margin-block: 6px;
 }
 .manual-compare p,
 .manual-hits > div,
@@ -170,4 +171,18 @@
 .manual-compare button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.manual-options > button {
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  margin-block: 5px;
+  scroll-margin-block: 12px;
+}
+.manual-options > button svg {
+  color: var(--accent);
+}
+.consistency .cons-unmatched .manual-start:disabled {
+  color: var(--ink-2);
+  cursor: default;
 }
