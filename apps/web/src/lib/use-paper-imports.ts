@@ -10,6 +10,12 @@ import { importLocalPaper } from './import-local-paper';
 import { fetchAndParseArxivPdf } from '../components/arxiv-pdf-loader';
 
 export type CsvAttachment = { name: string; content: string };
+type ImportRow = {
+  name: string;
+  result: '已入库' | '已附加' | '已替换' | '失败' | '跳过';
+  detail: string;
+  warning?: boolean;
+};
 export type PaperImports = ReturnType<typeof usePaperImports>;
 
 // One queue for the shelf, the question composer and drops, even when a drawer closes.
@@ -29,6 +35,7 @@ export function usePaperImports(
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   // Only a clean, single-document import can be condensed. Never collapse
   // partial indexing, duplicate suggestions or OCR warnings into a success.
+  const [batch, setBatch] = useState<ImportRow[]>();
   const [receipt, setReceipt] = useState<{ id: string; message: string }>();
   const [lastDup, setLastDup] = useState<{
     newPaperId: string;
@@ -40,8 +47,9 @@ export function usePaperImports(
     if (importing || !fileList?.length) return;
     setOriginal(undefined);
     setReceipt(undefined);
-    const files = Array.from(fileList).filter((f) => /\.(pdf|csv)$/i.test(f.name));
-    if (!files.length) {
+    setBatch(undefined);
+    const files = Array.from(fileList);
+    if (!files.some((f) => /\.(pdf|csv)$/i.test(f.name))) {
       setBusyMsg('请选择 PDF 文献或 CSV 表格');
       return;
     }
@@ -56,41 +64,84 @@ export function usePaperImports(
   }
 
   async function importFiles(fileList: File[]) {
-    if (!fileList || fileList.length === 0) return;
     setLastDup(null);
-    const errors: string[] = [];
-    for (const file of fileList) {
-      if (file.name.toLowerCase().endsWith('.csv')) {
-        try {
-          const content = await file.text();
-          onAttachCsv({ name: file.name, content });
-          setBusyMsg(`已添加表格 ${file.name}`);
-        } catch (err) {
-          errors.push(`${file.name} 读取失败：${err instanceof Error ? err.message : String(err)}`);
-        }
+    const results: ImportRow[] = [];
+    const multiple = fileList.length > 1;
+    let attached: ImportRow | undefined;
+    for (const [index, file] of fileList.entries()) {
+      const name = file.name;
+      const csv = /\.csv$/i.test(name);
+      if (!csv && !/\.pdf$/i.test(name)) {
+        results.push({ name, result: '跳过', detail: '只支持 PDF 和 CSV 格式。' });
         continue;
       }
-      if (file.name.toLowerCase().endsWith('.pdf')) {
-        setBusyMsg(`正在解析 ${file.name}…`);
-        try {
-          const { paper, duplicate, parsed, notice } = await importLocalPaper(
-            file,
-            addPaper,
-            setBusyMsg,
-          );
-          if (duplicate) {
-            setLastDup({ newPaperId: paper.id, newPaperTitle: paper.title, match: duplicate });
+      function progress(message: string) {
+        setBusyMsg(
+          multiple
+            ? `文件 ${index + 1} / ${fileList.length} · ${message.replace(name, csv ? '表格' : 'PDF')}`
+            : message,
+        );
+      }
+      progress(`正在解析 ${name}…`);
+      try {
+        if (csv) {
+          const content = await file.text();
+          onAttachCsv({ name, content });
+          // The composer accepts one CSV. A failed read does not replace it.
+          if (attached) {
+            attached.result = '已替换';
+            attached.detail = '仅保留最后成功读取的表格。';
+            attached.warning = true;
           }
-          const message = `已入库「${paper.title}」(${parsed.numPages} 页)${notice}`;
-          if (fileList.length === 1 && !duplicate && !notice) setReceipt({ id: paper.id, message });
-          setBusyMsg(message);
-        } catch (err) {
-          errors.push(`${file.name} 导入失败：${err instanceof Error ? err.message : String(err)}`);
+          attached = { name, result: '已附加', detail: '已添加到问题输入框。' };
+          results.push(attached);
+          if (!multiple) setBusyMsg(`已添加表格 ${name}`);
+          continue;
         }
+        const { paper, duplicate, parsed, notice } = await importLocalPaper(
+          file,
+          addPaper,
+          progress,
+        );
+        if (duplicate) {
+          setLastDup({ newPaperId: paper.id, newPaperTitle: paper.title, match: duplicate });
+        }
+        const detail = `「${paper.title}」(${parsed.numPages} 页)${notice}`;
+        results.push({
+          name,
+          result: '已入库',
+          detail: detail + (duplicate ? ' · 疑似重复文献' : ''),
+          warning: !!(duplicate || notice),
+        });
+        if (!multiple) {
+          const message = '已入库' + detail;
+          if (!duplicate && !notice) setReceipt({ id: paper.id, message });
+          setBusyMsg(message);
+        }
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        results.push({ name, result: '失败', detail });
+        if (!multiple) setBusyMsg(`${name} ${csv ? '读取' : '导入'}失败：${detail}`);
       }
     }
-    if (errors.length) setBusyMsg(errors.join(' · '));
-    else if (fileList.length > 1) setBusyMsg('已处理 ' + fileList.length + ' 个文件');
+    if (multiple) {
+      const failed = results.filter((r) => r.result === '失败').length;
+      const skipped = results.filter((r) => r.result === '跳过').length;
+      const papers = results.filter((r) => r.result === '已入库').length;
+      const warnings = results.filter((r) => r.warning).length;
+      setBatch(results);
+      setBusyMsg(
+        [
+          papers && '入库 ' + papers,
+          attached && '附表 1',
+          failed && '失败 ' + failed,
+          skipped && '跳过 ' + skipped,
+          warnings && '提醒 ' + warnings,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      );
+    }
   }
 
   async function handleQuickArxiv(
@@ -99,6 +150,7 @@ export function usePaperImports(
     focus?: (paper: WorkspacePaper) => CitationTarget | undefined,
   ) {
     if (importing) return;
+    setBatch(undefined);
     const controller = new AbortController();
     const { signal } = controller;
     const id = arxivId;
@@ -167,6 +219,7 @@ export function usePaperImports(
     await removePaper(dropId);
     setActivePaperId(keepId);
     setLastDup(null);
+    setBatch(undefined);
     setBusyMsg('已合并去重，保留推荐版本');
   }
 
@@ -180,6 +233,7 @@ export function usePaperImports(
     importing,
     original,
     busyMsg,
+    batch,
     importedId: !importing && receipt?.message === busyMsg ? receipt.id : undefined,
     lastDup: visibleDuplicate,
     openComparison: () => {
@@ -192,6 +246,7 @@ export function usePaperImports(
     handleQuickArxiv,
     handleKeepRecommended,
     dismiss: () => {
+      setBatch(undefined);
       setBusyMsg(null);
       if (!importing) setOriginal(undefined);
     },
