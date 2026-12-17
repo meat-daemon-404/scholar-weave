@@ -133,7 +133,21 @@ export function ResearchHomePage({
       const top = turn.getBoundingClientRect().top;
       // On small screens or with long questions, leave the first citation reachable.
       const firstTop = first?.getBoundingClientRect().top ?? top;
-      const anchor = Math.max(top - 18, firstTop - el.clientHeight + 80);
+      const minimum = Math.max(top - 18, firstTop - el.clientHeight + 80);
+      let anchor = minimum;
+      // On short screens show the source sentence behind a failed answer, not
+      // just its file name. Never scroll the failure or quarantine notice away.
+      const warning = turn.querySelector('.draft-review, .turn-recover');
+      if (first && warning) {
+        const header = turn.querySelector('.answer-head') ?? warning;
+        const measures = first.querySelectorAll('.extract-measure');
+        const proof = measures[1] ?? measures[0] ?? first.querySelector('.extract-text');
+        if (proof) {
+          const bottom = Math.min(proof.getBoundingClientRect().bottom, firstTop + 170);
+          const fit = bottom + 8 - el.clientHeight;
+          anchor = Math.min(Math.max(minimum, fit), header.getBoundingClientRect().top - 6);
+        }
+      }
       el.scrollTop += anchor - el.getBoundingClientRect().top;
     } else {
       el.scrollTop = latest ? el.scrollHeight : 0;

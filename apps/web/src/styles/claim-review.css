@@ -180,3 +180,85 @@
 .review-jump + .consistency {
   margin-top: 8px;
 }
+
+/* Keep audit and follow-up on one line even when the disclosure opens.
+   The expanded fields still span the full card. */
+@media (max-width: 600px) {
+  .research-turn .draft-review {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 4px;
+    padding: 10px 12px 5px;
+  }
+  .research-turn .draft-review .turn-audit {
+    grid-area: 2 / 1;
+    align-self: start;
+    justify-self: start;
+    z-index: 1;
+    min-height: 40px;
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+  .draft-review .claim-review {
+    grid-area: 2 / 1;
+    scroll-margin-block: 6px;
+  }
+  .draft-review .claim-review summary {
+    min-height: 40px;
+    gap: 4px;
+    max-width: calc(100% - 104px);
+    margin-left: auto;
+  }
+  .draft-review .claim-review summary span {
+    display: none;
+  }
+  .draft-review .review-fields {
+    margin: 2px 0 8px;
+    gap: 6px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .draft-review .review-fields label {
+    display: grid;
+    grid-template-columns: 4.5em minmax(0, 1fr);
+    align-items: center;
+  }
+  .draft-review .review-fields select {
+    margin-top: 0;
+  }
+  .draft-review .review-tools {
+    gap: 5px 16px;
+    margin-block: 6px;
+  }
+  .draft-review .review-tools small {
+    width: 100%;
+  }
+  .draft-review + .extracts {
+    margin-top: 8px;
+  }
+  .research-turn .draft-review:has(+ .extracts) {
+    margin-bottom: 8px;
+  }
+}
+
+@media (max-width: 600px) and (max-height: 680px) {
+  .research-turn :is(.draft-review, .turn-recover) + .extracts {
+    gap: 4px;
+    margin-top: 6px;
+  }
+  .research-turn :is(.draft-review, .turn-recover) + .extracts .extract-count {
+    font-size: 13px;
+    line-height: 1.45;
+    padding-block: 3px;
+    margin: 0;
+  }
+  .research-turn :is(.draft-review, .turn-recover) + .extracts .extract-count strong {
+    font-size: 14px;
+  }
+  .research-turn :is(.draft-review, .turn-recover) + .extracts .extract {
+    padding: 9px 11px;
+  }
+  .research-turn :is(.draft-review, .turn-recover) + .extracts .extract-text {
+    padding-top: 5px;
+    line-height: 1.55;
+  }
+}

@@ -200,3 +200,78 @@ test('service fallback respects readers who have scrolled back during the reques
   await expect(page.locator('.turn-recover')).toContainText('模型服务暂不可用');
   expect(await pane.evaluate((el) => el.scrollTop)).toBe(0);
 });
+
+for (const response of ['quarantine', 'timeout'] as const) {
+  test(
+    'keep source measurements visible after ' + response + ' on a short phone',
+    async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 568 });
+      await page.route('**/api/research/health', (r) =>
+        r.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'controlled' } }),
+      );
+      let calls = 0;
+      await page.route('**/api/research/agent/stream', (r) => {
+        calls++;
+        if (response === 'timeout') return r.fulfill({ status: 504, json: { error: 'timeout' } });
+        const delta = 'Alpine produced 42 fruits, Coast produced 76 fruits.';
+        return r.fulfill({
+          contentType: 'text/event-stream',
+          body: 'data: ' + JSON.stringify({ delta }) + '\n\ndata: [DONE]\n\n',
+        });
+      });
+      await page.goto('/');
+      await expect(page.locator('.model-select')).toContainText('controlled');
+      await page
+        .locator('input[type=file]')
+        .first()
+        .setInputFiles(
+          fixture(
+            'Field Record - Harvest Measurements in a Changing Climate - Multi Region Control Group and Longitudinal Research 2025',
+            [
+              [
+                'Harvest Measurements',
+                'OrchidDelta trial. Trees produced 76 fruits in group Alpine and 42 fruits in group',
+                'Coast. Weather conditions were recorded separately.',
+              ],
+            ],
+          ),
+        );
+      await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
+      const question = page.getByLabel('输入科研目标或问题');
+      await question.fill('OrchidDelta Alpine fruits');
+      await page.getByRole('button', { name: '发送', exact: true }).click();
+      const turn = page.locator('.research-turn').last();
+      const safe = turn.locator('.answer-status');
+      await expect(safe).toContainText(response === 'timeout' ? '原文摘录' : '草稿已隔离');
+      await expect(safe).toBeInViewport({ ratio: 0.99 });
+      const proof = turn.locator('.extract-measure');
+      await expect(proof).toHaveText(['76 fruits', '42 fruits']);
+      for (const reading of await proof.all())
+        await expect(reading).toBeInViewport({ ratio: 0.99 });
+      if (response === 'quarantine') {
+        await expect(turn.getByRole('button', { name: '复制回答' })).toHaveCount(0);
+        await expect(turn).not.toContainText('Alpine produced 42 fruits');
+        const summary = turn.locator('.claim-review summary');
+        await expect(turn.getByRole('button', { name: '查看本轮审计' })).toBeInViewport({
+          ratio: 1,
+        });
+        await summary.click();
+        await expect(turn.getByRole('button', { name: '仅据 E1 追问' })).toBeInViewport({
+          ratio: 0.99,
+        });
+        await expect(summary).toBeInViewport({ ratio: 0.99 });
+        await summary.press('Enter');
+        await expect(safe).toBeInViewport({ ratio: 0.99 });
+        await expect(turn.locator('.claim-review')).not.toHaveAttribute('open', '');
+      } else {
+        await expect(turn.locator('.turn-recover')).toContainText('超时');
+        await expect(turn.getByRole('button', { name: '填回问题' })).toBeInViewport({ ratio: 1 });
+      }
+      await proof.last().click();
+      await expect(page.locator('[aria-current=location]').first()).toContainText('42 fruits');
+      await page.getByRole('button', { name: '返回问答', exact: true }).click();
+      await expect(proof.last()).toBeFocused();
+      expect(calls).toBe(1);
+    },
+  );
+}

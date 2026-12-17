@@ -127,10 +127,17 @@ function ReviewActions({
   if (!evidence) return null;
   const { source } = evidence;
   return (
-    <details className="claim-review">
+    <details
+      className="claim-review"
+      onToggle={(event) => {
+        const panel = event.currentTarget;
+        const target = panel.open ? panel : panel.closest('.draft-review');
+        target?.scrollIntoView?.({ block: 'nearest' });
+      }}
+    >
       <summary>
         <ListChecks size={16} aria-hidden />
-        逐项核对与追问 · {plan.items.length} 项
+        逐项核对与追问<span> · {plan.items.length} 项</span>
         <ChevronDown size={15} aria-hidden />
       </summary>
       <div className="review-fields">
