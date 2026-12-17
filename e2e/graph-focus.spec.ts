@@ -82,3 +82,40 @@ test('narrow example graph keeps emphasized aliases intact before search', async
   await flash.getByText('FlashAttention', { exact: true }).click();
   await expect(flash).toHaveAttribute('aria-pressed', 'true');
 });
+
+test.describe('touch graph inspection', () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 640 } });
+  test('jumping from a node to the full title and back preserves the view and the example boundary', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    await button('图谱').click();
+    await button('查看示例图谱').tap();
+    await expect(page.getByRole('heading', { name: /^示例引用网络/ })).toBeFocused();
+    const chart = page.getByLabel('可滚动引用图谱');
+    const node = chart.getByRole('button', { name: /^Retrieval-Augmented/ });
+    await expect(node).toBeInViewport();
+    const title = (await node.getAttribute('aria-label'))!;
+    const start = await chart.boundingBox();
+    await node.tap();
+    const jump = button('查看引用详情：' + title);
+    await expect(jump).toBeInViewport();
+    await expect(page.getByText(/示例数据 · 引用关系预先设定/)).toBeVisible();
+    expect(await chart.boundingBox()).toEqual(start);
+    await jump.tap();
+    const heading = page.getByRole('heading', { name: title, exact: true });
+    await expect(heading).toBeFocused();
+    await expect(heading).toBeInViewport({ ratio: 0.99 });
+    await heading.press('Escape');
+    await expect(node).toBeFocused();
+    await expect(node).toBeInViewport();
+    await jump.tap();
+    await button('返回选中节点').tap();
+    await expect(node).toBeFocused();
+    await expect(node).toHaveAttribute('aria-pressed', 'true');
+    await button('返回工作区图谱').tap();
+    await expect(page.getByRole('heading', { name: /^工作区引用网络/ })).toBeFocused();
+    await expect(jump).toHaveCount(0);
+  });
+});

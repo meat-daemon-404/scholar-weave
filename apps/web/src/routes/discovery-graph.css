@@ -227,6 +227,55 @@
   color: var(--ink-3);
   margin: 4px 0 0;
 }
+/* Keep the same line budget when a tap replaces the legend with a citation link. */
+.sw-net-guide,
+.sw-net-retrace {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 10px;
+}
+.sw-net-guide > :last-child {
+  flex: 1 1 255px;
+  min-width: 0;
+}
+.sw-net-inspect,
+.sw-net-retrace button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sw-net-inspect {
+  position: relative;
+  line-height: inherit;
+  text-align: left;
+}
+.sw-net-inspect::after {
+  content: '';
+  position: absolute;
+  inset: -2px 0 -7px;
+}
+.sw-net-inspect strong {
+  font-weight: 600;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.sw-net-inspect svg {
+  flex: none;
+}
+.sw-net-retrace button {
+  min-height: 36px;
+}
+.sw-net-inspect:hover,
+.sw-net-retrace button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .sw-net-report,
 .sw-net-frame,
 .sw-net-route {

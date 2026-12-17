@@ -91,6 +91,7 @@ const EXAMPLE_LABELS: Record<string, string> = {
 const WATCH_INTERVAL_MS = 11 * 60_000;
 const FEEDBACK_KEY = 'sw-arxiv-discovery-feedback-v1';
 const ACTION = 'sw-net-button';
+const GRAPH_KEY = '箭头指向被引文献，节点大小表示 PageRank。';
 
 function paperLabel(paper: CitationGraphNode, example: boolean) {
   return (example ? EXAMPLE_LABELS[paper.id] : paper.shortTitle) || paper.title;
@@ -862,6 +863,7 @@ export function DiscoveryGraphPage() {
   const shelf = useShelf();
   const arxivInput = useRef<HTMLInputElement>(null);
   const graphStart = useRef<HTMLHeadingElement>(null);
+  const detailTitle = useRef<HTMLHeadingElement>(null);
   const { papers, addPaper, researchProfile, openCitationInReader } = useWorkspace();
 
   const [query, setQuery] = useState('');
@@ -992,6 +994,7 @@ export function DiscoveryGraphPage() {
       ? currentNode
       : primaryNode;
   const selectedId = selectedNode?.id;
+  const inspected = selectedNodeId === selectedId ? selectedNode : undefined;
   const pending = graph.pending.filter((item) => item.source === selectedId);
   const unmatched = selectedId ? (graph.unmatched.get(selectedId) ?? []) : [];
   const pathTargetId =
@@ -1229,7 +1232,19 @@ export function DiscoveryGraphPage() {
     });
   }
 
+  function returnToNode() {
+    const node = graphStart.current
+      ?.closest('section')
+      ?.querySelector<SVGGElement>('.sw-net-viewport .sw-net-node[aria-pressed="true"]');
+    node?.closest('.sw-net-viewport')?.scrollIntoView({ block: 'center' });
+    node?.focus({ preventScroll: true });
+    node?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
   function toggleSource() {
+    // The example preview unmounts; keep keyboard navigation in this section.
+    graphStart.current?.focus({ preventScroll: true });
+    graphStart.current?.scrollIntoView?.({ block: 'nearest' });
     setDemoLibrary(showDemo ? null : libraryKey);
     setSelectedNodeId('');
     setPathTargetId('');
@@ -1362,9 +1377,28 @@ export function DiscoveryGraphPage() {
           )
         )}
         {hasNodes && (
-          <p className="sw-net-note">
-            {showDemo && '示例数据 · 引用关系预先设定，不计入工作区。'}
-            箭头指向被引文献，节点大小表示 PageRank。
+          <p className="sw-net-note sw-net-guide">
+            {showDemo && <span>示例数据 · 引用关系预先设定，不计入工作区。</span>}
+            {inspected ? (
+              <button
+                type="button"
+                className="sw-net-inspect"
+                title={inspected.title}
+                aria-label={'查看引用详情：' + inspected.title}
+                onClick={() => {
+                  detailTitle.current?.focus({ preventScroll: true });
+                  detailTitle.current?.scrollIntoView({ block: 'center' });
+                }}
+              >
+                <strong>
+                  {showDemo && paperLabel(inspected, true) + ' · '}
+                  {inspected.title}
+                </strong>
+                查看引用 <ArrowDown size={14} aria-hidden />
+              </button>
+            ) : (
+              <span>{GRAPH_KEY}</span>
+            )}
           </p>
         )}
         {!showDemo && unscannedCount > 0 && (
@@ -1467,7 +1501,18 @@ export function DiscoveryGraphPage() {
                   {selectedNode.communityLabel} · {selectedNode.year || '年份未知'}
                   {!showDemo && selectedNode.arxivId && ' · arXiv:' + selectedNode.arxivId}
                 </span>
-                <h2>{selectedNode.title}</h2>
+                <h2
+                  ref={detailTitle}
+                  tabIndex={-1}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      returnToNode();
+                    }
+                  }}
+                >
+                  {selectedNode.title}
+                </h2>
                 {!showDemo &&
                   selectedNode.bibliographicTitle &&
                   selectedNode.bibliographicTitle !== selectedNode.title && (
@@ -1477,6 +1522,15 @@ export function DiscoveryGraphPage() {
                   全网入度 {selectedNode.inDegree} · 出度 {selectedNode.outDegree} · PageRank{' '}
                   <strong>{selectedNode.pageRank}</strong>
                 </p>
+                {inspected && (
+                  <div className="sw-net-retrace">
+                    <button type="button" onClick={returnToNode}>
+                      <ArrowUp size={14} aria-hidden />
+                      返回选中节点
+                    </button>
+                    <p>{GRAPH_KEY}</p>
+                  </div>
+                )}
               </div>
               <div className="sw-net-path">
                 <label htmlFor="sw-net-target">最短引用路径</label>
