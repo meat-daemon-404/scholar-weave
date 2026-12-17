@@ -234,6 +234,30 @@
     padding-inline: 10px;
   }
 }
+/* Keep the question, tool row and network notice reachable below a
+   long imported title, without clipping the paper's version suffix. */
+@media (max-height: 720px) {
+  @container (max-width: 490px) {
+    .chat-pane[data-empty='true'] .chat-content:has(.paper-cover) {
+      padding-block: 10px;
+    }
+    .cover-work.paper-cover h1[data-long='true'] {
+      margin-block: 8px 12px;
+      line-height: 1.36;
+    }
+    .chat-content:has(.paper-cover) .composer {
+      padding-block: 8px;
+    }
+    .chat-content:has(.paper-cover) .composer textarea {
+      min-height: 1.65em;
+      margin-block: 6px;
+    }
+    .chat-content:has(.paper-cover) .composer-note {
+      min-height: 0;
+      margin-top: 4px;
+    }
+  }
+}
 @container (max-width: 450px) {
   .paper-fan button span {
     font-size: 8px;

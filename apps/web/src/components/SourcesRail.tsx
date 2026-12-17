@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   BookOpen,
   Check,
+  ChevronDown,
   ChevronRight,
   Copy,
   Ellipsis,
@@ -44,9 +45,36 @@ function searchKey(p: WorkspacePaper) {
   }
   return key;
 }
+function ReceiptTitle({ message }: { message: string }) {
+  const [expanded, setExpanded] = useState(false);
+  if (message.length <= 24) return <span>{message}</span>;
+  return (
+    <button
+      type="button"
+      className="receipt-title"
+      aria-expanded={expanded}
+      title={expanded ? '收起文件名' : '展开完整文件名'}
+      onClick={() => setExpanded(!expanded)}
+    >
+      <span>{message}</span>
+      <ChevronDown size={14} aria-hidden />
+    </button>
+  );
+}
+
 export function ImportNotice({ upload }: { upload: PaperImports }) {
   const { busyMsg, importing, dismiss } = upload;
   if (!busyMsg) return null;
+  if (upload.importedId)
+    return (
+      <div role="status" className="import-notice import-receipt">
+        <Check size={16} aria-hidden />
+        <ReceiptTitle key={busyMsg} message={busyMsg} />
+        <button type="button" aria-label="关闭导入提示" onClick={dismiss}>
+          <X size={15} />
+        </button>
+      </div>
+    );
   const progress = importing && busyMsg.match(/(?:第|OCR) (\d+) \/ (\d+) (?:页|·)/);
   return (
     <div role="status" className="import-notice">

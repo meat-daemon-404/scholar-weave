@@ -665,6 +665,39 @@
   flex: 1;
   min-width: 0;
 }
+.import-receipt {
+  padding: 0 2px 0 10px;
+  gap: 5px;
+  min-height: 40px;
+  border-radius: 9px;
+}
+.import-receipt button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  min-width: 40px;
+  border-radius: 8px;
+}
+.import-receipt button:hover {
+  background: var(--surface-hover);
+}
+.import-receipt .receipt-title {
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+  line-height: 1.5;
+  padding-block: 5px;
+  text-align: left;
+}
+.receipt-title[aria-expanded='false'] span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.receipt-title[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
 .import-notice progress {
   width: 100%;
   height: 5px;

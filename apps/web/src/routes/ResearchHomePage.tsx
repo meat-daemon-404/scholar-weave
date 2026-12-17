@@ -41,6 +41,7 @@ export function ResearchHomePage({
   const file = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const caseImport = useRef(false);
   const scanDestination = useRef<'report' | 'welcome' | null>(null);
   const citationOrigin = useRef<HTMLButtonElement | null>(null);
   const [note, setNote] = useState<EvidenceNote>();
@@ -59,6 +60,7 @@ export function ResearchHomePage({
     dismissImported();
     setStudioExpanded(false);
     setStudioTab(null);
+    follow.current = true;
     scanDestination.current = 'report';
     chat.inspect(result);
   }
@@ -68,6 +70,15 @@ export function ResearchHomePage({
   }
   const empty = chat.turns.length === 0;
   const attach = () => file.current?.click();
+  // Import replaces the landing action. Keep keyboard users on the new
+  // paper, unless they have already moved on while the PDF was parsing.
+  useLayoutEffect(() => {
+    if (!caseImport.current || upload.importing) return;
+    caseImport.current = false;
+    if (!empty || studioTab || !upload.importedId || document.activeElement !== document.body)
+      return;
+    scroll.current?.querySelector<HTMLButtonElement>('.scan-launch[data-demo="false"]')?.focus();
+  }, [upload.importing, upload.importedId, empty, studioTab]);
   const ask = (prompt: string, source: 'composer' | 'starter' = 'composer') => {
     if (!chat.streaming && !upload.importing && prompt.trim()) {
       dismissImported();
@@ -226,6 +237,7 @@ export function ResearchHomePage({
           multiple
           accept=".pdf,.csv,application/pdf,text/csv"
           onChange={(e) => {
+            caseImport.current = !!document.activeElement?.matches('.case-upload');
             void upload.handleFileUpload(e.currentTarget.files);
             e.currentTarget.value = '';
           }}

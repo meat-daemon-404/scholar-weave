@@ -154,3 +154,54 @@ test('an uploaded document with no matched pair leaves the source accessible', a
   await click(page, '返回问答');
   await expect(open).toBeFocused();
 });
+
+test('a long PDF name keeps the first check, composer and disclosure available', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 640 } : { width: 1366, height: 768 });
+  const calls: string[] = [];
+  await page.route('**/api/research/{agent,arxiv,models}/**', (r) => {
+    calls.push(r.request().method());
+    return r.abort();
+  });
+  await page.goto('/');
+  const filename =
+    '可解释性研究_跨语言文档检索与多阶段证据验证_Interpretable_Evidence_Alignment_and_Contradiction_Detection_in_Long_Documents_2026';
+  const picking = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '导入我的论文' }).press('Enter');
+  await (
+    await picking
+  ).setFiles(
+    fixture(filename, [
+      ['Comparison', 'Abstract', 'Model B accuracy was 84%.'],
+      ['Results', 'Model B accuracy was 87%.'],
+    ]),
+  );
+  const launch = page.getByRole('button', { name: /论文矛盾检测/ });
+  await expect(launch).toBeFocused();
+  await expect(launch).toContainText('84%');
+  await expect(launch).toContainText('87%');
+  await expect(page.getByRole('heading', { name: filename })).toBeVisible();
+  const receipt = page.getByRole('button', { name: /已入库「/ });
+  await expect(receipt).toHaveAttribute('aria-expanded', 'false');
+  for (const item of [
+    launch,
+    receipt,
+    page.getByLabel('输入科研目标或问题'),
+    page.locator('.composer-note'),
+  ])
+    await expect(item).toBeInViewport({ ratio: 1 });
+  await receipt.press('Enter');
+  await expect(receipt).toHaveAttribute('aria-expanded', 'true');
+  await expect(receipt).toContainText(filename);
+  await expect(receipt.locator('span')).toHaveCSS('white-space', 'normal');
+  await receipt.press('Enter');
+  await launch.press('Enter');
+  const report = page.getByRole('region', { name: '论文内部矛盾检测' });
+  await expect(report).toBeFocused();
+  await expect(report).toContainText('已检查 2 / 2 页');
+  await expect(report).not.toContainText('示例摘录');
+  await expect(receipt).toHaveCount(0);
+  expect(calls).toEqual([]);
+});

@@ -21,6 +21,9 @@ export function usePaperImports(
   const { setStudioTab, setActiveCitationTarget, setComparison } = useStudioUi();
   const [importing, setImporting] = useState(false);
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
+  // Only a clean, single-document import can be condensed. Never collapse
+  // partial indexing, duplicate suggestions or OCR warnings into a success.
+  const [receipt, setReceipt] = useState<{ id: string; message: string }>();
   const [lastDup, setLastDup] = useState<{
     newPaperId: string;
     newPaperTitle: string;
@@ -29,6 +32,7 @@ export function usePaperImports(
 
   async function handleFileUpload(fileList: FileList | null) {
     if (importing || !fileList?.length) return;
+    setReceipt(undefined);
     const files = Array.from(fileList).filter((f) => /\.(pdf|csv)$/i.test(f.name));
     if (!files.length) {
       setBusyMsg('请选择 PDF 文献或 CSV 表格');
@@ -70,7 +74,9 @@ export function usePaperImports(
           if (duplicate) {
             setLastDup({ newPaperId: paper.id, newPaperTitle: paper.title, match: duplicate });
           }
-          setBusyMsg(`已入库「${paper.title}」(${parsed.numPages} 页)${notice}`);
+          const message = `已入库「${paper.title}」(${parsed.numPages} 页)${notice}`;
+          if (fileList.length === 1 && !duplicate && !notice) setReceipt({ id: paper.id, message });
+          setBusyMsg(message);
         } catch (err) {
           errors.push(`${file.name} 导入失败：${err instanceof Error ? err.message : String(err)}`);
         }
@@ -142,6 +148,7 @@ export function usePaperImports(
   return {
     importing,
     busyMsg,
+    importedId: !importing && receipt?.message === busyMsg ? receipt.id : undefined,
     lastDup: visibleDuplicate,
     openComparison: () => {
       if (!visibleDuplicate) return;
