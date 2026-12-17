@@ -146,3 +146,40 @@ test('short landscape keeps the evidence actions and imported paper in sight', a
   await scan.press('Enter');
   await expect(page.locator('.cons-grid strong')).toHaveText(['84%', '87%']);
 });
+
+test('each preview tile shows its page and opens the corresponding PDF original', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 390, height: 844 });
+  await page.goto('/');
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      fixture(
+        'Experiments',
+        Array.from({ length: 8 }, (_, i) => [
+          'Results',
+          'Page ' + (i + 1),
+          'The experiment was repeated.',
+        ]),
+      ),
+    );
+  const preview = page.getByRole('group', { name: 'PDF 原页速览' });
+  for (const n of [1, 4, 8]) {
+    const tile = preview.getByRole('button', { name: '打开 PDF 第 ' + n + ' 页' });
+    await expect(tile.getByText(n === 1 ? '首页' : '第 ' + n + ' 页')).toBeVisible();
+    await expect(tile).toBeInViewport({ ratio: 1 });
+    const rect = await tile.boundingBox();
+    expect(rect!.width).toBeGreaterThanOrEqual(44);
+    expect(rect!.height).toBeGreaterThanOrEqual(44);
+  }
+  const pageNumber = isMobile ? 4 : 8;
+  const open = button(page, '打开 PDF 第 ' + pageNumber + ' 页');
+  if (isMobile) await open.tap();
+  else await open.press('Enter');
+  await expect(
+    page.getByRole('region', { name: 'PDF 原件第 ' + pageNumber + ' 页' }),
+  ).toBeVisible();
+});

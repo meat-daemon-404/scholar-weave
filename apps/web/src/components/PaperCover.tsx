@@ -27,17 +27,18 @@ function PageFan({ paper, open }: { paper: WorkspacePaper; open: (num: number) =
     [paper.captions, paper.pageCount],
   );
   const stack = useRef<HTMLDivElement>(null);
-  const [painted, setPainted] = useState<number[]>([]);
+  const [renderedPages, setRenderedPages] = useState<number[] | null>(null);
+  const painted = renderedPages ?? [];
   useEffect(() => {
     const group = stack.current;
     if (!group) return;
     const controller = new AbortController();
     const { signal } = controller;
     async function paint(el: HTMLDivElement) {
+      const rendered: number[] = [];
       try {
         const doc = await openLocalPdf(paper.id, signal);
         if (signal.aborted || !doc) return;
-        const rendered: number[] = [];
         for (const num of pages) {
           const canvas = el.querySelector<HTMLCanvasElement>('canvas[data-page="' + num + '"]');
           if (!canvas || num > doc.numPages) continue;
@@ -57,10 +58,10 @@ function PageFan({ paper, open }: { paper: WorkspacePaper; open: (num: number) =
             if (signal.aborted) return;
           }
         }
-        if (!signal.aborted) setPainted(rendered);
       } catch {
         // The text index and reader remain available without a cached file.
       } finally {
+        if (!signal.aborted) setRenderedPages(rendered);
         controller.abort();
       }
     }
@@ -80,6 +81,12 @@ function PageFan({ paper, open }: { paper: WorkspacePaper; open: (num: number) =
       className="paper-fan"
       data-count={painted.length}
     >
+      {painted.length === 0 && (
+        <div className="paper-preview-state" role="status">
+          <FileText size={22} aria-hidden />
+          {renderedPages === null ? '正在生成原页预览' : '原页预览不可用'}
+        </div>
+      )}
       {pages.map((num, i) => (
         <button
           type="button"

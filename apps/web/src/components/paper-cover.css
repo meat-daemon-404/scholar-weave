@@ -71,6 +71,13 @@
   justify-content: center;
   isolation: isolate;
 }
+.paper-preview-state {
+  color: #d9ebff;
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  font-size: clamp(12px, 1.6cqi, 14px);
+}
 .paper-fan button:not([hidden]) {
   display: flex;
   align-items: center;
@@ -258,14 +265,44 @@
     }
   }
 }
+/* A fanned stack hides the outer page numbers and leaves narrow touch
+   targets. In a phone column, give every page its own labeled tile. */
+@container (max-width: 509px) {
+  .paper-fan {
+    width: clamp(143px, 40cqi, 195px);
+    gap: 4px;
+  }
+  .paper-fan[data-count] button:not([hidden]) {
+    position: relative;
+    height: 100%;
+    width: calc((100% - 8px) / 3);
+    transform: none;
+    overflow: hidden;
+    flex-direction: column;
+    box-shadow:
+      0 0 0 1px #b9d6ff55,
+      0 2px 8px #01133250;
+  }
+  .paper-fan canvas {
+    flex: 1;
+    min-height: 0;
+  }
+  .paper-fan button[data-slot] span {
+    position: static;
+    translate: none;
+    width: 100%;
+    padding: 2px 0;
+    border-radius: 0;
+    box-shadow: none;
+    text-align: center;
+    white-space: normal;
+    font: 600 11px/1.35 var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    background: #153776;
+    color: #f2faff;
+  }
+}
 @container (max-width: 450px) {
-  .paper-fan button span {
-    font-size: 8px;
-    letter-spacing: -0.04em;
-  }
-  .paper-fan button:not([data-slot='0'], :focus-visible) span {
-    display: none;
-  }
   .paper-cover .cover-caption span {
     font-size: 11px;
   }
