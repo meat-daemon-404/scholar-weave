@@ -41,7 +41,7 @@ export function usePaperImports(
   onAttachCsv: (csv: CsvAttachment) => void,
   closeDrawer: () => void,
 ) {
-  const { papers, addPaper, removePaper, setActivePaperId } = useLibrary();
+  const { papers, archivedPapers, addPaper, removePaper, setActivePaperId } = useLibrary();
   const { studioTab, setStudioTab, setActiveCitationTarget, setComparison } = useStudioUi();
   const labels = usePaperLabels(papers);
   const compareOrigin = useRef<string | null>(null);
@@ -53,6 +53,7 @@ export function usePaperImports(
     status?: string;
     cancel?: () => void;
   }>();
+  const [kept, setKept] = useState<{ archivedId: string; message: string }>();
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   // Only a clean, single-document import can be condensed. Never collapse
   // partial indexing, duplicate suggestions or OCR warnings into a success.
@@ -67,6 +68,7 @@ export function usePaperImports(
   async function handleFileUpload(fileList: FileList | null) {
     if (importing || !fileList?.length) return;
     setOriginal(undefined);
+    setKept(undefined);
     setReceipt(undefined);
     setBatch(undefined);
     const files = Array.from(fileList);
@@ -190,6 +192,7 @@ export function usePaperImports(
   ) {
     if (importing) return;
     setBatch(undefined);
+    setKept(undefined);
     const controller = new AbortController();
     const { signal } = controller;
     const id = arxivId;
@@ -267,7 +270,8 @@ export function usePaperImports(
     setActivePaperId(keepId);
     setLastDup(null);
     setBatch(undefined);
-    setBusyMsg('已保留' + describe(keep) + '，另一份已移至回收站。');
+    setBusyMsg(null);
+    setKept({ archivedId: dropId, message: '已保留' + describe(keep) + '，另一份已移至回收站。' });
   }
 
   const visibleDuplicate =
@@ -291,12 +295,18 @@ export function usePaperImports(
       document.querySelector<HTMLButtonElement>('[data-compare-import]')?.focus();
   }, [studioTab, duplicateId]);
 
+  // A previous keep decision is no longer current after the report restores its source.
+  const archiveReceipt =
+    kept && archivedPapers.some((p) => p.id === kept.archivedId) ? kept : undefined;
+  // Do not revive this receipt if the restored paper is later archived again.
+  if (kept && !archiveReceipt) setKept(undefined);
   const single = !importing && receipt?.message === busyMsg ? receipt : undefined;
   return {
     importing,
     localPdf,
     original,
-    busyMsg,
+    busyMsg: archiveReceipt?.message ?? busyMsg,
+    archiveReceipt: !!archiveReceipt,
     batch,
     importedId: single?.similar ? undefined : single?.id,
     similarReceipt: !!single?.similar && single.id === duplicateId,
@@ -312,6 +322,7 @@ export function usePaperImports(
     handleQuickArxiv,
     handleKeepRecommended,
     dismiss: () => {
+      setKept(undefined);
       setBatch(undefined);
       setBusyMsg(null);
       if (!importing) setOriginal(undefined);

@@ -2418,7 +2418,7 @@
 /* In a short review pane the duplicate receipt and the document identity
    both need a line. Tighten only the gaps, not the two readings or controls. */
 @media (max-height: 600px) {
-  .chat-pane:has(.similar-receipt)
+  .chat-pane:has(.similar-receipt, .import-receipt[data-archive='true'])
     .research-turn:last-child
     .consistency[data-explicit='true'][data-demo='false']:has(.cons-document) {
     & .cons-head {
@@ -2434,5 +2434,46 @@
     & .cons-grid[data-count='2'] {
       margin-block-start: 2px;
     }
+  }
+}
+
+/* Preserve the identity and recovery action above the fold, even when a
+   similarly titled replacement has just been kept in the library. */
+.cons-archive {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #ffe1a8;
+  font-size: 13px;
+  flex-wrap: wrap;
+}
+.cons-archive button {
+  min-height: 34px;
+  padding-inline: 9px;
+  margin-block: -4px;
+  background: white;
+  color: #123671;
+  font-weight: 650;
+  border-radius: 7px;
+}
+.cons-archive button:hover {
+  text-decoration: underline;
+}
+.cons-archive button:focus-visible {
+  outline: 2px solid #95e7ff;
+  outline-offset: 2px;
+}
+.cons-restore-error {
+  padding: 8px 12px;
+  background: var(--warn-wash);
+  color: var(--warn);
+}
+@container report (max-width:340px) {
+  .cons-archive {
+    gap: 5px;
+    font-size: 12px;
+  }
+  .cons-archive button {
+    padding-inline: 6px;
   }
 }

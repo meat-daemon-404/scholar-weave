@@ -84,6 +84,14 @@ export function ImportNotice({
   const trigger = useRef<HTMLButtonElement | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const scan = useRef<HTMLButtonElement>(null);
+  const notice = useRef<HTMLDivElement>(null);
+  const wasComparing = useRef(false);
+  useLayoutEffect(() => {
+    if (wasComparing.current && upload.archiveReceipt && document.activeElement === document.body) {
+      notice.current?.querySelector<HTMLButtonElement>('.receipt-title')?.focus();
+    }
+    wasComparing.current = !!upload.lastDup;
+  }, [upload.lastDup, upload.archiveReceipt]);
   // A native disabled button loses focus before the file can be cancelled.
   // Follow only the initiating control, never a draft edited while waiting.
   useLayoutEffect(() => {
@@ -141,10 +149,15 @@ export function ImportNotice({
       </div>
     );
   }
-  if (upload.importedId) {
+  if (upload.importedId || upload.archiveReceipt) {
     const label = paperLabel(labels, activePaper.id, activePaper.title);
     return (
-      <div role="status" className="import-notice import-receipt">
+      <div
+        role="status"
+        className="import-notice import-receipt"
+        ref={notice}
+        data-archive={upload.archiveReceipt}
+      >
         <Check size={16} aria-hidden />
         <ReceiptTitle key={busyMsg} message={busyMsg} compact={!!canInspect} />
         {canInspect ? (

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { fixture } from './pdf-fixture';
@@ -281,5 +282,117 @@ test('matching titles identify both files before a reversible version choice', a
   await expect(page.locator('.reader-line[aria-current=location] mark')).toHaveText('73');
   await page.keyboard.press('Escape');
   await expect(source).toBeFocused();
+  expect(requests).toEqual([]);
+});
+
+test('an archived report restores only its own PDF and labels historical exports', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 568, height: 320 } : { width: 1366, height: 768 });
+  const requests: string[] = [];
+  await page.route('**/api/**', (r) => {
+    if (r.request().url().endsWith('/api/research/health'))
+      return r.fulfill({ json: { defaultLlmConfigured: false } });
+    requests.push(r.request().url());
+    return r.abort();
+  });
+  await page.goto('/');
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: (s: string) => (document.body.dataset.copied = s) },
+    }),
+  );
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const version = (value: number) =>
+    fixture('Alpine study', [
+      [
+        'Analysis',
+        'Abstract',
+        'Model A accuracy was 72%.',
+        'Model B accuracy was 81%.',
+        'Model C accuracy was 84%.',
+        'Model D accuracy was 91%.',
+      ],
+      [
+        'Results',
+        'Model A accuracy was ' + value + '%.',
+        'Model B accuracy was 83%.',
+        'Model C accuracy was 89%.',
+        'Model D accuracy was 93%.',
+        ...(value === 79 ? ['Updated.'] : []),
+      ],
+    ]);
+  const original = version(73);
+  const hash = createHash('sha256').update(original.buffer).digest('hex');
+  const id = '#' + hash.slice(0, 8);
+  const pick = async (name: string, file: ReturnType<typeof fixture>) => {
+    const chooser = page.waitForEvent('filechooser');
+    await button(name).press('Enter');
+    await (await chooser).setFiles(file);
+  };
+  await pick('导入我的论文', original);
+  await page.locator('.scan-launch[data-demo=false]').press('Enter');
+  const report = page.locator('.consistency');
+  const link = report.getByRole('button', { name: /定位.*73%/ }).first();
+  await expect(link).toBeEnabled();
+  await pick('上传 PDF 或 CSV', version(79));
+  await expect(button('已选 2 篇文献')).toBeVisible();
+  if (isMobile) await page.getByRole('button', { name: /^打开文献源/ }).click();
+  const decision = new Promise<string>((resolve) =>
+    page.once('dialog', async (d) => {
+      resolve(d.message());
+      await d.accept();
+    }),
+  );
+  await button('保留推荐版本').press('Enter');
+  expect((await decision).split('\n')[1]).toContain(id);
+  await expect(page.getByText(/已保留.*另一份已移至回收站/).first()).toBeVisible();
+  if (isMobile)
+    await page
+      .getByRole('dialog', { name: '文献源列表' })
+      .getByRole('button', { name: '关闭', exact: true })
+      .press('Enter');
+  if (!isMobile)
+    await expect(page.getByRole('button', { name: /已保留.*另一份已移至回收站/ })).toBeFocused();
+  const restore = report.getByRole('button', { name: '恢复原件：' + id + ' · Alpine study' });
+  await expect(restore).toBeInViewport({ ratio: 1 });
+  await expect(report).toContainText('原件在回收站');
+  await expect(report).not.toContainText('79%');
+  await expect(link).toBeDisabled();
+  const download = async () => {
+    const scope = report.getByRole('button', { name: /检测范围/ });
+    await scope.press('Enter');
+    const exported = page.waitForEvent('download');
+    const save = button('导出全部复核记录 · TXT');
+    await save.press('Enter');
+    const txt = await readFile(await (await exported).path(), 'utf8');
+    await save.press('Escape');
+    return txt;
+  };
+  const historical = await download();
+  await button('复制对照').press('Enter');
+  const copied = await page.locator('body').getAttribute('data-copied');
+  for (const text of [historical, copied]) {
+    expect(text).toContain('原件在回收站');
+    expect(text).toContain(hash);
+    expect(text).toContain('73%');
+    expect(text).not.toContain('79%');
+  }
+  await restore.press('Enter');
+  await expect(link).toBeEnabled();
+  await expect(button('复制对照')).toBeVisible();
+  await expect(report.locator('.cons-grid button').first()).toBeFocused();
+  await expect(button('已选 1 篇文献')).toBeVisible();
+  await expect(page.getByText(/已保留.*另一份已移至回收站/)).toHaveCount(0);
+  await link.press('Enter');
+  await expect(page.getByLabel('切换阅读文献').locator('option:checked')).toContainText(id);
+  await expect(page.locator('.reader-line[aria-current=location] mark')).toHaveText('73');
+  await page.keyboard.press('Escape');
+  await expect(link).toBeFocused();
+  const latest = await download();
+  expect(latest).not.toContain('回收站');
+  expect(latest).toContain(hash);
+  expect(latest).toContain('73%');
   expect(requests).toEqual([]);
 });

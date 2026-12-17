@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ReviewIndex } from './ReviewIndex';
 import { CaseComparison } from './CaseComparison';
 import {
@@ -42,7 +42,7 @@ import { paperLabel, usePaperLabels } from '../lib/paper-labels';
 import './consistency.css';
 
 // Plain text prevents HTML or links from untrusted PDF text becoming executable.
-function exportChecks(check: PaperCheck, reviewed: Record<number, string>) {
+function exportChecks(check: PaperCheck, reviewed: Record<number, string>, sourceStatus: string) {
   const groups = check.groups.filter((g) => g.records.length > 1);
   const lines = [
     '智阅织程 · 论文内部复核记录',
@@ -51,6 +51,7 @@ function exportChecks(check: PaperCheck, reviewed: Record<number, string>) {
       ? '示例摘录 · 不是原件全文检测'
       : '原件可提取文本 · 已检查 ' + check.scanned + ' / ' + check.total + ' 页',
     check.digest ? 'SHA-256: ' + check.digest : '',
+    ...(sourceStatus ? [sourceStatus] : []),
     '仅记录候选，不认定论文有误。空白、OCR 与未解析内容不参与自动比较。个人意见不是模型核验。',
     check.truncated ? '部分内容未检查。' : '',
     check.skippedPages?.length ? '跳过页：' + check.skippedPages.join('、') : '',
@@ -305,8 +306,13 @@ export function ConsistencyPanel({
   onScan?: (result: PaperCheck) => void;
   onDismissExample?: () => void;
 }) {
-  const { papers, selectedPaperIds } = useLibrary();
-  const labels = usePaperLabels(papers);
+  const { papers, selectedPaperIds, archivedPapers, restorePaper } = useLibrary();
+  const labels = usePaperLabels(
+    useMemo(() => [...papers, ...archivedPapers], [papers, archivedPapers]),
+  );
+  const [restoring, setRestoring] = useState(false);
+  const [restoreError, setRestoreError] = useState(false);
+  const restoreFocus = useRef(false);
   const { openCitationInReader, setStudioExpanded } = useStudioUi();
   const [manual, setManual] = useState(false);
   const [initial, setInitial] = useState<SourceLine[]>();
@@ -323,7 +329,7 @@ export function ConsistencyPanel({
   const list = useRef<HTMLDivElement>(null);
   const listOffset = useRef(0);
   const [picked, pick] = useState<number | null>(null);
-  const [copied, setCopied] = useState('');
+  const [copied, setCopied] = useState<{ status: string; message: string }>();
   const comparable = check.groups.filter((g) => g.records.length > 1);
   const groupPicker = useRef<HTMLSelectElement>(null);
   const [saveErrors, setSaveErrors] = useState<Record<number, boolean>>({});
@@ -347,15 +353,47 @@ export function ConsistencyPanel({
   const group = comparable[index];
   const sibling = comparable.length === 2 ? comparable[1 - index] : undefined;
   const subject = group ? groupTitle(group) : '';
+  // A report is tied to its exact original, even if a more recent PDF
+  // shares both the title and page count.
+  const ownsReport = (p: WorkspacePaper) =>
+    p.id === check.id && (!check.digest || check.digest === p.sha256);
   const paper = papers.find(
-    (p) =>
-      p.hasBinary &&
-      (check.demo
-        ? p.arxivId === check.title
-        : p.id === check.id && (!check.digest || check.digest === p.sha256)),
+    (p) => p.hasBinary && (check.demo ? p.arxivId === check.title : ownsReport(p)),
   );
-  const sourceTitle =
-    paper && !check.demo ? paperLabel(labels, paper.id, check.title) : check.title;
+  const unavailable = !check.demo && !paper;
+  const archived = unavailable && archivedPapers.find((p) => p.hasBinary && ownsReport(p));
+  const sourceStatus = unavailable
+    ? archived
+      ? '历史检测记录 · 原件在回收站，当前无法定位。'
+      : '历史检测记录 · 当前文库中缺少匹配原件，无法定位。'
+    : '';
+  const sourceTitle = check.demo
+    ? check.title
+    : unavailable && check.digest
+      ? '#' + (labels.get(check.id) ?? check.digest.slice(0, 8)) + ' · ' + check.title
+      : paperLabel(labels, check.id, check.title);
+
+  async function recover() {
+    if (!archived || restoring || upload.importing) return;
+    restoreFocus.current = true;
+    setRestoring(true);
+    setRestoreError(false);
+    try {
+      await restorePaper(archived.id);
+    } catch {
+      restoreFocus.current = false;
+      setRestoreError(true);
+    } finally {
+      setRestoring(false);
+    }
+  }
+  useLayoutEffect(() => {
+    if (!paper || !restoreFocus.current) return;
+    restoreFocus.current = false;
+    if (document.activeElement !== document.body) return;
+    const record = list.current?.querySelector<HTMLButtonElement>('.cons-entry > button:enabled');
+    (record ?? scopeButton.current)?.focus();
+  }, [paper]);
   const original =
     check.demo && !paper && upload.original?.id === check.title ? upload.original : undefined;
   const retry = original?.phase === 'failed' || original?.phase === 'cancelled';
@@ -365,7 +403,7 @@ export function ConsistencyPanel({
     if (list.current) list.current.scrollTop = 0;
     setIndex(next);
     pick(null);
-    setCopied('');
+    setCopied(undefined);
   }
   function stepGroup(direction: -1 | 1) {
     const next = index + direction;
@@ -508,7 +546,7 @@ export function ConsistencyPanel({
     const next = choice.includes(i)
       ? choice.filter((n) => n !== i)
       : [...choice, i].sort((a, b) => a - b);
-    setCopied('');
+    setCopied(undefined);
     setSelection({ ...selection, [index]: next });
     if (!filtered) return;
     // Unchecking a filtered row removes the focused checkbox. Stay on
@@ -533,6 +571,9 @@ export function ConsistencyPanel({
   ).filter((key) => new Set(group?.records.map((o) => o.conditions?.[key])).size > 1);
   const note = group
     ? [
+        ...(sourceStatus
+          ? [sourceStatus, ...(check.digest ? ['SHA-256: ' + check.digest] : [])]
+          : []),
         ...(check.demo ? ['示例定位 · 仅摘录所列位置，尚未按原件检查全文。'] : []),
         ...(!check.demo && (partial || check.skipped)
           ? [
@@ -676,10 +717,27 @@ export function ConsistencyPanel({
             <ChevronLeft size={17} aria-hidden /> 返回示例
           </button>
         )}
-        <span>
-          <Scale size={17} />
-          论文内部矛盾检测
-        </span>
+        {unavailable ? (
+          <div className="cons-archive">
+            <span role="status">{archived ? '原件在回收站' : '未找到匹配原件'}</span>
+            {archived && (
+              <button
+                type="button"
+                aria-label={'恢复原件：' + sourceTitle}
+                title="恢复到文献库，不自动勾选"
+                aria-disabled={restoring || upload.importing}
+                onClick={() => void recover()}
+              >
+                {restoring ? '恢复中…' : '恢复原件'}
+              </button>
+            )}
+          </div>
+        ) : (
+          <span>
+            <Scale size={17} />
+            论文内部矛盾检测
+          </span>
+        )}
         {check.explicit && !check.demo && backed && comparable.length >= 4 && (
           <ReviewIndex
             groups={comparable}
@@ -704,6 +762,11 @@ export function ConsistencyPanel({
           <ChevronDown size={14} aria-hidden />
         </button>
       </div>
+      {restoreError && archived && (
+        <p className="cons-restore-error" role="alert">
+          未能恢复原件，请重试。历史记录未改动。
+        </p>
+      )}
       {scopeOpen && (
         <div className="cons-scope-text" id={scopeId}>
           <strong>
@@ -712,6 +775,7 @@ export function ConsistencyPanel({
               ? ' · ' + comparable.length + ' 组对照，' + conflicts.length + ' 组分歧'
               : ''}
           </strong>
+          {sourceStatus && <p>{sourceStatus}</p>}
           <p>
             {check.demo
               ? '仅用手工摘录的第 1、8 页片段演示。匹配原件后可单独检查整篇论文。'
@@ -736,7 +800,7 @@ export function ConsistencyPanel({
           <button
             type="button"
             className="cons-report"
-            onClick={() => exportChecks(check, reviewed)}
+            onClick={() => exportChecks(check, reviewed, sourceStatus)}
           >
             导出全部复核记录 · TXT
           </button>
@@ -991,7 +1055,7 @@ export function ConsistencyPanel({
                       {inferred && o.kind === 'abstract' && !o.variant && (
                         <small className="cons-inferred">型号推定</small>
                       )}
-                      <ArrowUpRight size={15} />
+                      {!unavailable && <ArrowUpRight size={15} />}
                     </span>
                     <strong>
                       {protocol ? o.conditions?.陈述 : o.value}
@@ -1056,7 +1120,13 @@ export function ConsistencyPanel({
                   : '仅在本轮保留，复制或引用可带出。'}
               </p>
             )}
-            {group.attribution ? null : check.demo && !paper ? (
+            {unavailable ? (
+              <p className="cons-explain">
+                {archived
+                  ? '以上为历史读数。恢复后可定位原句，不会自动加入问答范围。'
+                  : '以上为历史读数。请重新导入同一份 PDF 并检测。'}
+              </p>
+            ) : group.attribution ? null : check.demo && !paper ? (
               <div className="cons-source">
                 <span
                   role="status"
@@ -1102,9 +1172,6 @@ export function ConsistencyPanel({
                           ? '引用前请核对数据集、统计口径和实验条件。'
                           : '仅比较以上数值，实验条件和结论仍需人工复核。'}
               </p>
-            )}
-            {!check.demo && !paper && (
-              <p role="status">当前文库中缺少这份原件。重新导入后再检测。</p>
             )}
           </>
         ) : (
@@ -1289,7 +1356,7 @@ export function ConsistencyPanel({
                     } catch {
                       setSaveErrors((errors) => ({ ...errors, [index]: true }));
                     }
-                  setCopied('');
+                  setCopied(undefined);
                 }}
               >
                 <option value="">待复核</option>
@@ -1309,13 +1376,13 @@ export function ConsistencyPanel({
                   await navigator.clipboard.writeText(
                     (check.demo ? '示例摘录 · ' : '') + sourceTitle + '\n' + note,
                   );
-                  setCopied('已复制');
+                  setCopied({ status: sourceStatus, message: '已复制' });
                 } catch {
-                  setCopied('复制失败');
+                  setCopied({ status: sourceStatus, message: '复制失败' });
                 }
               }}
             >
-              {copied || '复制对照'}
+              {copied?.status === sourceStatus ? copied.message : '复制对照'}
             </button>
           )}
           {group && check.demo && !paper && (
