@@ -1289,7 +1289,7 @@
   justify-content: center;
   border: 1px solid var(--line);
   font-size: 12px;
-  min-width: 66px;
+  min-width: 50px;
   padding: 5px;
 }
 .consistency .cons-grid[data-many='true'] strong {
@@ -1883,5 +1883,56 @@
 @container report (max-width: 480px) {
   .cons-queue > div {
     flex-direction: column;
+  }
+}
+
+.cons-selection[data-filterable='true'] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+  margin-block: 5px;
+}
+.cons-selection[data-filterable='true'] + .cons-grid {
+  margin-top: 4px;
+}
+.cons-selection button {
+  flex: none;
+  font-weight: 600;
+  font-size: 12px;
+  min-height: 36px;
+  border-radius: 8px;
+  padding: 5px 11px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.cons-selection button:disabled {
+  color: var(--ink-3);
+  background: var(--surface-1);
+}
+.cons-selection button:enabled:is(:hover, :focus-visible) {
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+}
+@container report (max-width:540px) {
+  .cons-selection[data-filterable='true'] {
+    font-size: 12px;
+  }
+  .consistency .cons-grid[data-many='true'] .cons-entry > button {
+    align-items: flex-start;
+    padding: 7px 10px;
+    gap: 3px;
+  }
+  .consistency .cons-grid[data-many='true'] .cons-entry strong {
+    align-self: flex-start;
+    font-size: 20px;
+    flex-wrap: wrap;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .consistency .cons-grid[data-many='true'] .cons-entry .cons-excerpt {
+    line-height: 1.35;
+    font-size: 13px;
   }
 }

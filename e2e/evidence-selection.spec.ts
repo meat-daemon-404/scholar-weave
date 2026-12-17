@@ -100,3 +100,85 @@ for (const online of [false, true]) {
     },
   );
 }
+
+test('filtered excerpts keep original indexes, no subset verdict and a recoverable keyboard focus', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'controlled' } }),
+  );
+  await page.route('**/api/research/agent/**', (r) => r.abort());
+  await page.goto('/');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (text: string) => {
+          document.body.dataset.copied = text;
+        },
+      },
+    });
+  });
+  const choose = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '导入我的论文' }).click();
+  const values = [
+    '4321.05678',
+    '1235.12345',
+    '4323.05678',
+    '1237.12345',
+    '4325.05678',
+    '1239.12345',
+    '4327.05678',
+    '1241.12345',
+  ];
+  await (
+    await choose
+  ).setFiles(
+    fixture(
+      'Observations from independent latency experiments on long documents',
+      values.map((value, i) => [
+        i ? 'Results' : 'Abstract',
+        'Model B latency was ' + value + ' ms.',
+        'The number was measured across thirty independent repetitions.',
+      ]),
+    ),
+  );
+  await page.getByRole('button', { name: /论文矛盾检测/ }).click();
+  const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
+  const boxes = panel.getByRole('checkbox');
+  const filter = panel.getByRole('button', { name: '只看已选' });
+  await expect(filter).toBeDisabled();
+  await expect(boxes).toHaveCount(8);
+  await boxes.first().check();
+  await boxes.last().check();
+  const grid = panel.locator('.cons-grid');
+  const y = await grid.evaluate((e) => e.scrollTop);
+  expect(y).toBeGreaterThan(0);
+  await filter.click();
+  await expect(boxes).toHaveCount(2);
+  await expect(boxes.last()).toHaveAccessibleName(/引用第 8 处/);
+  await expect(panel.getByText('未单独比较', { exact: false })).toBeVisible();
+  await expect(panel.locator('.cons-result h3')).toHaveText('所选原文摘录');
+  await expect(grid.locator('strong')).toHaveText(['4321.05678ms', '1241.12345ms']);
+  for (const row of await grid.locator('.cons-entry').all())
+    await expect(row).toBeInViewport({ ratio: 0.99 });
+  await panel.getByRole('button', { name: '复制对照' }).click();
+  const copied = await page.locator('body').getAttribute('data-copied');
+  expect(copied).toContain('所选原文摘录 · 未单独比较');
+  expect(copied).toMatch(/第 1 页.*4321\.05678[\s\S]*第 8 页.*1241\.12345/);
+  expect(copied).not.toContain('1235.12345');
+  await panel.getByRole('button', { name: '查看全部' }).click();
+  await expect(boxes).toHaveCount(8);
+  await expect.poll(() => grid.evaluate((e) => e.scrollTop)).toBe(y);
+  await filter.click();
+  await boxes.first().press('Space');
+  await expect(boxes).toHaveCount(1);
+  await expect(boxes.first()).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect(boxes).toHaveCount(8);
+  await expect(boxes.last()).toBeFocused();
+  await expect(boxes.last()).toBeInViewport();
+  await expect(filter).toBeDisabled();
+  await expect(panel.getByRole('button', { name: '请选择证据' })).toBeDisabled();
+});

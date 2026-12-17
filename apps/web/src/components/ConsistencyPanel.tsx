@@ -245,6 +245,9 @@ export function ConsistencyPanel({
   const scopeId = useId();
   const [index, setIndex] = useState(0);
   const [selection, setSelection] = useState<Record<number, number[]>>({});
+  const [chosenOnly, setChosenOnly] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  const listOffset = useRef(0);
   const [picked, pick] = useState<number | null>(null);
   const [copied, setCopied] = useState('');
   const comparable = check.groups.filter((g) => g.records.length > 1);
@@ -304,6 +307,9 @@ export function ConsistencyPanel({
     check.demo && !paper && upload.original?.id === check.title ? upload.original : undefined;
   const retry = original?.phase === 'failed' || original?.phase === 'cancelled';
   function navigate(next: number) {
+    setChosenOnly(false);
+    listOffset.current = 0;
+    if (list.current) list.current.scrollTop = 0;
     setIndex(next);
     pick(null);
     setCopied('');
@@ -390,6 +396,46 @@ export function ConsistencyPanel({
     ? reviewKey(check, group) + (subset ? '/' + choice.join(',') : '')
     : undefined;
   const ready = included.length > 0;
+  const canFilter = multiple && !check.demo && backed;
+  const filtered = canFilter && chosenOnly && ready;
+  // Keep source indices for citation keys and reader navigation in both views.
+  const rows =
+    group?.records.map((o, i) => ({ o, i })).filter(({ i }) => !filtered || choice.includes(i)) ??
+    [];
+  function toggleFilter() {
+    const grid = list.current;
+    if (!grid || !ready) return;
+    if (!filtered) listOffset.current = grid.scrollTop;
+    setChosenOnly(!filtered);
+    requestAnimationFrame(() => {
+      grid.scrollTop = filtered ? listOffset.current : 0;
+      if (!filtered) grid.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  function selectRecord(i: number) {
+    const next = choice.includes(i)
+      ? choice.filter((n) => n !== i)
+      : [...choice, i].sort((a, b) => a - b);
+    setCopied('');
+    setSelection({ ...selection, [index]: next });
+    if (!filtered) return;
+    // Unchecking a filtered row removes the focused checkbox. Stay on
+    // the next original index; the last removal reopens the full list.
+    if (!next.length) setChosenOnly(false);
+    const focus = next.find((n) => n > i) ?? next.at(-1) ?? i;
+    const grid = list.current;
+    requestAnimationFrame(() => {
+      const box = grid?.querySelector<HTMLInputElement>(`[data-record="${focus}"] input`);
+      if (
+        !box ||
+        (document.activeElement !== document.body && !grid?.contains(document.activeElement))
+      )
+        return;
+      box.focus({ preventScroll: true });
+      box.closest('.cons-entry')?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
   const differences = Array.from(
     new Set(group?.records.flatMap((o) => Object.keys(o.conditions ?? {})) ?? []),
   ).filter((key) => new Set(group?.records.map((o) => o.conditions?.[key])).size > 1);
@@ -613,7 +659,11 @@ export function ConsistencyPanel({
         )}
         <div className="cons-result">
           <h3 id={summaryId} aria-live="polite">
-            {summary}
+            {canFilter && summary === difference
+              ? filtered && subset
+                ? '所选原文摘录'
+                : '整组' + summary
+              : summary}
           </h3>
           {pair && !review && (
             <span className="cons-caution">
@@ -775,23 +825,42 @@ export function ConsistencyPanel({
               </p>
             )}
             {(multiple || unaligned) && (
-              <p className="cons-selection" role="status">
-                共 {group.records.length} 处 · 已选 {included.length} 处 ·{' '}
-                {unresolvedColumn
-                  ? '确认表头分组后再勾选'
-                  : unaligned
-                    ? '核实对象后再勾选'
-                    : '勾选要引用的原文'}
-              </p>
+              <div className="cons-selection" data-filterable={!!canFilter}>
+                <span role="status">
+                  {canFilter
+                    ? `已选 ${included.length} / ${group.records.length} 处`
+                    : `共 ${group.records.length} 处 · 已选 ${included.length} 处`}
+                  {unresolvedColumn
+                    ? ' · 确认表头分组后再勾选'
+                    : unaligned
+                      ? ' · 核实对象后再勾选'
+                      : !canFilter
+                        ? ' · 勾选要引用的原文'
+                        : filtered && subset
+                          ? ' · 未单独比较'
+                          : ''}
+                </span>
+                {canFilter && (
+                  <button type="button" disabled={!ready} onClick={toggleFilter}>
+                    {filtered ? '查看全部' : '只看已选'}
+                  </button>
+                )}
+              </div>
             )}
             <div
               className="cons-grid"
+              ref={list}
               data-many={multiple}
               data-pair={pair}
               data-count={Math.min(3, group.records.length)}
             >
-              {group.records.map((o, i) => (
-                <div className="cons-entry" key={i} data-chosen={choice.includes(i)}>
+              {rows.map(({ o, i }) => (
+                <div
+                  className="cons-entry"
+                  data-record={i}
+                  key={i}
+                  data-chosen={choice.includes(i)}
+                >
                   {pair && i > 0 && (
                     <span className="cons-relation" aria-hidden="true">
                       {values[i - 1] === values[i] ? '=' : '≠'}
@@ -849,20 +918,18 @@ export function ConsistencyPanel({
                         type="checkbox"
                         checked={choice.includes(i)}
                         aria-label={'引用第 ' + (i + 1) + ' 处 · ' + recordLabel(o) + ' ' + o.value}
-                        onChange={() => {
-                          setCopied('');
-                          setSelection({
-                            ...selection,
-                            [index]: choice.includes(i)
-                              ? choice.filter((n) => n !== i)
-                              : [...choice, i].sort((a, b) => a - b),
-                          });
-                        }}
+                        onChange={() => selectRecord(i)}
                       />
                       <span className="cons-checkmark" aria-hidden="true">
                         <Check size={12} strokeWidth={3} />
                       </span>
-                      {choice.includes(i) ? '已选入引用' : '选入引用'}
+                      {multiple
+                        ? choice.includes(i)
+                          ? '已选'
+                          : '选入'
+                        : choice.includes(i)
+                          ? '已选入引用'
+                          : '选入引用'}
                     </label>
                   )}
                 </div>
