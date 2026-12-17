@@ -1615,15 +1615,94 @@
 .comparison-sheet tbody tr:last-child > * {
   border-bottom: 0;
 }
-.consistency .cons-caption .cons-hint {
+.cons-caption .cons-hint {
   display: none;
 }
-@media (max-width: 360px) and (max-height: 710px) {
-  .consistency .cons-caption .cons-hint {
-    display: inline;
-    float: right;
-    color: var(--accent);
+.cons-caption .cons-document {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  font-weight: 400;
+  color: var(--ink-2);
+  width: 100%;
+  min-height: 34px;
+  text-align: start;
+}
+.cons-document bdi {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cons-document[aria-expanded='false'] bdi {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cons-document[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.cons-document svg {
+  flex: none;
+  color: var(--accent);
+}
+.cons-document:hover {
+  color: var(--accent);
+}
+.consistency .cons-foot:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  scroll-margin-block: 10px;
+}
+@media (max-height: 740px) {
+  @container report (max-width: 540px) {
+    .cons-caption .cons-hint {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      float: right;
+      margin-left: 6px;
+      padding-inline: 7px;
+      min-height: 34px;
+      border-radius: 8px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+    }
+  }
+}
+/* Preserve every digit. A narrow preview needs a separate line for
+   two high-precision values rather than breaking a decimal in half. */
+@container (max-width: 480px) {
+  .scan-launch[data-wide='true'] {
+    flex-wrap: wrap;
+  }
+  .scan-launch[data-wide='true'] .scan-pair {
+    order: 1;
+    width: 100%;
+    justify-content: center;
+    overflow-wrap: anywhere;
+  }
+  .scan-launch[data-wide='true'] .scan-pair + .scan-link {
     font-size: 12px;
+    margin-left: auto;
+    gap: 5px;
+  }
+}
+@container report (max-width: 540px) {
+  .consistency .cons-grid .cons-entry button strong small[data-percent='true'] {
+    display: inline;
+    margin-left: 2px;
+  }
+  .consistency .cons-grid:not([data-many='true']) .cons-entry button[data-precision='true'] strong {
+    grid-row: 1;
+    max-width: 49cqi;
+    font-size: clamp(17px, 5.8cqi, 21px);
+  }
+  .consistency .cons-grid .cons-entry button[data-precision='true'] strong small {
+    display: inline;
+    margin-left: 3px;
+  }
+  .consistency .cons-grid .cons-entry button[data-precision='true'] .cons-excerpt {
+    grid-column: 1/-1;
   }
 }
 @media (max-width: 550px) {

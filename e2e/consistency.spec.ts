@@ -205,3 +205,76 @@ test('a long PDF name keeps the first check, composer and disclosure available',
   await expect(receipt).toHaveCount(0);
   expect(calls).toEqual([]);
 });
+
+test('retain full precision and move between evidence and review tools on a short phone', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 640 } : { width: 390, height: 720 });
+  const name =
+    '文献复核_Interpretable_Evidence_Alignment_and_Contradiction_Detection_in_Long_Documents_2026';
+  const requests: string[] = [];
+  await page.route('**/api/research/{agent,arxiv,models}/**', (route) => {
+    requests.push(route.request().url());
+    return route.abort();
+  });
+  await page.goto('/');
+  const picker = page.waitForEvent('filechooser');
+  await click(page, '导入我的论文');
+  await (
+    await picker
+  ).setFiles(
+    fixture(name, [
+      [
+        'Measurements',
+        'Abstract',
+        'Model B accuracy was 84.12345%.',
+        'Model B latency was 1234.567 ms.',
+      ],
+      ['Results', 'Model B accuracy was 87.98765%.', 'Model B latency was 2345.123 ms.'],
+    ]),
+  );
+  const launch = page.getByRole('button', { name: /论文矛盾检测/ });
+  await expect(launch.locator('.scan-pair b')).toHaveText(['84.12345%', '87.98765%']);
+  const onOneLine = (el: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(el.firstChild!);
+    const rows = range.getClientRects();
+    const unit = el.querySelector('small')?.getBoundingClientRect();
+    return (
+      rows.length === 1 && (!unit || (rows[0]!.top < unit.bottom && unit.top < rows[0]!.bottom))
+    );
+  };
+  for (const figure of await launch.locator('.scan-pair b').all())
+    expect(await figure.evaluate(onOneLine)).toBe(true);
+  await launch.click();
+  const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
+  const title = panel.getByRole('button', { name: '文献标题：' + name });
+  await title.press('Enter');
+  await expect(title).toHaveAttribute('aria-expanded', 'true');
+  await expect(title).toHaveText(name);
+  await title.press('Enter');
+  for (const [index, values] of [
+    ['84.12345%', '87.98765%'],
+    ['1234.567ms', '2345.123ms'],
+  ].entries()) {
+    await panel.getByLabel('跳至指定对照组').selectOption({ index });
+    const figures = panel.locator('.cons-grid strong');
+    await expect(figures).toHaveText(values);
+    for (const figure of await figures.all()) {
+      await expect(figure).toBeInViewport({ ratio: 1 });
+      expect(await figure.evaluate(onOneLine)).toBe(true);
+    }
+  }
+  const jump = panel.getByRole('button', { name: '跳到复核工具' });
+  await jump.press('Enter');
+  const tools = panel.getByRole('group', { name: '复核工具' });
+  await expect(tools).toBeFocused();
+  await expect(tools).toBeInViewport({ ratio: 0.99 });
+  await tools.getByRole('button', { name: '引用到草稿' }).click({ trial: true });
+  await page.keyboard.press('Escape');
+  await expect(jump).toBeFocused();
+  await expect(jump).toBeInViewport({ ratio: 1 });
+  await expect(panel.getByLabel('跳至指定对照组')).toHaveValue('1');
+  expect(requests).toEqual([]);
+});

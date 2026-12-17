@@ -142,6 +142,9 @@ export function InspectionLaunch({
       type="button"
       disabled={busy}
       className="scan-launch"
+      data-wide={
+        !!record && !!other && (record.value + record.unit + other.value + other.unit).length > 10
+      }
       data-demo={check.demo}
       onClick={() => run(check)}
       title={check.title + ' · 本地检测，不调用模型'}
@@ -229,6 +232,9 @@ export function ConsistencyPanel({
   const [initial, setInitial] = useState<SourceLine>();
   const [scopeOpen, setScopeOpen] = useState(false);
   const scopeButton = useRef<HTMLButtonElement>(null);
+  const tools = useRef<HTMLDivElement>(null);
+  const jump = useRef<HTMLButtonElement>(null);
+  const [titleOpen, setTitleOpen] = useState(false);
   const summaryId = useId();
   const scopeId = useId();
   const [index, setIndex] = useState(0);
@@ -663,8 +669,35 @@ export function ConsistencyPanel({
           <>
             <div className="cons-meta">
               <p className="cons-caption">
-                {!check.demo && <span className="cons-hint">下滑复核 ↓</span>}
-                {subject} <span>{check.title}</span>
+                {!check.demo && backed && (
+                  <button
+                    type="button"
+                    className="cons-hint"
+                    ref={jump}
+                    aria-label="跳到复核工具"
+                    onClick={() => {
+                      tools.current?.focus({ preventScroll: true });
+                      tools.current?.scrollIntoView({ block: 'nearest' });
+                    }}
+                  >
+                    复核工具 <ChevronDown size={14} aria-hidden />
+                  </button>
+                )}
+                {subject}{' '}
+                {!check.demo && check.title.length > 32 ? (
+                  <button
+                    type="button"
+                    className="cons-document"
+                    aria-expanded={titleOpen}
+                    aria-label={'文献标题：' + check.title}
+                    onClick={() => setTitleOpen(!titleOpen)}
+                  >
+                    <bdi>{check.title}</bdi>
+                    <ChevronDown size={14} aria-hidden />
+                  </button>
+                ) : (
+                  <span>{check.title}</span>
+                )}
               </p>
               {!check.demo && sourcePages.length > 1 && slots >= 4 && (
                 <div
@@ -743,6 +776,7 @@ export function ConsistencyPanel({
                     }
                     onClick={() => open(o, i)}
                     data-selected={picked === i}
+                    data-precision={!protocol && !method && o.value.length > 5}
                     data-fetch-target={i === fetchIndex ? true : undefined}
                     data-secondary={pair && values[i] !== values[0]}
                     title={o.anchorLine}
@@ -756,7 +790,7 @@ export function ConsistencyPanel({
                     </span>
                     <strong>
                       {protocol ? o.conditions?.陈述 : o.value}
-                      <small>
+                      <small data-percent={o.unit === '%'}>
                         {protocol
                           ? null
                           : method
@@ -919,7 +953,24 @@ export function ConsistencyPanel({
             }}
           />
         )}
-        <div className="cons-foot">
+        <div
+          className="cons-foot"
+          ref={tools}
+          tabIndex={-1}
+          role="group"
+          aria-label="复核工具"
+          onKeyDown={(event) => {
+            if (
+              event.target !== event.currentTarget ||
+              event.key !== 'Escape' ||
+              !jump.current?.offsetHeight
+            )
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            jump.current.focus();
+          }}
+        >
           {!group && paper && (
             <button
               type="button"
