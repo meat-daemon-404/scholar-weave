@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { paperLabel, usePaperLabels } from '../lib/paper-labels';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
@@ -189,7 +190,13 @@ export function ImportNotice({ upload }: { upload: PaperImports }) {
   );
 }
 
-function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
+function PaperRow({
+  paper: p,
+  labels,
+}: {
+  paper: WorkspacePaper;
+  labels: ReadonlyMap<string, string>;
+}) {
   const {
     papers,
     activePaperId,
@@ -203,11 +210,12 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
   const [more, setMore] = useState(false);
   const [feedback, setFeedback] = useState('');
   const checked = selectedPaperIds.includes(p.id);
-  const title = p.title.replace(/^示例节选 · /, '');
+  const plain = p.title.replace(/^示例节选 · /, '');
+  const title = paperLabel(labels, p.id, plain);
   const version = p.arxivId?.match(/v\d+$/)?.[0];
   const demo = p.source === 'demo';
   const book = demo && !p.arxivId;
-  const display = demo ? title.replace(/\s+\((?:v\d+|541p 教材节选)\)$/, '') : title;
+  const display = demo ? plain.replace(/\s+\((?:v\d+|541p 教材节选)\)$/, '') : plain;
   const active = p.id === activePaperId;
   async function copy() {
     try {
@@ -225,7 +233,7 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
       <label className="check-paper">
         <input
           type="checkbox"
-          aria-label={'纳入对话范围：' + p.title}
+          aria-label={'纳入对话范围：' + paperLabel(labels, p.id, p.title)}
           checked={checked}
           onChange={() => togglePaperSelection(p.id)}
         />
@@ -233,7 +241,7 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
       </label>
       <button
         className="paper-link"
-        title={'精读 · ' + p.title}
+        title={'精读 · ' + title}
         type="button"
         onClick={() => {
           setActiveCitationTarget(null);
@@ -243,7 +251,12 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
           if (drawer) close();
         }}
       >
-        <span className="paper-title">{display}</span>
+        <span className="paper-title">
+          {labels.has(p.id) && (
+            <small className="text-ink-2 font-mono">#{labels.get(p.id)} · </small>
+          )}
+          <span>{display}</span>
+        </span>
         <span className="paper-info">
           {book ? <BookOpen size={14} /> : !demo && <FileText size={14} />}
           {version && <b>{version}</b>}
@@ -278,7 +291,7 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
             <button
               type="button"
               onClick={() => {
-                if (demo || window.confirm('将《' + p.title + '》移至回收站？'))
+                if (demo || window.confirm('将《' + title + '》移至回收站？'))
                   void removePaper(p.id);
               }}
             >
@@ -294,6 +307,9 @@ function PaperRow({ paper: p }: { paper: WorkspacePaper }) {
 
 function ShelfContents({ upload }: { upload: PaperImports }) {
   const { papers, selectedPaperIds, selectPapers, archivedPapers, restorePaper } = useLibrary();
+  const labels = usePaperLabels(
+    useMemo(() => [...papers, ...archivedPapers], [papers, archivedPapers]),
+  );
   const { drawer, close } = useShelf();
   const {
     importing,
@@ -306,9 +322,14 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
   const input = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
+  const fingerprint = /^#[0-9a-f]{4,64}$/.test(query) ? query.slice(1) : null;
   const visible = query
     ? papers
-        .filter((p) => searchKey(p).some((v) => v.includes(query)))
+        .filter((p) =>
+          fingerprint
+            ? p.sha256?.startsWith(fingerprint)
+            : searchKey(p).some((v) => v.includes(query)),
+        )
         .sort((a, b) => Number(searchKey(b).includes(query)) - Number(searchKey(a).includes(query)))
     : papers;
   const all = visible.every((p) => selectedPaperIds.includes(p.id));
@@ -361,7 +382,7 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
             aria-label="搜索文献"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索题名、作者或编号"
+            placeholder="题名、作者、编号或 #指纹"
           />
           {search && (
             <button type="button" aria-label="清空搜索" onClick={() => setSearch('')}>
@@ -429,18 +450,18 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
         )}
         {demo && !query && visible.length > 1 ? (
           <>
-            <PaperRow paper={visible[0]!} />
+            <PaperRow labels={labels} paper={visible[0]!} />
             <details className="demo-editions">
               <summary>
                 其他版本与教材 <span>{visible.length - 1} 篇</span>
               </summary>
               {visible.slice(1).map((p) => (
-                <PaperRow key={p.id} paper={p} />
+                <PaperRow labels={labels} key={p.id} paper={p} />
               ))}
             </details>
           </>
         ) : (
-          visible.map((p) => <PaperRow key={p.id} paper={p} />)
+          visible.map((p) => <PaperRow labels={labels} key={p.id} paper={p} />)
         )}
         {!visible.length && <p className="p-4 text-center text-sm text-ink-3">没有匹配的文献</p>}
         {archivedPapers.length > 0 && (
@@ -448,7 +469,7 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
             <summary>回收站 ({archivedPapers.length})</summary>
             {archivedPapers.map((p) => (
               <button type="button" key={p.id} onClick={() => void restorePaper(p.id)}>
-                恢复 {p.title}
+                恢复 {paperLabel(labels, p.id, p.title)}
               </button>
             ))}
           </details>

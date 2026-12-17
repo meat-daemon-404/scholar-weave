@@ -161,5 +161,53 @@ test('same title and page count keep distinct identities from report to original
     const entry = md.split('\n').find((line) => line.startsWith('[' + (i + 1) + '] Same title'));
     expect(entry).toContain(digest);
   }
+  const pair = page.getByRole('group', { name: '草稿引文来源' });
+  const label = '#' + digests[1]!.slice(0, 8);
+  const edited = '## 校对备忘\n' + original;
+  await draft.fill(edited);
+  for (const archive of [false, true]) {
+    const drawer = !(await page.getByLabel('文献源侧栏').isVisible());
+    if (drawer) await page.getByRole('button', { name: /^打开文献源/ }).click();
+    const shelf = drawer
+      ? page.getByRole('dialog', { name: '文献源列表' })
+      : page.getByLabel('文献源侧栏');
+    const search = shelf.getByLabel('搜索文献');
+    await search.fill(label);
+    await expect(shelf.getByRole('checkbox')).toHaveCount(1);
+    const row = shelf.locator('.paper-row').filter({ hasText: label });
+    if (archive) {
+      await row.getByRole('button', { name: /更多操作/ }).click();
+      page.once('dialog', (dialog) => dialog.accept());
+      await row.getByRole('button', { name: '移除', exact: true }).click();
+      await expect(row).toHaveCount(0);
+      await shelf.locator('.shelf-archive summary').click();
+      await expect(shelf.getByRole('button', { name: /恢复 #/ })).toContainText(label);
+    } else {
+      await row.getByRole('checkbox').uncheck();
+    }
+    await search.clear();
+    if (drawer) await shelf.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(pair).toContainText(label);
+    await expect(pair).toContainText('问答范围');
+    await expect(pair.locator('[data-reader-return]')).toHaveCount(0);
+    await pair.getByRole('button', { name: archive ? '恢复并勾选' : '重新勾选' }).press('Enter');
+    await expect(pair.locator('summary')).toBeFocused();
+    await expect(pair.locator('button b')).toHaveText(['72%', '89%']);
+    await expect(draft).toHaveValue(edited);
+    await pair.locator('button').last().press('Enter');
+    await expect(page.getByLabel('切换阅读文献').locator('option:checked')).toContainText(label);
+    await expect(page.getByRole('textbox', { name: '跳至页码' })).toHaveValue('2');
+    await page.keyboard.press('Escape');
+    await expect(pair.locator('button').last()).toBeFocused();
+  }
+  await page.reload();
+  await button('写作与制图').click();
+  await button('写作自查').click();
+  await expect(draft).toHaveValue(edited);
+  for (const index of [0, 1]) {
+    await page.getByLabel('切换草稿引文').selectOption({ index });
+    await expect(pair.locator('summary')).toContainText('#' + digests[index]!.slice(0, 8));
+    await expect(pair.locator('button b')).toHaveText(['72%', index ? '89%' : '73%']);
+  }
   expect(requests).toEqual([]);
 });

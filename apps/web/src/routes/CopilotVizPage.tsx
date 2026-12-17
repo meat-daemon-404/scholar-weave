@@ -1,7 +1,7 @@
-import { restorePair } from '../lib/source-pair';
+import { DraftEvidence } from '../components/DraftEvidence';
 import { useWritingDraft } from '../lib/use-writing-draft';
 import { paperLabel, usePaperLabels } from '../lib/paper-labels';
-import { restoreAutomatic, pointTarget, type EvidenceNote } from '../lib/inspect-paper';
+import type { EvidenceNote } from '../lib/inspect-paper';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ChartColumn,
@@ -180,30 +180,6 @@ function showDraftBlock(editor: HTMLTextAreaElement, block: string | number, foc
   editor.scrollIntoView({ block: 'nearest' });
 }
 
-function DraftSource({
-  source,
-  labels,
-  manual = false,
-}: {
-  source: WorkspacePaper;
-  labels: ReadonlyMap<string, string>;
-  manual?: boolean;
-}) {
-  return (
-    <details className="draft-source">
-      <summary>
-        <strong>{manual ? '手选对照' : '检测摘录'}</strong>
-        <span>{paperLabel(labels, source.id, source.arxivId || source.title)}</span>
-        <ChevronDown size={14} aria-hidden />
-      </summary>
-      <p>
-        {source.arxivId && source.arxivId + ' · '}
-        {source.title}
-      </p>
-    </details>
-  );
-}
-
 export function CopilotVizPage({
   note,
   attachedCsv,
@@ -213,8 +189,7 @@ export function CopilotVizPage({
   attachedCsv?: AttachedCsv | null;
   onCsvChange?: (csv: AttachedCsv | null) => void;
 } = {}) {
-  const { papers, selectedPaperIds, llmConfig, serverLlm, setStudioTab, openCitationInReader } =
-    useWorkspace();
+  const { papers, selectedPaperIds, llmConfig, serverLlm, setStudioTab } = useWorkspace();
   const labels = usePaperLabels(papers);
   const library = useMemo(
     () => papers.filter((paper) => paper.source !== 'demo' && selectedPaperIds.includes(paper.id)),
@@ -970,73 +945,9 @@ export function CopilotVizPage({
                 </button>
               </div>
             )}
-            {linkedNotes.map(([key]) => {
-              if (key !== activeNote?.[0]) return null;
-              if (key.startsWith('scholarweave:review:1:')) {
-                const source = library.find((p) => p.sha256 === key.split(':')[3]);
-                const rows = source ? restoreAutomatic(source, key) : [];
-                return (
-                  <div className="draft-pair" key={key}>
-                    {source && rows.length ? (
-                      <>
-                        <DraftSource source={source} labels={labels} />
-                        {rows.map((row, i) => (
-                          <button
-                            data-reader-return="草稿"
-                            type="button"
-                            key={i}
-                            title={row.anchorLine}
-                            onClick={() => openCitationInReader(pointTarget(source.id, row))}
-                          >
-                            <small>
-                              {row.location} · 第 {row.page} 页 ↗
-                            </small>
-                            <b>{row.value + row.unit}</b>
-                          </button>
-                        ))}
-                      </>
-                    ) : (
-                      <span>重新勾选同一份 PDF 可回查原文。若解析位置已改变，请重新核对。</span>
-                    )}
-                  </div>
-                );
-              }
-              if (!key.startsWith('sw-pair:')) return null;
-              const source = library.find((p) => p.sha256 === key.split(':')[1]);
-              const anchors =
-                source?.pages && source.sha256 ? restorePair(source.pages, source.sha256, key) : [];
-              return (
-                <div className="draft-pair" key={key}>
-                  {source && anchors.length === 2 ? (
-                    <>
-                      <DraftSource source={source} labels={labels} manual />
-                      {anchors.map((r) => (
-                        <button
-                          key={r.page + ':' + r.line}
-                          data-reader-return="草稿"
-                          type="button"
-                          onClick={() =>
-                            openCitationInReader({
-                              paperId: source.id,
-                              page: r.page,
-                              snippet: r.snippet,
-                              anchorLine: r.anchorLine,
-                            })
-                          }
-                        >
-                          <small>
-                            {r.ocr ? 'OCR · ' : ''}第 {r.page} 页 ↗
-                          </small>
-                          <b>{r.snippet}</b>
-                        </button>
-                      ))}
-                    </>
-                  ) : (
-                    <span>重新勾选同一份 PDF 可回查手选对照。</span>
-                  )}
-                </div>
-              );
-            })}
+            {activeNote && (
+              <DraftEvidence key={activeNote[0]} noteKey={activeNote[0]} labels={labels} />
+            )}
             {library.length ? (
               !draftNotes.length && writingTools
             ) : (
