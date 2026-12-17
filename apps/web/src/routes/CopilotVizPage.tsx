@@ -147,6 +147,22 @@ function citationEntry(paper: WorkspacePaper): string {
   return `${paper.title} (${metadata.join(' · ')})`;
 }
 
+function DraftSource({ source, manual = false }: { source: WorkspacePaper; manual?: boolean }) {
+  return (
+    <details className="draft-source">
+      <summary>
+        <strong>{manual ? '手选对照' : '检测摘录'}</strong>
+        <span>{source.arxivId || source.title}</span>
+        <ChevronDown size={14} aria-hidden />
+      </summary>
+      <p>
+        {source.arxivId && source.arxivId + ' · '}
+        {source.title}
+      </p>
+    </details>
+  );
+}
+
 export function CopilotVizPage({
   note,
   attachedCsv,
@@ -619,6 +635,8 @@ export function CopilotVizPage({
   const showSetup = isChart && !viz.chartAvailable;
   const SetupIcon = chartKind === 'scatter' ? ChartScatter : ChartColumn;
 
+  // Keep the editor in place even when editing invalidates the last source link.
+  const draftNotes = writing ? Object.entries(notes) : [];
   const writingTools = (
     <>
       <div className="writing-outline">
@@ -827,7 +845,7 @@ export function CopilotVizPage({
                 </div>
               </section>
             )}
-            {Object.entries(notes).map(([key, block]) => {
+            {draftNotes.map(([key, block]) => {
               if (!draft.includes(block)) return null;
               if (key.startsWith('scholarweave:review:1:')) {
                 const source = library.find((p) => p.sha256 === key.split(':')[3]);
@@ -836,9 +854,7 @@ export function CopilotVizPage({
                   <div className="draft-pair" key={key}>
                     {source && rows.length ? (
                       <>
-                        <span title={source.title}>
-                          回到原页 · {source.arxivId || source.title}
-                        </span>
+                        <DraftSource source={source} />
                         {rows.map((row, i) => (
                           <button
                             data-reader-return="草稿"
@@ -847,8 +863,10 @@ export function CopilotVizPage({
                             title={row.anchorLine}
                             onClick={() => openCitationInReader(pointTarget(source.id, row))}
                           >
-                            {row.location} · 第 {row.page} 页 · {row.value}
-                            {row.unit} ↗
+                            <small>
+                              {row.location} · 第 {row.page} 页 ↗
+                            </small>
+                            <b>{row.value + row.unit}</b>
                           </button>
                         ))}
                       </>
@@ -866,7 +884,7 @@ export function CopilotVizPage({
                 <div className="draft-pair" key={key}>
                   {source && anchors.length === 2 ? (
                     <>
-                      <span title={source.title}>手选对照 · {source.arxivId || source.title}</span>
+                      <DraftSource source={source} manual />
                       {anchors.map((r) => (
                         <button
                           key={r.page + ':' + r.line}
@@ -881,7 +899,10 @@ export function CopilotVizPage({
                             })
                           }
                         >
-                          {r.ocr ? 'OCR · ' : ''}第 {r.page} 页 · {r.snippet} ↗
+                          <small>
+                            {r.ocr ? 'OCR · ' : ''}第 {r.page} 页 ↗
+                          </small>
+                          <b>{r.snippet}</b>
                         </button>
                       ))}
                     </>
@@ -892,7 +913,7 @@ export function CopilotVizPage({
               );
             })}
             {library.length ? (
-              writingTools
+              !draftNotes.length && writingTools
             ) : (
               <details className="writing-plan">
                 <summary>
@@ -923,6 +944,7 @@ export function CopilotVizPage({
                 撤销替换草稿
               </button>
             )}
+            {!!library.length && draftNotes.length > 0 && writingTools}
             <div className="writing-translate">
               {(
                 [

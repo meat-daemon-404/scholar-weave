@@ -126,3 +126,57 @@ test('resume an unmatched record without replacing the first selection', async (
   await expect(marks).toHaveText(['75%']);
   await expect(page.getByLabel('查找原文数值')).toBeFocused();
 });
+
+test('draft evidence and its title remain readable beside the original on short screens', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const name =
+    'Comparative_Evaluation_of_Experiments_with_Multiple_Benchmarks_and_Statistical_Evidence_2026';
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.goto('/');
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      fixture(name, [
+        ['Abstract', 'Model A accuracy was 75.12345%.'],
+        ['3. Results', (isMobile ? 'Model B' : 'Model A') + ' accuracy was 81.98765%.'],
+      ]),
+    );
+  await page.getByRole('button', { name: /论文矛盾检测/ }).click();
+  if (isMobile) {
+    await page.locator('.manual-start').first().click();
+    await page.locator('.manual-options button').tap();
+    await page.locator('.manual-use').click();
+  } else await page.locator('.cons-write').click();
+  const source = page.locator('.draft-pair');
+  const editor = page.getByLabel('学术草稿', { exact: true });
+  await expect(source.getByText(isMobile ? '手选对照' : '检测摘录', { exact: true })).toBeVisible();
+  await expect(editor).toBeInViewport({ ratio: 0.65 });
+  const text = await editor.inputValue();
+  if (isMobile) expect(text).toContain('未经自动核验');
+  const values = source.locator('button b');
+  await expect(values).toHaveText(['75.12345%', '81.98765%']);
+  for (const reading of await values.all()) {
+    await expect(reading).toBeInViewport({ ratio: 1 });
+    expect(
+      await reading.evaluate((e) => e.scrollWidth <= e.clientWidth && e.clientHeight <= 24),
+    ).toBe(true);
+  }
+  const toggle = source.locator('summary');
+  await toggle.press('Enter');
+  await expect(source.locator('p')).toContainText(name);
+  expect(await source.locator('p').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await toggle.press('Enter');
+  const link = source.getByRole('button', { name: /第 2 页/ });
+  await link.click();
+  await expect(page.locator('[aria-current=location]').first()).toContainText('81.98765');
+  await page.getByRole('button', { name: '返回草稿' }).click();
+  await expect(link).toBeFocused();
+  await expect(editor).toHaveValue(text);
+  await expect(page.getByLabel('研究想法')).toBeVisible();
+});
