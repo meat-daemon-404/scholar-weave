@@ -63,6 +63,15 @@ const DEFAULT_MERMAID_FLOW = `flowchart LR
   B --> C[检索证据]
   C --> D[核对引用]`;
 
+// Preview and Markdown export must resolve exactly the same local references.
+const DRAFT_IMAGE = /!\[([^\]\n]*)\]\((sw-figure-\d+\.svg)\)/g;
+function embeddedSvg(svg: string) {
+  return (
+    'data:image/svg+xml;charset=utf-8,' +
+    encodeURIComponent(svg).replaceAll('(', '%28').replaceAll(')', '%29')
+  );
+}
+
 type AttachedCsv = { name: string; content: string };
 type ExportStatus = {
   kind: 'pending' | 'success' | 'error' | 'csv-error';
@@ -195,23 +204,29 @@ export function CopilotVizPage({
     appended: string;
     replaceable: boolean;
   }>();
+  const figureByKey = useMemo(() => new Map(figures.map((f) => [f.key, f])), [figures]);
   function exportDraft() {
-    return draft.replace(
-      /!\[([^\]\n]*)\]\((sw-figure-\d+\.svg)\)/g,
-      (original, label: string, key: string) => {
-        const figure = figures.find((f) => f.key === key);
-        return figure
-          ? '![' +
-              label +
-              '](data:image/svg+xml;charset=utf-8,' +
-              encodeURIComponent(figure.svg).replaceAll('(', '%28').replaceAll(')', '%29') +
-              ')'
-          : original;
-      },
-    );
+    return draft.replace(DRAFT_IMAGE, (original, label: string, key: string) => {
+      const figure = figureByKey.get(key);
+      return figure ? '![' + label + '](' + embeddedSvg(figure.svg) + ')' : original;
+    });
   }
   const [translationSource, setTranslationSource] = useState('');
-  const [priorDraft, setPriorDraft] = useState('');
+  const [priorDraft, setPriorDraft] = useState<{ text: string; inserted?: string }>();
+  const figureReceipt = useRef<HTMLDivElement>(null);
+  const [figureKey, setFigureKey] = useState('');
+  const linkedFigures = useMemo(() => {
+    const linked = new Map<string, (typeof figures)[number] & { title: string }>();
+    for (const match of draft.matchAll(DRAFT_IMAGE)) {
+      const key = match[2]!;
+      const figure = figureByKey.get(key);
+      if (figure && !linked.has(key)) linked.set(key, { ...figure, title: match[1] || key });
+    }
+    return Array.from(linked.values());
+  }, [draft, figureByKey]);
+  const shownFigure = linkedFigures.find((f) => f.key === figureKey) ?? linkedFigures.at(-1);
+  const shownSvg = shownFigure?.svg;
+  const thumbnail = useMemo(() => (shownSvg ? embeddedSvg(shownSvg) : undefined), [shownSvg]);
   const [idea, setIdea] = useState('');
   const [writingStatus, setWritingStatus] = useState('');
   const [translation, setTranslation] = useState('');
@@ -337,17 +352,34 @@ export function CopilotVizPage({
       label + '　来源：' + source,
       ...(isChart ? [clean(captions.captionZh), clean(captions.captionEn)] : []),
     ].join('\n\n');
-    setFigures([...figures, { key, svg: activeSvg }]);
-    setPriorDraft(draft);
+    setFigures([...figures, { key, svg: activeSvg, demo: isChart && !csvSource }]);
+    setPriorDraft({ text: draft, inserted: key });
+    setFigureKey(key);
     setDraft([body.trimEnd(), block, bibliography].filter(Boolean).join('\n\n'));
-    setWritingStatus('已插入图 ' + id + '。下载草稿时会嵌入当前图像。');
+    setWritingStatus('');
     selectView('writing');
+    requestAnimationFrame(() => {
+      figureReceipt.current?.focus({ preventScroll: true });
+      figureReceipt.current?.scrollIntoView?.({ block: 'nearest' });
+    });
   }
 
   function chooseMetric(column: string) {
     if (column === viz.yColumn) return;
     setYCol(column);
     setDirection(undefined);
+  }
+
+  function undoDraft() {
+    if (!priorDraft) return;
+    setDraft(priorDraft.text);
+    if (priorDraft.inserted) {
+      setFigures(figures.filter((f) => f.key !== priorDraft.inserted));
+      setFigureKey('');
+    }
+    setWritingStatus(priorDraft.inserted ? '已撤销插图。' : '已恢复替换前的草稿。');
+    setPriorDraft(undefined);
+    requestAnimationFrame(() => draftEditor.current?.focus());
   }
 
   function changeCsv(value: AttachedCsv | null) {
@@ -366,7 +398,7 @@ export function CopilotVizPage({
     const prefix = (body.trimEnd() ? body.trimEnd() + '\n\n' : '') + '## ' + name + '\n\n';
     setDraft(prefix + (bibliography ? '\n\n' + bibliography : ''));
     setWritingStatus('');
-    setPriorDraft('');
+    setPriorDraft(undefined);
     requestAnimationFrame(() => {
       const editor = draftEditor.current;
       editor?.focus();
@@ -380,7 +412,7 @@ export function CopilotVizPage({
       setWritingStatus('未找到与想法匹配的文献原文。请导入相关论文，或改用论文中的关键词。');
       return;
     }
-    setPriorDraft(draft);
+    setPriorDraft(draft ? { text: draft } : undefined);
     setDraft(outline);
     setWritingStatus('提纲已引用文献原文与页码。请结合自己的实验补写结果。');
   }
@@ -497,7 +529,7 @@ export function CopilotVizPage({
       lines[rows[0]!] = entry;
       next = draft.slice(0, draft.length - bibliography.length) + lines.join('\n');
     } else next = draft.trimEnd() + (bibliography ? '\n' : '\n\n## 参考文献\n') + entry;
-    setPriorDraft(draft);
+    setPriorDraft(draft ? { text: draft } : undefined);
     setRevision(undefined);
     setDraft(next);
     setWritingStatus('已更新参考文献 [' + number + ']，正文未改。请核实引文是否支持论述。');
@@ -505,7 +537,7 @@ export function CopilotVizPage({
 
   function insertCitationFromLibrary(paper: WorkspacePaper) {
     setWritingStatus('');
-    setPriorDraft('');
+    setPriorDraft(undefined);
     setDraft((previous) => {
       const { body, bibliography, entries } = splitWritingReferences(previous);
       const reference = citationEntry(paper);
@@ -565,7 +597,7 @@ export function CopilotVizPage({
         setRevision({ key, before, after: block, base: draft, appended, replaceable });
       } else {
         if (key) setNotes({ ...notes, [key]: block });
-        setPriorDraft(draft);
+        setPriorDraft(draft ? { text: draft } : undefined);
         setDraft(appended);
         setWritingStatus('已插入带页码的原文依据 [' + number + ']，请核对后引用。');
       }
@@ -574,7 +606,7 @@ export function CopilotVizPage({
 
   function completeRevision(update: boolean) {
     if (!revision || revision.base !== draft || (update && !revision.replaceable)) return;
-    setPriorDraft(draft);
+    setPriorDraft(draft ? { text: draft } : undefined);
     setDraft(update ? draft.replace(revision.before, () => revision.after) : revision.appended);
     setNotes({ ...notes, [revision.key]: revision.after });
     setWritingStatus(update ? '已更新原复核段，保留原引用编号。' : '已另存为新段。');
@@ -586,6 +618,50 @@ export function CopilotVizPage({
     chartKind === 'scatter' ? viz.dataset.numericColumns.filter((col) => col !== viz.yColumn) : [];
   const showSetup = isChart && !viz.chartAvailable;
   const SetupIcon = chartKind === 'scatter' ? ChartScatter : ChartColumn;
+
+  const writingTools = (
+    <>
+      <div className="writing-outline">
+        <input
+          value={idea}
+          onChange={(e) => setIdea(e.target.value)}
+          aria-label="研究想法"
+          placeholder="输入研究想法或文献关键词"
+          className="min-w-0 flex-[1_1_220px] rounded-lg border border-line-field bg-bg-soft p-2 text-sm"
+        />
+        <button
+          type="button"
+          onClick={generateOutline}
+          disabled={!library.length || !idea.trim() || translating}
+          className="rounded-lg border border-line px-2 py-1 text-sm disabled:opacity-50"
+        >
+          {draft.trim() ? '以文献提纲替换草稿' : '从文献生成提纲'}
+        </button>
+      </div>
+      <div className="writing-sources">
+        {library.length ? (
+          <select
+            aria-label="从文献库插入引用"
+            value=""
+            onChange={(event) => {
+              const paper = library.find((entry) => entry.id === event.target.value);
+              if (paper) insertCitationFromLibrary(paper);
+            }}
+            className="w-full min-w-0 rounded-lg border border-line-field bg-bg-soft p-1.5"
+          >
+            <option value="">从文献库插入引用</option>
+            {library.map((paper) => (
+              <option key={paper.id} value={paper.id}>
+                {paper.title}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-ink-3">导入并勾选论文后即可生成提纲和插入引用。</span>
+        )}
+      </div>
+    </>
+  );
 
   function focusPreview() {
     preview.current?.focus({ preventScroll: true });
@@ -665,7 +741,7 @@ export function CopilotVizPage({
                       )
                     )
                       return;
-                    setPriorDraft('');
+                    setPriorDraft(undefined);
                     setDraft('');
                     setNotes({});
                     setFigures([]);
@@ -677,6 +753,51 @@ export function CopilotVizPage({
                 </button>
               )}
             </div>
+            {shownFigure && (
+              <div
+                className="draft-figure"
+                ref={figureReceipt}
+                tabIndex={-1}
+                role="group"
+                aria-label={'草稿插图：' + shownFigure.title}
+              >
+                <img src={thumbnail} alt={shownFigure.title} />
+                <div className="draft-figure-info">
+                  <span>
+                    {shownFigure.demo === true ? '演示数据' : '草稿插图'} · 下载时嵌入{' '}
+                    {linkedFigures.length} 张图
+                  </span>
+                  {linkedFigures.length > 1 ? (
+                    <select
+                      aria-label="切换草稿插图"
+                      value={shownFigure.key}
+                      onChange={(event) => setFigureKey(event.target.value)}
+                    >
+                      {linkedFigures.map((f) => (
+                        <option key={f.key} value={f.key}>
+                          {f.title}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <strong title={shownFigure.title}>{shownFigure.title}</strong>
+                  )}
+                </div>
+                <div className="draft-figure-actions">
+                  <FigureStage
+                    title={shownFigure.demo === true ? '演示数据' : '草稿插图'}
+                    source={shownFigure.title}
+                    svg={shownFigure.svg}
+                    disabled={false}
+                  />
+                  {priorDraft?.inserted && (
+                    <button type="button" onClick={undoDraft}>
+                      撤销插入图 {figures.length}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             {revision && revision.base === draft && (
               <section className="draft-revision" aria-label="比较复核意见">
                 <strong>这组证据已引用过</strong>
@@ -770,52 +891,26 @@ export function CopilotVizPage({
                 </div>
               );
             })}
-            <div className="writing-outline">
-              <input
-                value={idea}
-                onChange={(e) => setIdea(e.target.value)}
-                aria-label="研究想法"
-                placeholder="输入研究想法或文献关键词"
-                className="min-w-0 flex-[1_1_220px] rounded-lg border border-line-field bg-bg-soft p-2 text-sm"
-              />
-              <button
-                type="button"
-                onClick={generateOutline}
-                disabled={!library.length || !idea.trim() || translating}
-                className="rounded-lg border border-line px-2 py-1 text-sm disabled:opacity-50"
-              >
-                {draft.trim() ? '以文献提纲替换草稿' : '从文献生成提纲'}
-              </button>
-            </div>
-            <div className="writing-sources">
-              {library.length ? (
-                <select
-                  aria-label="从文献库插入引用"
-                  value=""
-                  onChange={(event) => {
-                    const paper = library.find((entry) => entry.id === event.target.value);
-                    if (paper) insertCitationFromLibrary(paper);
-                  }}
-                  className="w-full min-w-0 rounded-lg border border-line-field bg-bg-soft p-1.5"
-                >
-                  <option value="">从文献库插入引用</option>
-                  {library.map((paper) => (
-                    <option key={paper.id} value={paper.id}>
-                      {paper.title}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="text-ink-3">导入并勾选论文后即可生成提纲和插入引用。</span>
-              )}
-            </div>
+            {library.length ? (
+              writingTools
+            ) : (
+              <details className="writing-plan">
+                <summary>
+                  文献提纲与引用 <span>需先勾选论文</span>
+                </summary>
+                {writingTools}
+                <button type="button" onClick={() => setStudioTab('dedup')}>
+                  打开文献库
+                </button>
+              </details>
+            )}
             <textarea
               ref={draftEditor}
               aria-label="学术草稿"
               rows={10}
               value={draft}
               onChange={(e) => {
-                setPriorDraft('');
+                setPriorDraft(undefined);
                 setWritingStatus('');
                 setRevision(undefined);
                 setDraft(e.target.value);
@@ -823,16 +918,8 @@ export function CopilotVizPage({
               placeholder="在这里写下研究内容，或从章节清单添加标题…"
               className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 text-sm text-ink"
             />
-            {priorDraft && (
-              <button
-                className="writing-undo"
-                type="button"
-                onClick={() => {
-                  setDraft(priorDraft);
-                  setPriorDraft('');
-                  setWritingStatus('已恢复替换前的草稿。');
-                }}
-              >
+            {priorDraft && !priorDraft.inserted && (
+              <button className="writing-undo" type="button" onClick={undoDraft}>
                 撤销替换草稿
               </button>
             )}

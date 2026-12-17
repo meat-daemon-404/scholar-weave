@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-type Figure = { key: string; svg: string };
+type Figure = { key: string; svg: string; demo?: boolean };
 type Draft = { draft: string; figures: Figure[]; notes: Record<string, string> };
 const key = 'scholarweave:writing:v1';
 const empty: Draft = { draft: '', figures: [], notes: {} };

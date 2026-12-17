@@ -397,7 +397,7 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
 }
-.writing-editor header,
+.writing-editor > header,
 .writing-outline,
 .writing-translate,
 .writing-checklist h3,
@@ -408,7 +408,7 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-.writing-editor header {
+.writing-editor > header {
   color: var(--ink-3);
   font-size: 12px;
 }
@@ -417,7 +417,7 @@
   font-size: 18px;
   color: var(--ink);
 }
-.writing-editor button {
+.writing-editor button:where(:not(.figure-stage *)) {
   border: 1px solid var(--line);
   font-size: 13px;
 }
@@ -436,6 +436,84 @@
   min-height: 40px;
   padding-left: 12px;
   background-color: var(--bg);
+}
+.writing-plan summary {
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: pointer;
+  padding-block: 8px;
+}
+.writing-plan summary span {
+  margin-left: 6px;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.writing-plan .writing-sources {
+  margin-block: 8px;
+}
+.draft-figure {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 10px;
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.draft-figure:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.draft-figure > img {
+  width: 100%;
+  aspect-ratio: 1.82;
+  object-fit: contain;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.draft-figure-info {
+  display: grid;
+  gap: 2px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.draft-figure-info span {
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.draft-figure-info strong {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 14px;
+}
+.draft-figure-info select {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--line);
+}
+.draft-figure-actions {
+  display: flex;
+  gap: 6px;
+}
+.draft-figure-actions .viz-present {
+  color: var(--accent);
+  background: var(--card);
+}
+@container (max-width: 875px) {
+  .draft-figure {
+    grid-template-columns: 80px minmax(0, 1fr);
+    padding: 8px;
+    gap: 6px 10px;
+  }
+  .draft-figure-actions {
+    grid-column: 1 / -1;
+  }
+  .draft-figure-actions > button {
+    flex: 1;
+  }
 }
 .writing-outline input {
   flex: 1 1 150px;
@@ -576,7 +654,7 @@
   .writing-editor h2 {
     font-size: 15px;
   }
-  .writing-editor header {
+  .writing-editor > header {
     gap: 5px;
   }
   .writing-editor .writing-save {
