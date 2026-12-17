@@ -30,6 +30,26 @@
   font-size: 13px;
   color: var(--ink-2);
 }
+/* Keep both import actions accessible without reserving another line over a short report. */
+.composer-imports:has(.batch-receipt):has(.composer-compare) {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.composer-imports:has(.composer-compare) .batch-receipt {
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  padding-left: 5px;
+  font-size: 12px;
+}
+.composer-imports .composer-compare {
+  min-height: 40px;
+  white-space: nowrap;
+  flex: none;
+  padding-inline: 6px;
+  font-size: 12px;
+}
 .composer-scope:hover {
   background: var(--surface-hover);
 }

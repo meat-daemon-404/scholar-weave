@@ -388,7 +388,12 @@ export function Welcome({
             </figcaption>
           </figure>
         ) : !csv && paper?.hasBinary ? (
-          <PaperCover key={paper.id} paper={paper} count={selected.length} />
+          <PaperCover
+            key={paper.id}
+            paper={paper}
+            selected={selected}
+            busy={upload.importing || !!studioTab}
+          />
         ) : (
           <div className="cover-work" data-dataset={!!csv}>
             <div className="cover-caption">

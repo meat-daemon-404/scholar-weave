@@ -3,6 +3,7 @@ import { ArrowRight, ChevronDown, FileText, ListTree } from 'lucide-react';
 import { extractPaperMetadata } from '@scholarweave/research-engine';
 import { useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
 import { openLocalPdf } from '../lib/use-pdf-document';
+import { PaperTarget } from './PaperTarget';
 import './paper-cover.css';
 
 // Use pages with figures and tables when the index has them. Keep the first
@@ -105,7 +106,16 @@ function PageFan({ paper, open }: { paper: WorkspacePaper; open: (num: number) =
   );
 }
 
-export function PaperCover({ paper, count }: { paper: WorkspacePaper; count: number }) {
+export function PaperCover({
+  paper,
+  selected,
+  busy,
+}: {
+  paper: WorkspacePaper;
+  selected: WorkspacePaper[];
+  busy: boolean;
+}) {
+  const originals = selected.filter((p) => p.hasBinary && p.pages?.length);
   const { openCitationInReader, setStudioExpanded } = useStudioUi();
   const header = paper.text.slice(0, 2500);
   const firstPage = paper.pages?.[0];
@@ -141,7 +151,12 @@ export function PaperCover({ paper, count }: { paper: WorkspacePaper; count: num
     <div className="cover-work paper-cover">
       <div className="cover-caption">
         <FileText size={16} />
-        PDF 原件 · {paper.pageCount} 页{count > 1 && <span>已选 {count} 篇文献</span>}
+        PDF 原件 · {paper.pageCount} 页
+        {originals.length > 1 && originals.includes(paper) ? (
+          <PaperTarget paper={paper} papers={originals} busy={busy} />
+        ) : (
+          selected.length > 1 && <span>已选 {selected.length} 篇文献</span>
+        )}
       </div>
       <h1 title={name} aria-label={name} data-long={name.length > 48}>
         {name.split(/(?=[_-])/).map((part, i) => (

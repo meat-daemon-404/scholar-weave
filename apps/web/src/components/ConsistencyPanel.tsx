@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { CaseComparison } from './CaseComparison';
 import {
   ArrowRight,
@@ -36,6 +36,7 @@ import type { Observation } from '@scholarweave/research-engine';
 import { findMeasurements, pairKey, savedSelection, type SourceLine } from '../lib/source-pair';
 import { ComparisonDetail, ScanCandidates } from './ComparisonDetail';
 import { ManualComparison } from './ManualComparison';
+import { PaperTarget } from './PaperTarget';
 import './consistency.css';
 
 // Plain text prevents HTML or links from untrusted PDF text becoming executable.
@@ -156,11 +157,18 @@ export function InspectionLaunch({
 }) {
   const { activePaper, papers, selectedPaperIds } = useLibrary();
   const candidates = papers.filter(
-    (p) => selectedPaperIds.includes(p.id) && (p.hasBinary || p.source === 'demo'),
+    (p) =>
+      selectedPaperIds.includes(p.id) &&
+      ((p.hasBinary && !!p.pages?.length) || p.source === 'demo'),
   );
   const paper = candidates.find((p) => p.id === activePaper.id) ?? candidates[0];
-  const check = useMemo(() => (paper ? checkPaper(paper) : undefined), [paper]);
-  if (!paper || !check) return null;
+  if (!paper) return null;
+  if (compact && candidates.length > 1 && candidates.every((p) => p.hasBinary)) {
+    return <PaperTarget paper={paper} papers={candidates} busy={busy} run={run} />;
+  }
+  // checkPaper caches the analysis by pages. Do not scan any other item just to open the picker.
+  const check = checkPaper(paper);
+  if (!check) return null;
   const target = check.groups.find((g) => g.differs);
   const record = target?.records[0];
   const other = target?.records.find((_, i) => target.normalized?.[i] !== target.normalized?.[0]);

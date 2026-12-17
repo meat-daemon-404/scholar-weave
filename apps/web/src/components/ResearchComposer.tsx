@@ -194,20 +194,28 @@ export function ResearchComposer({
           <X size={14} />
         </button>
       )}
-      {!shelf.inline &&
-        !shelf.drawer &&
-        !(check?.demo && check.title === upload.original?.id && check.groups.length) &&
-        (announcedInContext ? (
-          <span className="sr-only" role="status">
-            {upload.busyMsg}
-          </span>
-        ) : (
-          <ImportNotice upload={upload} />
-        ))}
-      {!shelf.inline && upload.lastDup && (
-        <button type="button" className="composer-scope" onClick={upload.openComparison}>
-          发现相似文献，查看对比
-        </button>
+      {!shelf.inline && (upload.busyMsg || upload.lastDup) && (
+        <div className="composer-imports">
+          {!shelf.drawer &&
+            !(check?.demo && check.title === upload.original?.id && check.groups.length) &&
+            (announcedInContext ? (
+              <span className="sr-only" role="status">
+                {upload.busyMsg}
+              </span>
+            ) : (
+              <ImportNotice upload={upload} />
+            ))}
+          {upload.lastDup && (
+            <button
+              type="button"
+              className="composer-scope composer-compare"
+              aria-label="发现相似文献，查看对比"
+              onClick={upload.openComparison}
+            >
+              {upload.batch ? '相似对比' : '发现相似文献，查看对比'}
+            </button>
+          )}
+        </div>
       )}
       <textarea
         rows={empty ? 2 : 1}
