@@ -214,6 +214,10 @@ function objectLabel(scope: string) {
 function recordLabel(o: Observation) {
   return [o.location, '第 ' + o.page + ' 页', o.tablePosition].filter(Boolean).join(' · ');
 }
+function acceptsOpinion(group: PaperCheck['groups'][number]) {
+  return group.differs || group.status === 'conditions' || group.status === 'uncertain';
+}
+
 const opinions = ['保留分歧', '实验条件不同', '需核对解析'];
 export function ConsistencyPanel({
   check,
@@ -244,7 +248,9 @@ export function ConsistencyPanel({
   const [picked, pick] = useState<number | null>(null);
   const [copied, setCopied] = useState('');
   const comparable = check.groups.filter((g) => g.records.length > 1);
-  const [localError, setLocalError] = useState(false);
+  const groupPicker = useRef<HTMLSelectElement>(null);
+  const [saveErrors, setSaveErrors] = useState<Record<number, boolean>>({});
+  const localError = saveErrors[index];
   const [reviewed, setReviewed] = useState<Record<number, string>>(() => {
     const prior: Record<number, string> = {};
     if (check.digest)
@@ -339,6 +345,24 @@ export function ConsistencyPanel({
     setManual(true);
   }
   const review = reviewed[index] ?? '';
+  // Only groups with a personal-opinion control count. A mark records intent,
+  // not a verified claim, and the original group order stays unchanged.
+  const reviewable =
+    check.explicit && !check.demo && backed
+      ? comparable.flatMap((g, i) => (acceptsOpinion(g) ? [i] : []))
+      : [];
+  const pending = reviewable.filter((i) => !reviewed[i]);
+  const marked = reviewable.length - pending.length;
+  const nextReview = pending.find((i) => i > index) ?? pending.find((i) => i < index);
+  const queue = reviewable.length > 1 && (marked > 0 || !reviewable.includes(index));
+  function openPending(next: number) {
+    navigate(next);
+    requestAnimationFrame(() => {
+      const picker = groupPicker.current;
+      picker?.focus({ preventScroll: true });
+      picker?.closest('.cons-result')?.scrollIntoView({ block: 'start' });
+    });
+  }
   const partial = !check.demo && (check.truncated || check.total > check.scanned + check.skipped);
   const unreadable = !check.demo && !check.scanned;
   const inferred =
@@ -647,6 +671,7 @@ export function ConsistencyPanel({
                 </span>
                 <ChevronDown size={12} aria-hidden />
                 <select
+                  ref={groupPicker}
                   aria-label="跳至指定对照组"
                   value={index}
                   onChange={(e) => navigate(Number(e.target.value))}
@@ -654,6 +679,8 @@ export function ConsistencyPanel({
                   {comparable.map((g, j) => (
                     <option value={j} key={j}>
                       {j + 1} ·{' '}
+                      {reviewable.length > 0 &&
+                        (acceptsOpinion(g) ? reviewed[j] || '待复核' : '仅对照') + ' · '}
                       {[g.dataset, objectLabel(g.scope), g.metric].filter(Boolean).join(' · ')} · 第{' '}
                       {Array.from(new Set(g.records.map((o) => o.page))).join('、')} 页
                     </option>
@@ -844,7 +871,7 @@ export function ConsistencyPanel({
             {!check.demo && check.explicit && !multiple && (
               <ComparisonDetail key={index} group={group} />
             )}
-            {review && (
+            {review && !queue && (
               <p className="cons-explain" role="status">
                 个人复核意见 · {review}。
                 {check.digest && !localError
@@ -979,6 +1006,32 @@ export function ConsistencyPanel({
             }}
           />
         )}
+        {queue && (
+          <div className="cons-queue" role="group" aria-label="个人复核进度">
+            <div role="status">
+              <strong>
+                个人标记 {marked} / {reviewable.length}
+              </strong>
+              {review && <span>{check.digest && !localError ? '本组已存本机' : '仅本轮保留'}</span>}
+            </div>
+            {nextReview !== undefined ? (
+              <button
+                type="button"
+                className="cons-next-review"
+                onClick={() => openPending(nextReview)}
+              >
+                继续复核 · 第 {nextReview + 1} 组 <ArrowRight size={15} aria-hidden />
+              </button>
+            ) : (
+              <span>{pending.length ? '仅本组待复核' : '仅代表个人意见'}</span>
+            )}
+          </div>
+        )}
+        {localError && !review && (
+          <p role="status" className="cons-explain">
+            未能清除本机记录，重新打开时可能仍有旧标记。
+          </p>
+        )}
         <div
           className="cons-foot"
           ref={tools}
@@ -1060,23 +1113,28 @@ export function ConsistencyPanel({
               </span>
             )
           )}
-          {group && (group.differs || limitation) && backed && (
+          {group && acceptsOpinion(group) && backed && (
             <label className="cons-review">
               <select
                 aria-label="个人复核意见"
                 title="复核意见可随对照复制或引用，选择待复核可清除意见"
                 value={review}
                 onChange={(e) => {
-                  const value = e.target.value;
+                  const field = e.currentTarget;
+                  const value = field.value;
+                  requestAnimationFrame(() => {
+                    if (document.activeElement === field)
+                      tools.current?.scrollIntoView({ block: 'nearest' });
+                  });
                   setReviewed({ ...reviewed, [index]: value });
                   if (check.digest)
                     try {
                       const key = reviewKey(check, group);
                       if (value) localStorage.setItem(key, value);
                       else localStorage.removeItem(key);
-                      setLocalError(false);
+                      setSaveErrors((errors) => ({ ...errors, [index]: false }));
                     } catch {
-                      setLocalError(true);
+                      setSaveErrors((errors) => ({ ...errors, [index]: true }));
                     }
                   setCopied('');
                 }}

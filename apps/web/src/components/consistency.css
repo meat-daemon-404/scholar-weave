@@ -1842,3 +1842,46 @@
     }
   }
 }
+
+.cons-queue {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  margin-top: 8px;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.cons-queue > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 9px;
+  align-items: baseline;
+}
+.cons-queue strong {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.cons-queue .cons-next-review {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  padding: 4px 10px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 9px;
+}
+.cons-queue .cons-next-review:is(:hover, :focus-visible) {
+  color: var(--cta-ink);
+  background: var(--cta-bg);
+}
+@container report (max-width: 480px) {
+  .cons-queue > div {
+    flex-direction: column;
+  }
+}
