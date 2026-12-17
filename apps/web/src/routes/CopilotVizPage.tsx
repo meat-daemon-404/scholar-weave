@@ -147,6 +147,35 @@ function citationEntry(paper: WorkspacePaper): string {
   return `${paper.title} (${metadata.join(' · ')})`;
 }
 
+// Textareas have no DOM range for a wrapped line. Measure the prefix with
+// the same text width and typography, never modifying the editor or undo stack.
+function showDraftBlock(editor: HTMLTextAreaElement, block: string, focus = false) {
+  const start = editor.value.indexOf(block);
+  if (start < 0 || !editor.clientWidth) return;
+  if (focus) {
+    editor.focus({ preventScroll: true });
+    editor.setSelectionRange(start, start);
+  }
+  if (!start) {
+    editor.scrollTop = 0;
+    if (focus) editor.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  const probe = editor.cloneNode(false) as HTMLTextAreaElement;
+  probe.removeAttribute('aria-label');
+  probe.tabIndex = -1;
+  probe.style.cssText =
+    'position:fixed;visibility:hidden;overflow:hidden;height:0;min-height:0;border:0;width:' +
+    editor.clientWidth +
+    'px';
+  probe.value = editor.value.slice(0, start) + 'x';
+  editor.after(probe);
+  const lineHeight = parseFloat(getComputedStyle(editor).lineHeight);
+  editor.scrollTop = probe.scrollHeight - lineHeight * 2;
+  probe.remove();
+  editor.scrollIntoView({ block: 'nearest' });
+}
+
 function DraftSource({ source, manual = false }: { source: WorkspacePaper; manual?: boolean }) {
   return (
     <details className="draft-source">
@@ -211,6 +240,12 @@ export function CopilotVizPage({
   const [codeTab, setCodeTab] = useState<'tikz' | 'table' | 'mermaid'>('tikz');
   const [exportStatus, setExportStatus] = useState<ExportStatus | null>(null);
   const draftEditor = useRef<HTMLTextAreaElement>(null);
+  const [draftSource, setDraftSource] = useState<string>();
+  const [jump, setJump] = useState<{ block: string }>();
+  useLayoutEffect(() => {
+    const editor = draftEditor.current;
+    if (jump && editor) showDraftBlock(editor, jump.block);
+  }, [jump]);
   const { draft, setDraft, figures, setFigures, notes, setNotes, message } = useWritingDraft();
   const [revision, setRevision] = useState<{
     key: string;
@@ -602,6 +637,8 @@ export function CopilotVizPage({
         .filter(Boolean)
         .join('\n\n');
       if (body.includes(block)) {
+        if (key) setDraftSource(key);
+        setJump({ block });
         setWritingStatus('草稿已包含同一条证据 [' + number + ']。');
       } else if (key && before && body.trim()) {
         // Require an entire intact paragraph; never replace a user's edits.
@@ -612,9 +649,13 @@ export function CopilotVizPage({
           draft.indexOf(before) === draft.lastIndexOf(before);
         setRevision({ key, before, after: block, base: draft, appended, replaceable });
       } else {
-        if (key) setNotes({ ...notes, [key]: block });
+        if (key) {
+          setDraftSource(key);
+          setNotes({ ...notes, [key]: block });
+        }
         setPriorDraft(draft ? { text: draft } : undefined);
         setDraft(appended);
+        setJump({ block });
         setWritingStatus('已插入带页码的原文依据 [' + number + ']，请核对后引用。');
       }
     }
@@ -625,6 +666,8 @@ export function CopilotVizPage({
     setPriorDraft(draft ? { text: draft } : undefined);
     setDraft(update ? draft.replace(revision.before, () => revision.after) : revision.appended);
     setNotes({ ...notes, [revision.key]: revision.after });
+    setDraftSource(revision.key);
+    setJump({ block: revision.after });
     setWritingStatus(update ? '已更新原复核段，保留原引用编号。' : '已另存为新段。');
     setRevision(undefined);
   }
@@ -637,6 +680,8 @@ export function CopilotVizPage({
 
   // Keep the editor in place even when editing invalidates the last source link.
   const draftNotes = writing ? Object.entries(notes) : [];
+  const linkedNotes = draftNotes.filter(([, block]) => draft.includes(block));
+  const activeNote = linkedNotes.find(([key]) => key === draftSource) ?? linkedNotes.at(-1);
   const writingTools = (
     <>
       <div className="writing-outline">
@@ -760,6 +805,8 @@ export function CopilotVizPage({
                     )
                       return;
                     setPriorDraft(undefined);
+                    setDraftSource(undefined);
+                    setJump(undefined);
                     setDraft('');
                     setNotes({});
                     setFigures([]);
@@ -845,8 +892,38 @@ export function CopilotVizPage({
                 </div>
               </section>
             )}
-            {draftNotes.map(([key, block]) => {
-              if (!draft.includes(block)) return null;
+            {activeNote && linkedNotes.length > 1 && (
+              <div className="draft-source-nav">
+                <select
+                  aria-label="切换草稿引文"
+                  value={activeNote[0]}
+                  onChange={(event) => {
+                    const key = event.currentTarget.value;
+                    const block = notes[key];
+                    if (!block) return;
+                    setDraftSource(key);
+                    setJump({ block });
+                  }}
+                >
+                  {linkedNotes.map(([key, block], i) => (
+                    <option value={key} key={key}>
+                      {i + 1} / {linkedNotes.length} · {block.replace(/^>\s*/, '').split('\n')[0]}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (draftEditor.current)
+                      showDraftBlock(draftEditor.current, activeNote[1], true);
+                  }}
+                >
+                  定位引文
+                </button>
+              </div>
+            )}
+            {linkedNotes.map(([key]) => {
+              if (key !== activeNote?.[0]) return null;
               if (key.startsWith('scholarweave:review:1:')) {
                 const source = library.find((p) => p.sha256 === key.split(':')[3]);
                 const rows = source ? restoreAutomatic(source, key) : [];

@@ -1288,6 +1288,26 @@
   color: var(--cta-ink);
 }
 
+.draft-source-nav {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.draft-source-nav select {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--line-field);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  color: var(--ink);
+}
+.draft-source-nav button {
+  color: var(--accent);
+  background: var(--accent-soft);
+  min-height: 40px;
+}
+
 .draft-pair {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(116px, 100%), 1fr));

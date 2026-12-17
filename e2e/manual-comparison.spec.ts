@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { fixture } from './pdf-fixture';
 
@@ -179,4 +180,92 @@ test('draft evidence and its title remain readable beside the original on short 
   await expect(link).toBeFocused();
   await expect(editor).toHaveValue(text);
   await expect(page.getByLabel('研究想法')).toBeVisible();
+});
+
+test('multiple intact citations stay navigable without changing the draft or download', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  const posts: string[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'POST') posts.push(r.url());
+  });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.goto('/');
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      fixture('Multiple evidence', [
+        [
+          'Abstract',
+          'Model B accuracy was 84.12345%.',
+          'Model B latency was 1234.567 ms.',
+          'Model B recall was 89%.',
+        ],
+        [
+          'Results',
+          'Model B accuracy was 87.98765%.',
+          'Model B latency was 2345.123 ms.',
+          'Model B recall was 82%.',
+        ],
+      ]),
+    );
+  const scan = page.locator('.scan-launch[data-demo=false]');
+  await expect(scan).toBeVisible();
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
+  await click('写作与制图');
+  await click('写作自查');
+  const draft = page.getByLabel('学术草稿', { exact: true });
+  const original = '## 引言\n' + 'Some original words. '.repeat(50);
+  await draft.fill(original);
+  await click('问答');
+  await scan.click();
+  const panel = page.locator('.consistency');
+  const pick = panel.getByLabel('跳至指定对照组');
+  const pair = page.locator('.draft-pair');
+  const selector = page.getByLabel('切换草稿引文');
+  const position = () => draft.evaluate((el) => el.scrollTop);
+  const readings = [
+    ['84.12345%', '87.98765%'],
+    ['1234.567ms', '2345.123ms'],
+    ['89%', '82%'],
+  ];
+  let top = 0;
+  for (const [index, values] of readings.entries()) {
+    if (index) {
+      await click('问答');
+      await pick.selectOption({ index });
+    }
+    await panel.locator('.cons-write').click();
+    await expect(pair).toHaveCount(1);
+    await expect(pair.locator('button b')).toHaveText(values);
+    await expect.poll(position).toBeGreaterThan(top);
+    top = await position();
+  }
+  await expect(selector.locator('option')).toHaveCount(3);
+  await expect(selector).toBeInViewport({ ratio: 1 });
+  await expect(draft).toBeInViewport({ ratio: 0.65 });
+  const text = await draft.inputValue();
+  expect(text.startsWith(original.trim())).toBe(true);
+  await selector.selectOption({ index: 0 });
+  await expect(pair.locator('button b')).toHaveText(readings[0]);
+  await expect.poll(position).toBeLessThan(top);
+  await click('定位引文');
+  await expect(draft).toBeFocused();
+  const caret = await draft.evaluate((el: HTMLTextAreaElement) => el.selectionStart);
+  expect(text.slice(caret)).toMatch(/^> Model B · 准确率/);
+  const link = pair.getByRole('button', { name: /第 2 页/ });
+  await link.click();
+  await expect(page.locator('[aria-current=location]').first()).toContainText('87.98765');
+  await click('返回草稿');
+  await expect(link).toBeFocused();
+  await expect(draft).toHaveValue(text);
+  const exported = page.waitForEvent('download');
+  await click('下载草稿');
+  expect(await readFile(await (await exported).path(), 'utf8')).toBe(text);
+  expect(posts).toEqual([]);
 });
