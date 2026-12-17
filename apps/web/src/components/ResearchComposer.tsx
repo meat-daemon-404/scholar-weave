@@ -196,6 +196,7 @@ export function ResearchComposer({
       )}
       {!shelf.inline &&
         !shelf.drawer &&
+        !(check?.demo && check.title === upload.original?.id && check.groups.length) &&
         (announcedInContext ? (
           <span className="sr-only" role="status">
             {upload.busyMsg}

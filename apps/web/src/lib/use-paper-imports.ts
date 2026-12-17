@@ -20,6 +20,12 @@ export function usePaperImports(
   const { papers, addPaper, removePaper, setActivePaperId } = useLibrary();
   const { setStudioTab, setActiveCitationTarget, setComparison } = useStudioUi();
   const [importing, setImporting] = useState(false);
+  const [original, setOriginal] = useState<{
+    id: string;
+    phase: 'fetch' | 'parse' | 'save' | 'failed' | 'cancelled';
+    status?: string;
+    cancel?: () => void;
+  }>();
   const [busyMsg, setBusyMsg] = useState<string | null>(null);
   // Only a clean, single-document import can be condensed. Never collapse
   // partial indexing, duplicate suggestions or OCR warnings into a success.
@@ -32,6 +38,7 @@ export function usePaperImports(
 
   async function handleFileUpload(fileList: FileList | null) {
     if (importing || !fileList?.length) return;
+    setOriginal(undefined);
     setReceipt(undefined);
     const files = Array.from(fileList).filter((f) => /\.(pdf|csv)$/i.test(f.name));
     if (!files.length) {
@@ -92,28 +99,52 @@ export function usePaperImports(
     focus?: (paper: WorkspacePaper) => CitationTarget | undefined,
   ) {
     if (importing) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const id = arxivId;
+    function cancel() {
+      controller.abort();
+      setOriginal({ id, phase: 'cancelled' });
+      setBusyMsg('已取消载入原件');
+      setImporting(false);
+    }
     setImporting(true);
+    setOriginal({ id, phase: 'fetch', cancel });
     setLastDup(null);
     setBusyMsg(`正在拉取 arXiv:${arxivId}…`);
     try {
       const loaded = await fetchAndParseArxivPdf(arxivId, {
         title,
-        onProgress: (m) => setBusyMsg(m),
+        signal,
+        onParsing: () => {
+          if (!signal.aborted) setOriginal({ id, phase: 'parse', cancel });
+        },
+        onProgress: (m) => {
+          if (!signal.aborted) setBusyMsg(m);
+        },
       });
+      // A worker may still complete after cancellation. Never commit an abandoned
+      // import or let its progress/finally overwrite a newer retry.
+      if (signal.aborted) return;
+      setOriginal({ id, phase: 'save' });
       const { paper, duplicate } = await addPaper(loaded.paperInput, loaded.storageBuf);
       if (duplicate) {
         setLastDup({ newPaperId: paper.id, newPaperTitle: paper.title, match: duplicate });
       }
       setBusyMsg(`已载入 ${loaded.numPages} 页真实原件`);
       const target = focus?.(paper);
+      setOriginal(undefined);
       setActiveCitationTarget(target ?? null);
-      if (focus && !target) setBusyMsg('原件已载入，未能定位相同数值，请核对原文。');
+      if (focus && !target?.snippet) setBusyMsg('原件已载入，未能定位相同数值，请核对原文。');
       setStudioTab('reader');
       closeDrawer();
     } catch (err) {
-      setBusyMsg(`载入失败：${err instanceof Error ? err.message : String(err)}`);
+      if (signal.aborted) return;
+      const detail = err instanceof Error ? err.message : String(err);
+      setOriginal({ id, phase: 'failed', status: detail.match(/HTTP (\d{3})/)?.[1] });
+      setBusyMsg(`载入失败：${detail}`);
     } finally {
-      setImporting(false);
+      if (!signal.aborted) setImporting(false);
     }
   }
 
@@ -147,6 +178,7 @@ export function usePaperImports(
       : null;
   return {
     importing,
+    original,
     busyMsg,
     importedId: !importing && receipt?.message === busyMsg ? receipt.id : undefined,
     lastDup: visibleDuplicate,
@@ -159,7 +191,10 @@ export function usePaperImports(
     handleFileUpload,
     handleQuickArxiv,
     handleKeepRecommended,
-    dismiss: () => setBusyMsg(null),
+    dismiss: () => {
+      setBusyMsg(null);
+      if (!importing) setOriginal(undefined);
+    },
     dismissDuplicate: () => setLastDup(null),
   };
 }

@@ -89,6 +89,11 @@ export function ImportNotice({ upload }: { upload: PaperImports }) {
           />
         )}
       </span>
+      {upload.original?.cancel && (
+        <button type="button" aria-label="取消载入文献" onClick={upload.original.cancel}>
+          <X size={16} />
+        </button>
+      )}
       {!importing && (
         <button type="button" aria-label="关闭导入提示" onClick={dismiss}>
           <X size={15} />

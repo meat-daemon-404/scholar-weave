@@ -10,42 +10,15 @@ export interface LoadedArxivPdfResult {
 
 const ARXIV_PDF_CACHE_NAME = 'sw-arxiv-pdf-v1';
 
-async function fetchArxivPdfBufferWithCache(
-  cleanId: string,
-  onProgress?: (msg: string) => void,
-): Promise<ArrayBuffer> {
-  const url = `/api/research/arxiv/pdf?id=${encodeURIComponent(cleanId)}`;
-  const hasCacheStorage = typeof caches !== 'undefined';
-
-  if (hasCacheStorage) {
-    try {
-      const cache = await caches.open(ARXIV_PDF_CACHE_NAME);
-      const cachedResp = await cache.match(url);
-      if (cachedResp && cachedResp.ok) {
-        onProgress?.(`命中本地 CacheStorage 缓存，秒开 arXiv:${cleanId}…`);
-        return await cachedResp.arrayBuffer();
-      }
-    } catch {
-      // Ignore CacheStorage access errors (e.g. private browsing)
-    }
+async function cachedPdf(url: string) {
+  try {
+    const cache = await caches.open(ARXIV_PDF_CACHE_NAME);
+    const response = await cache.match(url);
+    return response?.ok ? await response.arrayBuffer() : undefined;
+  } catch {
+    // Cache Storage can be unavailable in private browsing.
+    return undefined;
   }
-
-  onProgress?.(`正在通过边缘代理拉取 arXiv:${cleanId} 真实 PDF 原件…`);
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    throw new Error(`arXiv PDF 拉取失败 (HTTP ${resp.status})`);
-  }
-
-  if (hasCacheStorage) {
-    try {
-      const cache = await caches.open(ARXIV_PDF_CACHE_NAME);
-      await cache.put(url, resp.clone());
-    } catch {
-      // Ignore quota errors
-    }
-  }
-
-  return await resp.arrayBuffer();
 }
 
 export async function fetchAndParseArxivPdf(
@@ -54,25 +27,60 @@ export async function fetchAndParseArxivPdf(
     id?: string;
     title?: string;
     year?: number;
+    signal?: AbortSignal;
+    onParsing?: () => void;
     onProgress?: (msg: string) => void;
   } = {},
 ): Promise<LoadedArxivPdfResult> {
   const cleanId = arxivId.trim();
-  const rawBuf = await fetchArxivPdfBufferWithCache(cleanId, opts.onProgress);
-  if (rawBuf.byteLength < 1024) {
-    throw new Error('返回的 PDF 内容无效或为空');
+  const url = `/api/research/arxiv/pdf?id=${encodeURIComponent(cleanId)}`;
+  const cached = await cachedPdf(url);
+  opts.signal?.throwIfAborted();
+  let rawBuf = cached;
+  if (!rawBuf) {
+    opts.onProgress?.(`正在下载 arXiv:${cleanId} 原件…`);
+    const resp = await fetch(url, { signal: opts.signal });
+    if (!resp.ok) throw new Error(`arXiv PDF 拉取失败 (HTTP ${resp.status})`);
+    rawBuf = await resp.arrayBuffer();
   }
-
-  opts.onProgress?.(
-    `已就绪 ${(rawBuf.byteLength / 1024).toFixed(0)} KB，正在解析 PDF 页面与双栏版式…`,
-  );
-
-  const parsed = await parsePdfInWorker(rawBuf, {
-    label: `arXiv:${cleanId}`,
-    maxPages: 600,
-    enableOcr: false,
-    onProgress: opts.onProgress,
-  });
+  opts.signal?.throwIfAborted();
+  let parsed;
+  try {
+    if (rawBuf.byteLength < 1024) throw new Error('返回的 PDF 内容无效或为空');
+    opts.onParsing?.();
+    opts.onProgress?.(
+      `${cached ? '本地缓存' : '已下载'} ${(rawBuf.byteLength / 1024).toFixed(0)} KB，正在解析 PDF…`,
+    );
+    parsed = await parsePdfInWorker(rawBuf, {
+      label: `arXiv:${cleanId}`,
+      maxPages: 600,
+      enableOcr: false,
+      onProgress: opts.onProgress,
+    });
+  } catch (error) {
+    // Evict broken entries from earlier versions so a manual retry can recover.
+    if (cached && !opts.signal?.aborted && typeof caches !== 'undefined')
+      await caches
+        .open(ARXIV_PDF_CACHE_NAME)
+        .then((cache) => cache.delete(url))
+        .catch(() => {});
+    throw error;
+  }
+  opts.signal?.throwIfAborted();
+  // A 200 from the proxy is not proof of a readable PDF.
+  if (!cached && typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(ARXIV_PDF_CACHE_NAME);
+      if (!opts.signal?.aborted)
+        await cache.put(
+          url,
+          new Response(parsed.storageBuf, { headers: { 'Content-Type': 'application/pdf' } }),
+        );
+    } catch {
+      // Quota errors must not prevent reading the parsed document.
+    }
+  }
+  opts.signal?.throwIfAborted();
 
   const yearMatch = cleanId.match(/^(\d{2})/);
   const derivedYear = yearMatch ? 2000 + Number(yearMatch[1]) : new Date().getFullYear();

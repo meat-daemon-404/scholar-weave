@@ -2,6 +2,8 @@ import { useId, useMemo, useRef, useState } from 'react';
 import { CaseComparison } from './CaseComparison';
 import {
   ArrowRight,
+  RotateCw,
+  X,
   ArrowUpRight,
   BookOpenText,
   ChevronLeft,
@@ -292,12 +294,16 @@ export function ConsistencyPanel({
         ? p.arxivId === check.title
         : p.id === check.id && (!check.digest || check.digest === p.sha256)),
   );
+  const original =
+    check.demo && !paper && upload.original?.id === check.title ? upload.original : undefined;
+  const retry = original?.phase === 'failed' || original?.phase === 'cancelled';
   function navigate(next: number) {
     setIndex(next);
     pick(null);
     setCopied('');
   }
   function open(o: Observation, i: number) {
+    if (upload.importing) return;
     pick(i);
     function target(p: WorkspacePaper) {
       const current = check.demo ? matchPoint(p, o) : o;
@@ -766,7 +772,8 @@ export function ConsistencyPanel({
                   )}
                   <button
                     type="button"
-                    disabled={upload.importing || (!paper && !check.demo)}
+                    disabled={(!original && upload.importing) || (!paper && !check.demo)}
+                    aria-disabled={original && upload.importing ? true : undefined}
                     aria-label={
                       (check.demo && !paper ? '载入原件并定位' : '定位') +
                       recordLabel(o) +
@@ -847,9 +854,28 @@ export function ConsistencyPanel({
             )}
             {group.attribution ? null : check.demo && !paper ? (
               <div className="cons-source">
-                <span>
-                  {upload.importing ? (
-                    upload.busyMsg || '正在载入原件…'
+                <span
+                  role="status"
+                  data-phase={original?.phase}
+                  title={original ? (upload.busyMsg ?? undefined) : undefined}
+                >
+                  {original ? (
+                    original.phase === 'failed' ? (
+                      <>
+                        未载入{original.status ? ' · ' + original.status : ''}
+                        <span>，仍为示例摘录。</span>
+                      </>
+                    ) : original.phase === 'cancelled' ? (
+                      '已取消载入'
+                    ) : original.phase === 'save' ? (
+                      '原件入库中…'
+                    ) : original.phase === 'parse' ? (
+                      '正在解析原件…'
+                    ) : (
+                      '正在下载原件…'
+                    )
+                  ) : upload.importing ? (
+                    '正在导入文献…'
                   ) : (
                     <>
                       点读数载入原件<span>，核对原句与实验条件。</span>
@@ -1085,13 +1111,30 @@ export function ConsistencyPanel({
             <button
               type="button"
               className="cons-fetch"
-              disabled={upload.importing}
+              data-cancel={!!original?.cancel}
+              aria-disabled={upload.importing && !original?.cancel}
               onClick={() => {
-                const record = group.records[fetchIndex];
-                if (record) open(record, fetchIndex);
+                if (original?.cancel) return original.cancel();
+                const i = retry && picked !== null ? picked : fetchIndex;
+                const record = group.records[i];
+                if (record) open(record, i);
               }}
             >
-              {upload.importing ? '载入中…' : '载入原件核对'} <ArrowRight size={14} />
+              {original?.cancel ? (
+                <>
+                  取消载入原件 <X size={14} />
+                </>
+              ) : upload.importing ? (
+                '载入中…'
+              ) : retry ? (
+                <>
+                  重新载入原件 <RotateCw size={14} />
+                </>
+              ) : (
+                <>
+                  载入原件核对 <ArrowRight size={14} />
+                </>
+              )}
             </button>
           )}
           {group && paper && backed && selectedPaperIds.includes(paper.id) && (

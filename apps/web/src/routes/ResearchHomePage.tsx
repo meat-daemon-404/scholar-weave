@@ -38,6 +38,8 @@ export function ResearchHomePage({
   const upload = usePaperImports(chat.setAttachedCsv, () => {
     if (shelf.drawer) shelf.close();
   });
+  const latestCheck = chat.turns.at(-1)?.check;
+  const inReport = latestCheck?.demo && latestCheck.title === upload.original?.id;
   const file = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -66,6 +68,10 @@ export function ResearchHomePage({
     chat.inspect(result);
   }
   function returnToExample() {
+    if (inReport) {
+      if (upload.original?.cancel) upload.original.cancel();
+      else upload.dismiss();
+    }
     scanDestination.current = 'welcome';
     chat.dismissExample?.();
   }
@@ -217,9 +223,9 @@ export function ResearchHomePage({
         aria-label="科研对话区"
         data-empty={empty}
         data-inspecting={
-          !!chat.turns.at(-1)?.check?.explicit &&
+          !!latestCheck?.explicit &&
           !chat.attachedCsv &&
-          !upload.importing &&
+          (!upload.importing || !!inReport) &&
           !chat.streaming
         }
         onDragOver={(e) => {
@@ -313,7 +319,9 @@ export function ResearchHomePage({
                     upload={upload}
                     onNote={onNote}
                     onDismissExample={
-                      chat.dismissExample && !studioTab && !upload.importing
+                      chat.dismissExample &&
+                      !studioTab &&
+                      (!upload.importing || (inReport && upload.original?.cancel))
                         ? returnToExample
                         : undefined
                     }

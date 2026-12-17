@@ -818,6 +818,22 @@
   padding-inline: 13px;
   border-radius: 9px;
 }
+.cons-source [data-phase] {
+  color: var(--accent);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.cons-source [data-phase='failed'] {
+  color: var(--warn);
+}
+.cons-foot .cons-fetch[data-cancel='true'] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.cons-foot .cons-fetch[aria-disabled='true'] {
+  cursor: progress;
+}
 .cons-foot .cons-fetch:hover {
   background: var(--cta-bg);
   filter: brightness(1.1);
