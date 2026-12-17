@@ -149,10 +149,10 @@ function textOrigin(paper: WorkspacePaper, page?: PdfPage) {
   if (!paper.hasBinary)
     return paper.source === 'arxiv' ? 'arXiv 摘要 · 非原件' : '导入文本 · 非原件';
   if (page?.ocrStatus === 'recognized') return 'OCR 识别文本 · 请对照原件';
-  if (page?.ocrStatus === 'failed') return 'OCR 识别失败 · 可在文献与版本中重试';
+  if (page?.ocrStatus === 'failed') return 'OCR 识别失败 · 可在「文献」重试';
   if (page?.ocrStatus === 'pending') return '等待补充识别';
-  if (page?.ocrStatus === 'blank') return '空白页 · 已跳过识别';
-  if (page?.ocrStatus === 'low-quality') return 'OCR 质量较低 · 草稿仅供人工核对';
+  if (page?.ocrStatus === 'blank') return '正文区空白 · 已跳过识别';
+  if (page?.ocrStatus === 'low-quality') return 'OCR 质量较低 · 仅供人工核对';
   if (page?.ocrStatus === 'empty') return 'OCR 未检测到文字';
   return 'PDF 提取文本';
 }
@@ -262,6 +262,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
   const paperTextRef = useRef<HTMLDivElement | null>(null);
   // Browsing the transcription must not move the citation or its PDF highlight.
   const followTranscript = useRef(false);
+  const scanLanding = useRef(false);
   const [lineCursor, setLineCursor] = useState<number | null>(null);
   const selectionController = useRef<AbortController | null>(null);
   const documentController = useRef<AbortController | null>(null);
@@ -302,7 +303,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
     const availablePages = activePaper.pages?.length ? activePaper.pages : coldPages;
     if (availablePages?.length) {
       return availablePages.map((page) =>
-        page.lines.length
+        page.lines.length || !page.text.trim()
           ? page
           : {
               ...page,
@@ -335,7 +336,15 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
     [refIndex],
   );
   const currentPageObj = activePages.find((page) => page.num === currentPage);
-  const availableTextPages = activePages.filter((page) => page.text.trim()).length;
+  // OCR may supply a translation transcript, but scanConsistency skips it.
+  const { availableTextPages, nativePages } = useMemo(() => {
+    const readable = activePages.filter((page) => page.text.trim());
+    return {
+      availableTextPages: readable.length,
+      nativePages: readable.filter((page) => !page.ocrStatus).length,
+    };
+  }, [activePages]);
+  const hasTranscript = currentPageObj?.lines.some((line) => line.str.trim());
   const completed = Object.keys(translations).length;
 
   const targetChunks = useMemo(
@@ -370,6 +379,8 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
     queueMicrotask(() => {
       if (cancelled) return;
       const { anchorLine, snippet, page } = activeCitationTarget;
+      scanLanding.current =
+        !snippet.trim() && activePages.some((p) => p.num === page && p.ocrStatus);
       const contextual =
         anchorLine && literalSpan(anchorLine, snippet)
           ? locateLine(activePages, anchorLine, page)
@@ -437,6 +448,15 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
     } else element?.scrollIntoView?.({ block: 'center' });
   }, [domId, scrollTarget, viewMode]);
 
+  // A scan card points to a page, not an inferred text match. Bring its
+  // status and original into view once, without marking a line as evidence.
+  useLayoutEffect(() => {
+    if (!scanLanding.current || activeCitationTarget || viewMode !== 'document') return;
+    scanLanding.current = false;
+    evidenceRef.current?.focus({ preventScroll: true });
+    evidenceRef.current?.scrollIntoView?.({ block: 'start' });
+  }, [activeCitationTarget, viewMode]);
+
   useLayoutEffect(() => {
     setLineCursor(null);
     const region = evidenceRef.current;
@@ -446,7 +466,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
       // The transcript reuses its scroll container across PDF pages.
       if (lines) lines.scrollTop = 0;
       if (followTranscript.current) {
-        // The previous row may be reused offscreen or absent on a shorter page.
+        // Page turns can remove a focused OCR draft, or reuse an offscreen row.
         followTranscript.current = false;
         const entry = lines?.querySelector<HTMLButtonElement>('.reader-line button') ?? region;
         entry.focus({ preventScroll: true });
@@ -555,7 +575,8 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
       const next = currentPage + offset;
       if (next < 1 || next > pageCount) return;
       followTranscript.current =
-        event.target instanceof Element && event.target.matches('.reader-line button');
+        event.target instanceof Element &&
+        !!event.target.closest('.reader-line button, .reader-ocr-draft');
       setCurrentPage(next);
       setChosenChapter('');
       setEvidence(null);
@@ -975,7 +996,11 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
           if (result) onScan(result);
         }}
       >
-        {pdfProblem ? '核对文本' : '核对全文'} · {activePaper.pageCount} 页
+        {!nativePages
+          ? '检测范围'
+          : nativePages < activePaper.pageCount
+            ? '核对原生页 · ' + nativePages + '/' + activePaper.pageCount
+            : (pdfProblem ? '核对文本' : '核对全文') + ' · ' + activePaper.pageCount + ' 页'}
       </button>
     ) : null;
   const pageControls = (
@@ -1256,11 +1281,15 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
               正在加载文献原文…
             </p>
           )}
-          {!loadingPages && !availableTextPages && (
-            <p role="status" className="m-0 text-xs text-ink-2">
-              {pdfProblem ? '没有可用的提取文本。' : '未找到可读文本。可查看 PDF 原件或重新解析。'}
-            </p>
-          )}
+          {!loadingPages &&
+            !availableTextPages &&
+            (viewMode === 'bilingual' || !currentPageObj?.ocrStatus) && (
+              <p role="status" className="m-0 text-xs text-ink-2">
+                {pdfProblem
+                  ? '没有可用的提取文本。'
+                  : '未找到可读文本。可查看 PDF 原件或重新解析。'}
+              </p>
+            )}
           {viewMode === 'bilingual' ? (
             <>
               <div className="reader-translate flex flex-wrap items-center gap-2">
@@ -1521,6 +1550,8 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
               {(evidence || currentPageObj || activePaper.hasBinary) && (
                 <div
                   className="reader-context reading-page"
+                  data-scan={currentPageObj?.ocrStatus}
+                  aria-describedby={currentPageObj?.ocrStatus ? domId + '-source' : undefined}
                   ref={evidenceRef}
                   role="region"
                   aria-label={evidence ? '引用上下文' : '逐行文本'}
@@ -1542,7 +1573,9 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                     <strong className={activePaper.hasBinary ? 'sr-only' : undefined}>
                       {isDemo ? activePaper.title.replace(/^示例节选 · /, '') : activePaper.title}
                     </strong>
-                    <span>{textOrigin(activePaper, currentPageObj)}</span>
+                    <span role={currentPageObj?.ocrStatus ? 'status' : undefined}>
+                      {textOrigin(activePaper, currentPageObj)}
+                    </span>
                     {evidence && (
                       <span className="reader-position">
                         {readingLabel(currentPage)}
@@ -1561,9 +1594,15 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                     <PdfRecovery paper={activePaper} problem={pdfProblem} retry={retryOriginal} />
                   )}
                   {currentPageObj?.ocrStatus === 'low-quality' && currentPageObj.ocrDraft && (
-                    <details className="reader-ocr-draft">
-                      <summary>查看低质量 OCR 草稿 · 未纳入检索</summary>
-                      <p>{currentPageObj.ocrDraft}</p>
+                    <details key={'draft-' + currentPage} className="reader-ocr-draft">
+                      <summary>识别草稿 · 未纳入检索或自动对照</summary>
+                      <p
+                        tabIndex={0}
+                        role="region"
+                        aria-label={'第 ' + currentPage + ' 页识别草稿'}
+                      >
+                        {currentPageObj.ocrDraft}
+                      </p>
                     </details>
                   )}
                   {evidence && !highlightedLine && (
@@ -1595,7 +1634,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                       controls={pdfControls}
                     />
                   )}
-                  {currentPageObj && (
+                  {currentPageObj && hasTranscript && (
                     <div
                       ref={paperTextRef}
                       className="reader-lines"
