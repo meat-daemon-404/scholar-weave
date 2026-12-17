@@ -76,7 +76,7 @@ function embeddedSvg(svg: string) {
 
 type AttachedCsv = { name: string; content: string };
 type ExportStatus = {
-  kind: 'pending' | 'success' | 'error' | 'csv-error';
+  kind: 'pending' | 'success' | 'error';
   message: string;
   svg: string;
 };
@@ -218,6 +218,21 @@ export function CopilotVizPage({
   const [localCsv, setLocalCsv] = useState<AttachedCsv | null>(null);
   const csvSource = attachedCsv === undefined ? localCsv : attachedCsv;
   const csv = csvSource?.content ?? EXAMPLE_CSV;
+  const csvInput = useRef<HTMLInputElement>(null);
+  const csvRead = useRef(0);
+  const [csvNotice, setCsvNotice] = useState<{
+    file: string;
+    source: AttachedCsv | null;
+    error?: string;
+  } | null>(null);
+  // A late read must not replace a newer attachment, a manual edit or a different workspace.
+  useLayoutEffect(
+    () => () => {
+      csvRead.current++;
+    },
+    [csvSource],
+  );
+  if (csvNotice && csvNotice.source !== csvSource) setCsvNotice(null);
   const [mermaidFlow, setMermaidFlow] = useState(DEFAULT_MERMAID_FLOW);
   const [theme, setTheme] = useState<FigureTheme>('nature');
   const [chartKind, setChartKind] = useState<ChartKind>('bar');
@@ -446,6 +461,8 @@ export function CopilotVizPage({
   }
 
   function changeCsv(value: AttachedCsv | null) {
+    csvRead.current++;
+    setCsvNotice(null);
     setExportStatus(null);
     if (!value) {
       setYCol('');
@@ -552,20 +569,27 @@ export function CopilotVizPage({
 
   async function handleCsvUpload(file: File | undefined) {
     if (!file) return;
+    const id = ++csvRead.current;
+    const notice = { file: file.name, source: csvSource };
+    setExportStatus(null);
+    setCsvNotice(notice);
+    let text: string;
     try {
-      const text = await file.text();
-      if (!text.trim()) {
-        setExportStatus({ kind: 'csv-error', svg: activeSvg, message: 'CSV 文件为空。' });
-        return;
-      }
-      changeCsv({ name: file.name, content: text });
-      setYCol('');
-      setXCol('');
-      setDirection(undefined);
-      setEditing(false);
+      text = await file.text();
     } catch {
-      setExportStatus({ kind: 'csv-error', svg: activeSvg, message: '无法读取 CSV 文件。' });
+      if (id === csvRead.current) setCsvNotice({ ...notice, error: '无法读取 CSV 文件。' });
+      return;
     }
+    if (id !== csvRead.current) return;
+    if (!text.trim()) {
+      setCsvNotice({ ...notice, error: 'CSV 文件为空。' });
+      return;
+    }
+    changeCsv({ name: file.name, content: text });
+    setYCol('');
+    setXCol('');
+    setDirection(undefined);
+    setEditing(false);
   }
 
   function canAssociate(number: number, paper: WorkspacePaper) {
@@ -1090,6 +1114,21 @@ export function CopilotVizPage({
       ) : (
         <>
           <div className="viz-exports">
+            {isChart && csvNotice && (
+              <div className="viz-retained">
+                <span>仍用</span>
+                <strong title={csvSource?.name}>{csvSource?.name ?? '演示数据'}</strong>
+                <button
+                  type="button"
+                  onClick={() => {
+                    csvInput.current?.focus({ preventScroll: true });
+                    csvInput.current?.closest('.viz-source')?.scrollIntoView({ block: 'center' });
+                  }}
+                >
+                  回到导入 ↑
+                </button>
+              </div>
+            )}
             <button
               type="button"
               disabled={!svgAvailable}
@@ -1126,7 +1165,7 @@ export function CopilotVizPage({
               导出 3× PNG
             </button>
             <span role="status" data-kind={exportStatus?.kind}>
-              {exportStatus?.kind !== 'csv-error' && exportStatus?.message}
+              {exportStatus?.message}
             </span>
           </div>
 
@@ -1178,6 +1217,8 @@ export function CopilotVizPage({
                     <FileUp size={15} />
                     导入 CSV
                     <input
+                      ref={csvInput}
+                      aria-describedby={csvNotice ? 'viz-csv-notice' : undefined}
                       type="file"
                       accept=".csv,.tsv,text/csv"
                       className="sr-only"
@@ -1217,9 +1258,23 @@ export function CopilotVizPage({
               </button>
             </div>
 
-            {isChart && exportStatus?.kind === 'csv-error' && (
-              <div className="viz-import-error" role="alert">
-                <strong>{exportStatus.message}</strong> 仍显示原数据，请重新选择文件。
+            {isChart && csvNotice && (
+              <div className="viz-import-notice" data-error={!!csvNotice.error}>
+                <div id="viz-csv-notice" role={csvNotice.error ? 'alert' : 'status'}>
+                  <strong>{csvNotice.error ?? '正在读取 CSV…'}</strong>
+                  <span title={csvNotice.file}>{csvNotice.file}</span>
+                  <small>仍显示{csvSource ? '原数据' : '演示数据'}，导出和插图使用当前图表。</small>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    csvInput.current?.focus({ preventScroll: true });
+                    csvInput.current?.click();
+                  }}
+                  aria-label="重新选择 CSV"
+                >
+                  重选
+                </button>
               </div>
             )}
             {isChart && tableOpen && (

@@ -406,13 +406,11 @@ test('short landscape keeps the chart, selected reading and export actions toget
     await expect(button(page, '插入草稿')).toBeInViewport({ ratio: 0.99 });
   };
   await within();
-  await page
-    .getByLabel('导入 CSV', { exact: true })
-    .setInputFiles({
-      name: 'results.csv',
-      mimeType: 'text/csv',
-      buffer: Buffer.from('Method,Latency_ms\nOrchid,11\nFern,35\nPine,17'),
-    });
+  await page.getByLabel('导入 CSV', { exact: true }).setInputFiles({
+    name: 'results.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('Method,Latency_ms\nOrchid,11\nFern,35\nPine,17'),
+  });
   await expect(plot).toContainText('Fern');
   await expect(point).toBeInViewport({ ratio: 0.99 });
   await point.selectOption('1');
@@ -431,4 +429,91 @@ test('short landscape keeps the chart, selected reading and export actions toget
   await within();
   await expect(point).toHaveValue('1');
   await expect(point).toBeInViewport({ ratio: 0.99 });
+});
+
+test('reselecting a CSV keeps the old reading labelled until the newest file wins', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 568, height: 320 } : { width: 1366, height: 768 });
+  const data = (name: string, method: string) => ({
+    name,
+    mimeType: 'text/csv',
+    buffer: Buffer.from(method ? 'Method,Latency_ms\n' + method + ',11\nFern,35' : ' '),
+  });
+  const input = page.getByLabel('导入 CSV', { exact: true });
+  const plot = page.getByRole('img', { name: '图表预览' });
+  const select = page.getByLabel('查看柱形图数据点');
+  const retry = button(page, '重新选择 CSV');
+  const alert = page.getByRole('alert').filter({ hasText: 'CSV 文件为空' });
+  await input.setInputFiles(data('baseline.csv', 'Orchid'));
+  await expect(plot).toContainText('Orchid');
+  await select.selectOption('1');
+  await input.setInputFiles(data('blank.csv', ''));
+  await expect(alert).toContainText('blank.csv');
+  await expect(alert).toContainText('仍显示原数据');
+  await expect(retry).toBeInViewport({ ratio: 0.99 });
+  await expect(select).toBeInViewport({ ratio: 0.99 });
+  await expect(select).toHaveValue('1');
+  const download = page.waitForEvent('download');
+  await button(page, '下载 SVG').click();
+  await (await download).delete();
+  await expect(alert).toBeVisible();
+  await page.evaluate(() => {
+    const read = File.prototype.text;
+    File.prototype.text = function (this: File) {
+      if (this.name !== 'slow.csv') return read.call(this);
+      return new Promise<string>((resolve) => {
+        window.addEventListener('release-csv', () => resolve('Method,Latency_ms\nStale,42'), {
+          once: true,
+        });
+      });
+    };
+  });
+  async function reselect(name: string, method: string) {
+    const chooser = page.waitForEvent('filechooser');
+    await retry.press('Enter');
+    await (await chooser).setFiles(data(name, method));
+  }
+  await reselect('slow.csv', 'Stale');
+  await expect(page.getByRole('status').filter({ hasText: '正在读取 CSV' })).toContainText(
+    'slow.csv',
+  );
+  await expect(input).toBeFocused();
+  await reselect('retry.csv', 'Fresh');
+  await expect(plot).toContainText('Fresh');
+  await page.evaluate(() => window.dispatchEvent(new Event('release-csv')));
+  await expect(plot).toContainText('Fresh');
+  await expect(plot).not.toContainText('Stale');
+  await expect(retry).toHaveCount(0);
+  await expect(select).toBeInViewport({ ratio: 0.99 });
+});
+
+test('phone exports identify the retained data and lead back to retry after a rejected file', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const input = page.getByLabel('导入 CSV', { exact: true });
+  await input.setInputFiles({
+    name: 'run.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from('Group,Score\nA,17\nB,32'),
+  });
+  await expect(page.getByLabel('查看柱形图数据点')).toBeVisible();
+  await input.setInputFiles({ name: 'empty.csv', mimeType: 'text/csv', buffer: Buffer.alloc(0) });
+  const back = button(page, '回到导入 ↑');
+  await expect(page.getByRole('alert').filter({ hasText: 'empty.csv' })).toBeInViewport({
+    ratio: 0.99,
+  });
+  const download = page.waitForEvent('download');
+  await button(page, '下载 SVG').click();
+  await (await download).delete();
+  await expect(back).toBeInViewport({ ratio: 0.99 });
+  await expect(page.locator('.viz-retained').getByText('run.csv')).toBeVisible();
+  await back.press('Enter');
+  await expect(input).toBeFocused();
+  await expect(button(page, '重新选择 CSV')).toBeInViewport({ ratio: 0.99 });
+  await expect(page.getByRole('alert').filter({ hasText: 'empty.csv' })).toBeInViewport({
+    ratio: 0.99,
+  });
 });
