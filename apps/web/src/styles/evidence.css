@@ -435,9 +435,36 @@
   inset: 0;
   border-radius: var(--r-md);
 }
-.research-turn .extract-measure {
+/* Keep independent actions above the card-wide reader link. Leave room
+   for the sticky picker when tabbing back from the next excerpt. */
+.research-turn .extract :is(.extract-measure, .note-link) {
   position: relative;
   z-index: 1;
+  scroll-margin-block: 52px 6px;
+}
+.research-turn .extract .note-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  min-height: 36px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+}
+.research-turn .extract .note-link:is(:hover, :focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+@media (orientation: landscape) and (max-height: 480px) {
+  .research-turn .extracts .extract {
+    padding-block: 9px;
+    scroll-margin-top: 50px;
+  }
+  .research-turn .extracts .extract .extract-text {
+    padding-top: 5px;
+    line-height: 1.55;
+  }
+}
+.research-turn .extract-measure {
   display: inline;
   max-width: 100%;
   vertical-align: baseline;

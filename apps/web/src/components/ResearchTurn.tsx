@@ -2,6 +2,7 @@ import { memo, useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   BookOpenText,
+  FilePenLine,
   ListChecks,
   ListFilter,
   ChevronDown,
@@ -504,11 +505,12 @@ export const ResearchTurn = memo(function ResearchTurn({
                         onClick={() =>
                           onNote({
                             paperId: source.paperId,
+                            digest: source.digest,
                             text: '第 ' + source.page + ' 页 · ' + text.trim(),
                           })
                         }
                       >
-                        带出处插入草稿
+                        <FilePenLine size={14} aria-hidden /> 带出处插入草稿
                       </button>
                     )}
                   </div>

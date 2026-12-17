@@ -442,11 +442,57 @@ test('an archived excerpt cannot open the same-title replacement or lose its num
   await expect(current.locator('mark')).toContainText('73');
   await page.keyboard.press('Escape');
   await expect(number).toBeFocused();
+  async function visibleEvidence(index: number, value: string) {
+    const excerpt = page.locator('.extract').nth(index);
+    const title = excerpt.locator('.extract-meta');
+    const measure = excerpt.locator('.extract-measure').filter({ hasText: value }).first();
+    await expect(title).toBeInViewport({ ratio: 1 });
+    await expect(measure).toBeInViewport({ ratio: 1 });
+    const picker = await page.locator('.extract-count').boundingBox();
+    expect((await title.boundingBox())!.y).toBeGreaterThanOrEqual(picker!.y + picker!.height);
+    await expect(button('发送')).toBeInViewport({ ratio: 1 });
+  }
+  await visibleEvidence(0, '73');
   await expect(first).toContainText(id);
   await expect(button('已选 1 篇文献')).toBeVisible();
   await expect(prompt).toHaveValue('保留这条未发送的问题');
   await expect(page.locator('.extract .note-link')).toHaveCount(2);
   await second.press('Enter');
   await expect(current).toContainText('72%');
+  await page.keyboard.press('Escape');
+  await expect(second).toBeFocused();
+  await visibleEvidence(1, '72');
+  const draft = '保留未发送的多行问题，检查当前选中数字。'.repeat(6);
+  await prompt.fill(draft);
+  await number.press('Enter');
+  await expect(current).toContainText('73%');
+  await page.keyboard.press('Escape');
+  await expect(number).toBeFocused();
+  await visibleEvidence(0, '73');
+  await expect(prompt).toHaveValue(draft);
+  expect(requests).toEqual([]);
+});
+
+test('the excerpt draft button accepts a pointer independently of its reader link', async ({
+  page,
+  isMobile,
+}) => {
+  const { hash, requests } = await revisionPair(page, isMobile);
+  const prompt = page.getByLabel('输入科研目标或问题');
+  await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
+  await prompt.fill('Results Model A accuracy');
+  await prompt.press('Enter');
+  const insert = page.locator('.extract').first().getByRole('button', { name: '带出处插入草稿' });
+  await insert.scrollIntoViewIfNeeded();
+  if (isMobile) await insert.tap();
+  else await insert.click();
+  const draft = page.getByLabel('学术草稿', { exact: true });
+  await expect(draft).toBeVisible();
+  const value = await draft.inputValue();
+  expect(value).toContain('第 2 页');
+  expect(value).toContain('Model A accuracy was 73%.');
+  expect(value).toContain('PDF SHA-256: ' + hash);
+  expect(value).not.toContain('72%');
+  await expect(page.getByLabel('切换阅读文献')).toHaveCount(0);
   expect(requests).toEqual([]);
 });

@@ -541,14 +541,14 @@
 .cons-report:hover {
   box-shadow: 0 0 0 1px var(--accent) inset;
 }
-/* In a short report viewport keep the question and actions on one line.
+/* On short report and excerpt screens keep the question and actions on one line.
    One PDF notice can span both columns. Batches and attachments stay stacked. */
 @media (orientation: landscape) and (max-height: 480px) {
   @container (min-width: 510px) {
-    .chat-pane[data-inspecting='true'] .chat-footer {
+    .chat-pane:is([data-inspecting='true'], [data-excerpts='true']) .chat-footer {
       padding-block: 3px max(4px, env(safe-area-inset-bottom));
     }
-    .chat-pane[data-inspecting='true']
+    .chat-pane:is([data-inspecting='true'], [data-excerpts='true'])
       .chat-footer
       .composer:has(
         > textarea:first-child,
@@ -599,6 +599,10 @@
           display: none;
         }
       }
+    }
+    /* Keep long, editable follow-ups scrollable without covering the cited line. */
+    .chat-pane[data-excerpts='true'] .chat-footer .composer:has(> textarea:first-child) textarea {
+      max-height: 3em;
     }
     .chat-pane[data-inspecting='true'] .chat-content:has(.consistency[data-explicit='true']) {
       padding-top: 0;

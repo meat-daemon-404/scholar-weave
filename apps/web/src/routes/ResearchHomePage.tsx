@@ -232,6 +232,31 @@ export function ResearchHomePage({
             pane.scrollTop += box.bottom - region.bottom + 10;
           return;
         }
+        // A tall excerpt extends below the editor. Reserve the sticky picker,
+        // then fit the source and the requested line, or just the line.
+        if (!studioTab && card.matches('.extract')) {
+          const picker = card.closest('.extracts')?.querySelector('.extract-count');
+          const top = region.top + (picker?.getBoundingClientRect().height ?? 0) + 5;
+          const bottom = region.bottom - 5;
+          const focus = origin.getBoundingClientRect();
+          const proof = origin.matches('.extract-meta')
+            ? card.querySelector('.extract-measure')?.getBoundingClientRect()
+            : undefined;
+          const start =
+            card.querySelector('.extract-meta')?.getBoundingClientRect().top ?? focus.top;
+          const end = proof?.bottom ?? focus.bottom;
+          const room = bottom - top;
+          if (end - start > room) {
+            // A distant value may be several paragraphs below its source.
+            if (focus.top < top || focus.bottom > bottom)
+              pane.scrollTop += focus.top - top - Math.max(0, (room - focus.height) / 2);
+          } else {
+            const from = end - box.top <= room ? box.top : start;
+            if (from < top) pane.scrollTop += from - top;
+            else if (end > bottom) pane.scrollTop += end - bottom;
+          }
+          return;
+        }
       }
       origin.scrollIntoView?.({ block: 'nearest' });
     }
@@ -286,6 +311,12 @@ export function ResearchHomePage({
         className="chat-pane"
         aria-label="科研对话区"
         data-empty={empty}
+        data-excerpts={
+          !!chat.turns.at(-1)?.excerpts?.length &&
+          !chat.attachedCsv &&
+          !upload.importing &&
+          !chat.streaming
+        }
         data-inspecting={
           !!latestCheck?.explicit &&
           !chat.attachedCsv &&
