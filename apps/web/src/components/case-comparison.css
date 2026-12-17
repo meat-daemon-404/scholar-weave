@@ -1,33 +1,38 @@
 .case-explore {
-  position: absolute;
-  right: 6%;
-  bottom: 7%;
-  pointer-events: auto;
+  justify-self: start;
+  align-self: center;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  min-height: 38px;
-  padding: 0 14px;
-  color: #d2f6ff;
-  background: #091e48df;
-  border: 1px solid #8cdfff73;
-  border-radius: 99px;
-  font-size: 13px;
-  font-weight: 600;
-  box-shadow: 0 3px 18px #07143477;
+  gap: 6px;
+  min-height: 40px;
+  padding-inline: 10px;
+  color: #c4eeff;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 580;
+  white-space: nowrap;
 }
 .case-explore:hover {
-  background: #193d72;
-  border-color: #9deaff;
+  color: #fff;
+  background: #ffffff17;
 }
-@container (max-width:680px) {
+@container (max-width: 960px) {
   .case-explore {
-    right: 0;
-    bottom: 0;
+    font-size: 13px;
+    padding-inline: 6px;
+  }
+}
+@container (max-width: 680px) {
+  .case-explore {
+    grid-area: 2 / 2;
+    align-self: end;
+    justify-self: center;
     font-size: 12px;
-    gap: 4px;
-    padding: 0 9px;
-    min-height: 34px;
+    min-height: 38px;
+    padding-inline: 10px;
+    border: 1px solid #8cdfff66;
+    background: #091e4866;
+    border-radius: 99px;
   }
 }
 .case-lab {

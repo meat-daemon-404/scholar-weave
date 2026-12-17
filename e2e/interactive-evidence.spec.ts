@@ -39,6 +39,30 @@ test('the front page follows the selected evidence and opens its exact passage',
   await expect(panel.locator('.cons-excerpt mark')).toHaveText(['41.8', '41.8', '41.0']);
 });
 
+test('cover keeps the version lab separate from the readings and first action', async ({
+  page,
+  isMobile,
+}) => {
+  await page.goto('/');
+  const open = button(page, '版本与反例');
+  for (const width of isMobile ? [320, 390, 680] : [681, 768, 1024, 1366]) {
+    await page.setViewportSize({ width, height: width === 320 ? 640 : 768 });
+    await expect(open).toBeInViewport({ ratio: 1 });
+    const controls = page.locator('.case-study button');
+    await expect(controls).toHaveCount(3);
+    for (const control of await controls.all()) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      await control.click({ trial: true });
+    }
+    await expect(page.locator('.case-values strong')).toHaveText(['41.8', '41.0']);
+    if (width === 320 || width === 390) await expect(page.locator('.proof-origin')).toBeVisible();
+  }
+  await open.press('Enter');
+  await expect(page.getByRole('dialog', { name: '证据对照室' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(open).toBeFocused();
+});
+
 test('compare excerpts and inspect the actual counterexample without changing workspace or sending data', async ({
   page,
   isMobile,

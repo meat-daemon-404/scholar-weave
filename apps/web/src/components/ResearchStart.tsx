@@ -254,7 +254,6 @@ export function Welcome({
                       </div>
                     )}
                   </div>
-                  {showSources && <CaseComparison group={showSources} />}
                 </div>
                 <div className="case-actions">
                   {showSources ? (
@@ -287,6 +286,7 @@ export function Welcome({
                     导入我的论文
                   </button>
                 </div>
+                {showSources && <CaseComparison group={showSources} />}
               </div>
             )}
             <figcaption className="proof-strip">
@@ -333,7 +333,9 @@ export function Welcome({
                 lang={showSources ? 'zh-CN' : 'en'}
                 className={showSources ? 'proof-locations' : undefined}
               >
-                <span>{showSources ? '摘要' : example.quote[0]}</span>
+                <span className={showSources ? 'proof-origin' : undefined}>
+                  {showSources ? '摘要' : example.quote[0]}
+                </span>
                 <button
                   type="button"
                   className="cover-quote-link"

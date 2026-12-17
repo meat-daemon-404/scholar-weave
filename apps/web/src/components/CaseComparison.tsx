@@ -249,14 +249,15 @@ export function CaseComparison({
         type="button"
         className={fromReport ? 'cons-versions' : 'case-explore'}
         aria-haspopup="dialog"
+        title={fromReport ? undefined : '对照 v1 与 v7，或试验分辨率与方法反例'}
         onClick={() => {
           setExample('version');
           modal.current?.showModal();
         }}
       >
         <GitCompare size={15} aria-hidden />
-        {fromReport ? '对照 v1 与 v7' : '切换案例'}
-        <ArrowRight size={14} aria-hidden />
+        {fromReport ? '对照 v1 与 v7' : '版本与反例'}
+        {fromReport && <ArrowRight size={14} aria-hidden />}
       </button>
       {createPortal(
         <dialog

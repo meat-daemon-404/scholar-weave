@@ -584,11 +584,14 @@
   position: relative;
   isolation: isolate;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   align-content: center;
   padding: clamp(24px, 3.8dvh, 46px) clamp(24px, 3.8cqi, 46px);
   min-height: clamp(236px, 33dvh, 332px);
-  gap: clamp(17px, 3dvh, 32px);
+  gap: clamp(17px, 3dvh, 32px) 12px;
+}
+.case-intro {
+  grid-column: 1 / -1;
 }
 .case-source,
 .case-actions,
@@ -630,7 +633,7 @@
   line-height: 1.6;
 }
 .case-actions {
-  gap: 22px;
+  gap: 16px;
 }
 .case-actions button {
   min-height: 44px;
@@ -805,6 +808,26 @@
     display: none;
   }
 }
+@container (681px <= width <= 960px) {
+  .case-study {
+    column-gap: 4px;
+  }
+  .case-actions {
+    gap: 6px;
+  }
+  .case-actions button {
+    gap: 5px;
+    font-size: 13px;
+    padding-inline: 8px;
+    white-space: nowrap;
+  }
+  .case-actions .cover-link {
+    padding-inline: 10px;
+  }
+  .case-spread {
+    left: max(51%, 375px);
+  }
+}
 @container (max-width:753px) {
   .proof-strip .cover-points button[aria-pressed='false'] {
     display: none;
@@ -825,6 +848,7 @@
     padding-block: 14px;
   }
   .case-study {
+    grid-template-columns: 1fr 1fr;
     padding: 18px clamp(16px, 5cqi, 26px);
     min-height: 0;
     gap: 12px;
@@ -846,9 +870,10 @@
     max-width: none;
   }
   .case-spread {
+    grid-area: 2 / 1 / 3 / -1;
     position: relative;
     inset: auto;
-    min-height: clamp(90px, 26cqi, 123px);
+    min-height: clamp(110px, 30cqi, 146px);
     overflow: visible;
   }
   .case-spread .evidence-sky {
@@ -856,6 +881,11 @@
     width: 65%;
     height: 150%;
     mask-image: linear-gradient(90deg, transparent, #000 19%, #000 91%, transparent);
+  }
+  /* Reserve the right-hand caption below the book, even on a 320px phone. */
+  .case-spread:has(.case-values[data-solo='false']) .evidence-sky {
+    inset: -16% max(-6%, -13px) auto auto;
+    height: calc(116% - 34px);
   }
   .case-values {
     inset: 0 51% 0 0;
@@ -877,6 +907,7 @@
     font-size: clamp(26px, 8.1cqi, 37px);
   }
   .case-actions {
+    grid-column: 1 / -1;
     gap: 14px;
   }
   .case-actions .cover-link {
@@ -935,6 +966,11 @@
     font-size: 11px;
   }
 }
+@container (348px < width <= 415px) {
+  .research-cover[data-compact='false'] .proof-actions .cover-original svg {
+    display: none;
+  }
+}
 @container (max-width:348px) {
   .case-source {
     font-size: 11px;
@@ -944,8 +980,7 @@
     margin-left: 0;
     padding-left: 5px;
   }
-  .case-source svg,
-  .proof-actions .cover-original svg {
+  .case-source svg {
     display: none;
   }
   .proof-strip {
@@ -995,9 +1030,19 @@
   }
 }
 
+.research-cover[data-compact='false'] .proof-locations {
+  container: proof / inline-size;
+}
 .proof-strip .proof-locations {
   font: inherit;
   font-variant-numeric: tabular-nums;
+}
+/* Keep the excerpt attributed when the live reading column can fit it,
+   including the two-row phone layout. */
+@container proof (min-width: 102px) {
+  .proof-strip .proof-locations .proof-origin {
+    display: inline;
+  }
 }
 .proof-locations span:not(:first-child) {
   margin-inline-start: 12px;
