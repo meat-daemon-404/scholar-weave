@@ -75,3 +75,33 @@ test('dark keyboard review exposes both readings and returns to the disclosure w
   await expect(row).toBeInViewport({ ratio: 0.99 });
   await expect(panel).toContainText('不直接计算差值');
 });
+
+test('landscape J12 shows both resolutions alongside their original readings', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 568, height: 320 } : { width: 640, height: 360 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.route('**/api/research/agent/**', (r) => r.abort());
+  await page.goto('/');
+  const chosen = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '导入我的论文' }).click();
+  await (await chosen).setFiles(resolve('examples/J12.pdf'));
+  await page.locator('.scan-launch[data-demo=false]').click();
+  const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
+  await expect(panel.getByRole('heading', { name: '实验条件不同' })).toBeInViewport({ ratio: 1 });
+  await expect(panel.locator('.cons-verdict')).toContainText('不直接计算差值');
+  const conditions = panel.locator('.cons-grid .cons-split');
+  await expect(conditions).toHaveCount(2);
+  const values = panel.locator('.cons-grid strong');
+  await expect(values).toHaveText(['81.2%', '84.5%']);
+  for (const item of [
+    panel.locator('.cons-verdict'),
+    ...(await conditions.all()),
+    ...(await values.all()),
+    page.locator('.composer-note'),
+  ])
+    await expect(item).toBeInViewport({ ratio: 1 });
+});

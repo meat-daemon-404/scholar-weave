@@ -437,6 +437,27 @@ export function ConsistencyPanel({
     requestAnimationFrame(() => {
       const picker = groupPicker.current;
       picker?.focus({ preventScroll: true });
+      const report = picker?.closest('.consistency');
+      const pane = report?.closest('.chat-scroll');
+      // Keep the directory available for the next lookup when the entire
+      // pair fits. Taller groups still land directly at the selected metric.
+      if (
+        report &&
+        pane &&
+        matchMedia('(orientation: landscape) and (max-height: 480px)').matches
+      ) {
+        const pair = report.querySelectorAll('.cons-grid[data-count="2"] strong');
+        const top = report.getBoundingClientRect().top;
+        if (
+          pair.length === 2 &&
+          Array.from(pair).every(
+            (n) => n.getBoundingClientRect().bottom - top + 8 <= pane.clientHeight,
+          )
+        ) {
+          report.scrollIntoView({ block: 'start' });
+          return;
+        }
+      }
       picker?.closest('.cons-result')?.scrollIntoView({ block: 'start' });
     });
   }

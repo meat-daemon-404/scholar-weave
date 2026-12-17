@@ -228,6 +228,7 @@ test(
     const editor = page.getByRole('textbox', { name: '输入科研目标或问题' });
     const checkPair = async (expected: string[]) => {
       await expect(values).toHaveText(expected);
+      await expect(panel.getByRole('button', { name: '查找对照组' })).toBeInViewport({ ratio: 1 });
       for (const reading of await values.all()) await expect(reading).toBeInViewport({ ratio: 1 });
       await expect(panel.getByLabel('跳至指定对照组')).toBeInViewport({ ratio: 1 });
       await expect(editor).toBeInViewport({ ratio: 1 });
