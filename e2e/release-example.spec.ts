@@ -32,3 +32,46 @@ test('the distributed J12 PDF distinguishes resolution changes without calling a
   await expect(sheet).toContainText('84.5%');
   expect(outbound).toEqual([]);
 });
+
+test('dark keyboard review exposes both readings and returns to the disclosure without losing the report', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1280, height: 720 });
+  await page.addInitScript(() => localStorage.setItem('sw_theme_mode', 'dark'));
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  const file = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '导入我的论文' }).press('Enter');
+  await (await file).setFiles(resolve('examples/J12.pdf'));
+  await page.locator('.scan-launch[data-demo=false]').press('Enter');
+  const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
+  const detail = panel.locator('summary').filter({ hasText: '核对分辨率' });
+  await detail.press('Enter');
+  const table = panel.getByRole('region', { name: '实验条件逐项对照' });
+  const row = table.getByRole('row', { name: /分辨率.*224 × 224.*384 × 384/ });
+  await expect(row).toBeInViewport({ ratio: 0.99 });
+  const readings = table.locator('thead b');
+  await expect(readings).toHaveText(['81.2%', '84.5%']);
+  const [first, second] = await readings.evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().top),
+  );
+  expect(first).toBe(second);
+  await page.keyboard.press('Tab');
+  await expect(table).toBeFocused();
+  await table.press('End');
+  await table.press('Escape');
+  await expect(table).toBeHidden();
+  await expect(detail).toBeFocused();
+  await expect(detail).toBeInViewport({ ratio: 1 });
+  await expect(detail).toHaveCSS('outline-width', '2px');
+  expect(await detail.evaluate((e) => getComputedStyle(e).outlineColor)).toEqual(
+    await detail.evaluate((e) => getComputedStyle(e).color),
+  );
+  await detail.press('Space');
+  await expect(row).toBeInViewport({ ratio: 0.99 });
+  await expect(panel).toContainText('不直接计算差值');
+});

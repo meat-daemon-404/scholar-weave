@@ -994,7 +994,9 @@
   scrollbar-width: thin;
 }
 .consistency .cons-grid button:focus-visible {
-  outline-offset: 1px;
+  /* Replace the top rule with an uninterrupted ring inside the scrollport. */
+  box-shadow: none;
+  outline-offset: -3px;
 }
 .consistency .cons-grid button > span:first-child {
   line-height: 1.55;
@@ -1038,6 +1040,9 @@
   color: var(--accent);
   font-weight: 560;
   width: fit-content;
+}
+.comparison-detail summary:focus-visible {
+  border-radius: 5px;
 }
 .comparison-detail summary::-webkit-details-marker {
   display: none;
@@ -1671,6 +1676,7 @@
 
 /* Align conditions across sources, with headers visible during long reviews. */
 .comparison-sheet {
+  margin-top: 5px;
   overflow: auto;
   max-height: min(54vh, 490px);
   border: 1px solid var(--line);
@@ -1702,6 +1708,13 @@
   z-index: 1;
   font-size: 13px;
   color: var(--ink-2);
+}
+.comparison-sheet thead th[scope='col']:not(:first-child) {
+  vertical-align: bottom;
+  text-wrap: balance;
+}
+.comparison-sheet thead th span {
+  display: inline-block;
 }
 .comparison-sheet tr > :first-child {
   position: sticky;
@@ -1834,6 +1847,9 @@
     padding: 8px;
     min-width: 6.75em;
     font-size: 13px;
+  }
+  .comparison-sheet thead b {
+    font-size: 14px;
   }
   .comparison-sheet tr > :first-child {
     padding-inline: 5px;

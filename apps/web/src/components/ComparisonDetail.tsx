@@ -34,7 +34,24 @@ export function ComparisonDetail({ group }: { group: Group }) {
     ? '核对' + changed.map((row) => row.key).join('、')
     : '查看实验条件与原句';
   return (
-    <details className="comparison-detail">
+    <details
+      className="comparison-detail"
+      onToggle={(event) => {
+        const detail = event.currentTarget;
+        if (!detail.open) return;
+        // A short screen can otherwise reveal only the column headings.
+        detail.querySelector('.comparison-sheet')?.scrollTo?.(0, 0);
+        detail.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !event.currentTarget.open) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const detail = event.currentTarget;
+        detail.open = false;
+        detail.querySelector('summary')?.focus();
+      }}
+    >
       <summary>
         <Columns2 size={16} />
         {summary}
@@ -50,7 +67,7 @@ export function ComparisonDetail({ group }: { group: Group }) {
               <th scope="col">比较依据</th>
               {group.records.map((r, n) => (
                 <th key={n} scope="col">
-                  {r.location} · 第 {r.page} 页{' '}
+                  {r.location} · <span>第 {r.page} 页</span>{' '}
                   <b>
                     {r.value}
                     {r.unit}

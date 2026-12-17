@@ -20,6 +20,11 @@
     0 0 0 3px color-mix(in srgb, var(--accent) 9%, transparent),
     var(--shadow-panel);
 }
+.composer:has(textarea:focus-visible) {
+  border-color: transparent;
+  outline: 2px solid var(--color-focus);
+  outline-offset: -2px;
+}
 .composer-scope {
   display: inline-flex;
   align-items: center;
