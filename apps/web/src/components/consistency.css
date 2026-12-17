@@ -2294,3 +2294,42 @@
     min-height: 32px;
   }
 }
+/* Keep comparable numeric readings on the same baseline in phone landscape.
+   Long statements, conditions and high precision retain their own layout. */
+@media (orientation: landscape) and (max-height: 480px) {
+  @container report (min-width:480px) {
+    .consistency[data-explicit='true'][data-demo='false'] .cons-body {
+      padding-block-start: 5px;
+    }
+    .consistency[data-explicit='true'][data-demo='false'] .cons-caption {
+      flex: 1;
+      margin-top: 3px;
+    }
+    .consistency[data-explicit='true'][data-demo='false'] .cons-caption > span {
+      display: inline;
+      margin-inline-start: 8px;
+    }
+    .consistency[data-explicit='true'][data-demo='false'][data-method='false'][data-protocol='false'][data-conditional='false']
+      .cons-grid[data-count='2']:not(:has([data-precision='true'])) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      margin-block-start: 4px;
+      & .cons-entry > button {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 4px 6px;
+        padding: 8px 10px;
+      }
+      & .cons-entry > button strong {
+        font-size: 24px;
+        grid-row: 1;
+        grid-column: 2;
+        max-width: 20cqi;
+        overflow-wrap: anywhere;
+      }
+      & .cons-entry > button .cons-excerpt {
+        grid-column: 1/-1;
+      }
+    }
+  }
+}

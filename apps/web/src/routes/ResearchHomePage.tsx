@@ -123,6 +123,22 @@ export function ResearchHomePage({
         const fit = recovery.getBoundingClientRect().bottom + 8 - el.clientHeight;
         anchor = Math.max(anchor, Math.min(fit, readings.getBoundingClientRect().top - 8));
       }
+      // Short landscape phones can fit the comparison but not both headers.
+      // Keep the verdict and group selector in view, even for very tall records.
+      if (
+        latest.check?.explicit &&
+        !latest.check.demo &&
+        matchMedia('(orientation: landscape) and (max-height: 480px)').matches
+      ) {
+        // Never scroll past an OCR or incomplete coverage notice.
+        const verdict = last.querySelector('.cons-result:first-child');
+        const pair = last.querySelectorAll('.cons-grid[data-count="2"] strong');
+        if (verdict && pair.length === 2) {
+          const bottom = Math.max(...Array.from(pair, (n) => n.getBoundingClientRect().bottom));
+          if (bottom + 8 > anchor + el.clientHeight)
+            anchor = Math.max(anchor, verdict.getBoundingClientRect().top - 6);
+        }
+      }
       el.scrollTop += anchor - pane.top;
       // This scroll event is ours, not a reader leaving the active turn.
       if (latest.streaming && latest.readout) readingAnchor.current = el.scrollTop;

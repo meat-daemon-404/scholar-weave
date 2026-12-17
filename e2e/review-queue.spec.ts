@@ -2,8 +2,17 @@
 import { fixture } from './pdf-fixture';
 
 test.use({ serviceWorkers: 'block' });
-test.beforeEach(async ({ page, isMobile }) => {
-  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1280, height: 720 });
+test.beforeEach(async ({ page, isMobile }, info) => {
+  const landscape = info.tags.includes('@landscape');
+  await page.setViewportSize(
+    landscape
+      ? isMobile
+        ? { width: 568, height: 320 }
+        : { width: 640, height: 360 }
+      : isMobile
+        ? { width: 320, height: 568 }
+        : { width: 1280, height: 720 },
+  );
   await page.route('**/api/research/health', (r) =>
     r.fulfill({ json: { defaultLlmConfigured: false } }),
   );
@@ -209,3 +218,34 @@ test('search by original value, keep physical indices across personal filters an
   await expect(picker).toHaveValue('1');
   await expect(opinion).toHaveValue('需核对解析');
 });
+
+test(
+  'short landscape keeps both readings above the editor on scan and jump',
+  { tag: '@landscape' },
+  async ({ page }) => {
+    const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
+    const values = panel.locator('.cons-grid strong');
+    const editor = page.getByRole('textbox', { name: '输入科研目标或问题' });
+    const checkPair = async (expected: string[]) => {
+      await expect(values).toHaveText(expected);
+      for (const reading of await values.all()) await expect(reading).toBeInViewport({ ratio: 1 });
+      await expect(panel.getByLabel('跳至指定对照组')).toBeInViewport({ ratio: 1 });
+      await expect(editor).toBeInViewport({ ratio: 1 });
+      await expect(page.locator('.chat-footer .composer-note')).toBeInViewport({ ratio: 1 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        page.viewportSize()!.width,
+      );
+    };
+    await checkPair(['72%', '73%']);
+    await editor.fill('解释原句');
+    await panel.getByRole('button', { name: '查找对照组' }).click();
+    const dialog = page.getByRole('dialog', { name: '查找对照组' });
+    await dialog.getByRole('searchbox').fill('89%');
+    await dialog.getByRole('button', { name: /Model C/ }).press('Enter');
+    await expect(panel.getByLabel('跳至指定对照组')).toBeFocused();
+    await checkPair(['84%', '89%']);
+    await expect(editor).toHaveValue('解释原句');
+    await page.getByRole('button', { name: '深度思考', exact: true }).click();
+    await expect(editor).toHaveValue('解释原句');
+  },
+);
