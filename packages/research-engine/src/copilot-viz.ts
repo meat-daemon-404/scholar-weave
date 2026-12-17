@@ -1083,7 +1083,7 @@ export function splitWritingReferences(draft: string) {
 
 export function auditWritingDraft(
   draft: string,
-  knownTitles: readonly string[] = [],
+  knownTitles: readonly (string | { title: string; sha256?: string })[] = [],
 ): WritingAuditResult {
   const { body, entries } = splitWritingReferences(draft);
   const headings = body
@@ -1106,23 +1106,31 @@ export function auditWritingDraft(
   const numbers = Array.from(body.matchAll(/\[(\d+)\](?!\()/g), (match) => Number(match[1]));
   const normalize = (text: string) =>
     text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
-  const titles = knownTitles.map(normalize).filter(Boolean);
+  const sources = knownTitles
+    .map((item) =>
+      typeof item === 'string'
+        ? { title: normalize(item), sha256: undefined }
+        : { title: normalize(item.title), sha256: item.sha256?.toLowerCase() },
+    )
+    .filter((source) => source.title);
   const referenced = [...new Set(numbers)];
   const unresolvedCitations = referenced.filter((number) => {
     const candidates = entries.filter((entry) => entry.number === number);
-    return (
-      number <= 0 ||
-      candidates.length !== 1 ||
-      !titles.some((title) => {
-        const entry = normalize(candidates[0]!.text);
-        return (
-          entry === title ||
-          entry.startsWith(title + ' (') ||
-          entry.startsWith(title + '。') ||
-          entry.startsWith(title + '. ')
-        );
-      })
-    );
+    if (number <= 0 || candidates.length !== 1) return true;
+    const entry = normalize(candidates[0]!.text);
+    // A generated file reference must match that file, not another PDF with the
+    // same title. Older, untagged references still work when unambiguous.
+    const tagged = entry.match(/ · pdf sha-256: ([^)]*)\)$/);
+    const matches = sources.filter(({ title, sha256 }) => {
+      if (tagged && (!/^[a-f0-9]{64}$/.test(tagged[1]!) || sha256 !== tagged[1])) return false;
+      return (
+        entry === title ||
+        entry.startsWith(title + ' (') ||
+        entry.startsWith(title + '。') ||
+        entry.startsWith(title + '. ')
+      );
+    });
+    return matches.length !== 1;
   });
   const validCitationCount = referenced.length - unresolvedCitations.length;
   return {

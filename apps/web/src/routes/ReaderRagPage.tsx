@@ -1,3 +1,4 @@
+import { paperLabel, usePaperLabels } from '../lib/paper-labels';
 import { checkPaper, type PaperCheck } from '../lib/inspect-paper';
 import {
   useDeferredValue,
@@ -168,6 +169,7 @@ export function ReaderRagPage({ onScan }: ScanProps) {
 
 function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & ScanProps) {
   const { papers, selectedPaperIds, addPaper, setActivePaperId, allChunks } = useLibrary();
+  const labels = usePaperLabels(papers);
   const { activeCitationTarget, setActiveCitationTarget, openCitationInReader } = useStudioUi();
   const { llmConfig, serverLlm } = useRuntime();
   const [viewMode, setViewMode] = useState<'bilingual' | 'document'>(
@@ -988,7 +990,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
           )}
           <select
             aria-label="切换阅读文献"
-            title={activePaper.title}
+            title={paperLabel(labels, activePaper.id, activePaper.title)}
             value={activePaper.id}
             onChange={(event) => setActivePaperId(event.target.value)}
             className="min-h-9 min-w-0 max-w-[454px] flex-1 truncate rounded-lg border border-line-field bg-bg-soft px-3 py-1 text-xs text-ink"
@@ -996,7 +998,7 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
             {papers.map((paper) => (
               <option key={paper.id} value={paper.id}>
                 {paper.source === 'demo' && !paper.title.startsWith('示例节选') && '示例节选 · '}
-                {paper.title}
+                {paperLabel(labels, paper.id, paper.title)}
                 {paper.source === 'demo'
                   ? ''
                   : paper.hasBinary

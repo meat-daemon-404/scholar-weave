@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { ChevronDown, ArrowRight, ScanSearch, X } from 'lucide-react';
 import { useLibrary, type WorkspacePaper } from '../lib/workspace-store';
 import { checkPaper, type PaperCheck } from '../lib/inspect-paper';
+import { usePaperLabels } from '../lib/paper-labels';
 import './paper-target.css';
 
 // The question scope may contain several documents. A consistency scan always belongs to one.
@@ -17,13 +18,11 @@ export function PaperTarget({
   busy: boolean;
   run?: (check: PaperCheck) => void;
 }) {
-  const { setActivePaperId } = useLibrary();
+  const { setActivePaperId, papers: library } = useLibrary();
   const [open, setOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const label = run ? '选择论文检测内部矛盾' : '切换当前论文';
-  const titleCounts = new Map<string, number>();
-  if (open)
-    for (const item of papers) titleCounts.set(item.title, (titleCounts.get(item.title) ?? 0) + 1);
+  const labels = usePaperLabels(library);
   const index = papers.findIndex((p) => p.id === paper.id);
   function choose(item: WorkspacePaper) {
     if (busy) return;
@@ -98,9 +97,7 @@ export function PaperTarget({
                         {item.source === 'demo'
                           ? '示例节选'
                           : 'PDF 原件 · ' + item.pageCount + ' 页'}
-                        {item.sha256 &&
-                          (titleCounts.get(item.title) ?? 0) > 1 &&
-                          ' · ' + item.sha256.slice(0, 8)}
+                        {labels.has(item.id) && ' · #' + labels.get(item.id)}
                         {active && <b>当前</b>}
                       </small>
                       <strong>{item.title}</strong>

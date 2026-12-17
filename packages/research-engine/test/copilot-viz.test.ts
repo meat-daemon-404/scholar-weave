@@ -125,6 +125,21 @@ describe('chart and writing copilot', () => {
     ).toBe(75);
   });
 
+  it('keeps a PDF citation bound to its exact bytes even when another title matches', () => {
+    const a = { title: 'Same Title', sha256: 'a'.repeat(64) };
+    const b = { title: 'Same Title', sha256: 'a'.repeat(63) + 'b' };
+    const draft = 'Evidence [1].\n## References\n[1] Same Title (本地文献库';
+    const tagged = draft + ' · PDF SHA-256: ' + a.sha256 + ')';
+    expect(auditWritingDraft(tagged, [a, b]).validCitationCount).toBe(1);
+    expect(auditWritingDraft(tagged, [b]).unresolvedCitations).toEqual([1]);
+    expect(auditWritingDraft(tagged, [{ ...a, title: 'Other' }]).unresolvedCitations).toEqual([1]);
+    expect(auditWritingDraft(draft + ')', [a, b]).unresolvedCitations).toEqual([1]);
+    expect(auditWritingDraft(draft + ')', [a]).validCitationCount).toBe(1);
+    expect(auditWritingDraft(draft + ' · PDF SHA-256: aaaa)', [a]).unresolvedCitations).toEqual([
+      1,
+    ]);
+  });
+
   it('builds an outline from matching source passages and real workspace references', () => {
     const papers = [
       {

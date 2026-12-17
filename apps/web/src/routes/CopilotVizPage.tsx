@@ -1,5 +1,6 @@
 import { restorePair } from '../lib/source-pair';
 import { useWritingDraft } from '../lib/use-writing-draft';
+import { paperLabel, usePaperLabels } from '../lib/paper-labels';
 import { restoreAutomatic, pointTarget, type EvidenceNote } from '../lib/inspect-paper';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -141,9 +142,11 @@ function CodeCopyButton({ code }: { code: string }) {
 }
 
 function citationEntry(paper: WorkspacePaper): string {
-  const metadata = [paper.year, paper.arxivId ? `arXiv:${paper.arxivId}` : '本地文献库'].filter(
-    Boolean,
-  );
+  const metadata = [
+    paper.year,
+    paper.arxivId ? 'arXiv:' + paper.arxivId : '本地文献库',
+    paper.hasBinary && paper.sha256 ? 'PDF SHA-256: ' + paper.sha256 : '',
+  ].filter(Boolean);
   return `${paper.title} (${metadata.join(' · ')})`;
 }
 
@@ -176,12 +179,20 @@ function showDraftBlock(editor: HTMLTextAreaElement, block: string, focus = fals
   editor.scrollIntoView({ block: 'nearest' });
 }
 
-function DraftSource({ source, manual = false }: { source: WorkspacePaper; manual?: boolean }) {
+function DraftSource({
+  source,
+  labels,
+  manual = false,
+}: {
+  source: WorkspacePaper;
+  labels: ReadonlyMap<string, string>;
+  manual?: boolean;
+}) {
   return (
     <details className="draft-source">
       <summary>
         <strong>{manual ? '手选对照' : '检测摘录'}</strong>
-        <span>{source.arxivId || source.title}</span>
+        <span>{paperLabel(labels, source.id, source.arxivId || source.title)}</span>
         <ChevronDown size={14} aria-hidden />
       </summary>
       <p>
@@ -203,6 +214,7 @@ export function CopilotVizPage({
 } = {}) {
   const { papers, selectedPaperIds, llmConfig, serverLlm, setStudioTab, openCitationInReader } =
     useWorkspace();
+  const labels = usePaperLabels(papers);
   const library = useMemo(
     () => papers.filter((paper) => paper.source !== 'demo' && selectedPaperIds.includes(paper.id)),
     [papers, selectedPaperIds],
@@ -360,7 +372,7 @@ export function CopilotVizPage({
     () =>
       auditWritingDraft(
         draft,
-        library.map((paper) => paper.title),
+        library.map(({ title, sha256 }) => ({ title, sha256 })),
       ),
     [draft, library],
   );
@@ -591,7 +603,7 @@ export function CopilotVizPage({
     setPriorDraft(undefined);
     setDraft((previous) => {
       const { body, bibliography, entries } = splitWritingReferences(previous);
-      const reference = citationEntry(paper);
+      const reference = citationEntry(paper).replace(/\s+/g, ' ');
       const existing = entries.find((entry) => entry.text === reference);
       const seen = Array.from(previous.matchAll(/\[(\d+)\]/g), (match) => Number(match[1]));
       const number = existing?.number ?? Math.max(0, ...seen.filter(Number.isSafeInteger)) + 1;
@@ -715,7 +727,7 @@ export function CopilotVizPage({
             <option value="">从文献库插入引用</option>
             {library.map((paper) => (
               <option key={paper.id} value={paper.id}>
-                {paper.title}
+                {paperLabel(labels, paper.id, paper.title)}
               </option>
             ))}
           </select>
@@ -931,7 +943,7 @@ export function CopilotVizPage({
                   <div className="draft-pair" key={key}>
                     {source && rows.length ? (
                       <>
-                        <DraftSource source={source} />
+                        <DraftSource source={source} labels={labels} />
                         {rows.map((row, i) => (
                           <button
                             data-reader-return="草稿"
@@ -961,7 +973,7 @@ export function CopilotVizPage({
                 <div className="draft-pair" key={key}>
                   {source && anchors.length === 2 ? (
                     <>
-                      <DraftSource source={source} manual />
+                      <DraftSource source={source} labels={labels} manual />
                       {anchors.map((r) => (
                         <button
                           key={r.page + ':' + r.line}
@@ -1094,7 +1106,7 @@ export function CopilotVizPage({
                         <option value="">选择要关联的原文</option>
                         {library.map((p) => (
                           <option key={p.id} value={p.id}>
-                            {p.title}
+                            {paperLabel(labels, p.id, p.title)}
                           </option>
                         ))}
                       </select>

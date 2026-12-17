@@ -1,4 +1,5 @@
-﻿import { test, expect } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { test, expect } from '@playwright/test';
 import { fixture } from './pdf-fixture';
 
 test.use({ serviceWorkers: 'block' });
@@ -67,5 +68,67 @@ test('choose a single paper from a batch without changing the question scope or 
   await expect(dialog.locator('[aria-current=true]')).toContainText('Beta');
   await expect(dialog.getByRole('listitem')).toHaveCount(3);
   await button('关闭论文选择').click();
+  expect(requests).toEqual([]);
+});
+
+test('same title and page count keep distinct identities from report to original and Markdown', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  const requests: string[] = [];
+  await page.route('**/api/**', (r) => {
+    if (r.request().url().endsWith('/api/research/health'))
+      return r.fulfill({ json: { defaultLlmConfigured: false } });
+    requests.push(r.request().url());
+    return r.abort();
+  });
+  await page.goto('/');
+  const files = [73, 89].map((value) =>
+    fixture('Same title', [
+      ['Abstract', 'Model A accuracy was 72%.'],
+      ['Results', 'Model A accuracy was ' + value + '%.'],
+    ]),
+  );
+  const digests = files.map((f) => createHash('sha256').update(f.buffer).digest('hex'));
+  const button = (name: string) => page.getByRole('button', { name, exact: true }).first();
+  const chooser = page.waitForEvent('filechooser');
+  await button('导入我的论文').click();
+  await (await chooser).setFiles(files);
+  const draft = page.getByLabel('学术草稿', { exact: true });
+  for (const [i, digest] of digests.entries()) {
+    const label = '#' + digest.slice(0, 8);
+    await button(i === 0 ? '切换当前论文' : '选择论文检测内部矛盾').click();
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: new RegExp(label) })
+      .click();
+    if (!i) await page.locator('.scan-launch').click();
+    const reports = page.getByRole('region', { name: '论文内部矛盾检测' });
+    await expect(reports).toHaveCount(i + 1);
+    const report = reports.last();
+    await expect(report.locator('.cons-caption')).toContainText(label);
+    const link = report.getByRole('button', { name: i ? /定位Results.*89%/ : /定位Results.*73%/ });
+    await link.press('Enter');
+    await expect(page.getByLabel('切换阅读文献').locator('option:checked')).toContainText(label);
+    await expect(page.getByRole('textbox', { name: '跳至页码' })).toHaveValue('2');
+    await page.keyboard.press('Escape');
+    await expect(link).toBeFocused();
+    await report.getByRole('button', { name: '引用到草稿' }).click();
+    await expect(draft).toHaveValue(new RegExp(digest));
+    await expect(page.locator('.draft-source summary')).toContainText(label);
+    if (!i) await button('问答').click();
+  }
+  const save = page.waitForEvent('download');
+  await button('下载草稿').click();
+  const md = Buffer.concat(await (await (await save).createReadStream()).toArray()).toString(
+    'utf8',
+  );
+  expect(md).toContain('73%. [1]');
+  expect(md).toContain('89%. [2]');
+  for (const [i, digest] of digests.entries()) {
+    const entry = md.split('\n').find((line) => line.startsWith('[' + (i + 1) + '] Same title'));
+    expect(entry).toContain(digest);
+  }
   expect(requests).toEqual([]);
 });

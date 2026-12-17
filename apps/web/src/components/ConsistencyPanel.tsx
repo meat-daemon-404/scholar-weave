@@ -37,6 +37,7 @@ import { findMeasurements, pairKey, savedSelection, type SourceLine } from '../l
 import { ComparisonDetail, ScanCandidates } from './ComparisonDetail';
 import { ManualComparison } from './ManualComparison';
 import { PaperTarget } from './PaperTarget';
+import { paperLabel, usePaperLabels } from '../lib/paper-labels';
 import './consistency.css';
 
 // Plain text prevents HTML or links from untrusted PDF text becoming executable.
@@ -287,6 +288,7 @@ export function ConsistencyPanel({
   onDismissExample?: () => void;
 }) {
   const { papers, selectedPaperIds } = useLibrary();
+  const labels = usePaperLabels(papers);
   const { openCitationInReader, setStudioExpanded } = useStudioUi();
   const [manual, setManual] = useState(false);
   const [initial, setInitial] = useState<SourceLine[]>();
@@ -349,6 +351,8 @@ export function ConsistencyPanel({
         ? p.arxivId === check.title
         : p.id === check.id && (!check.digest || check.digest === p.sha256)),
   );
+  const sourceTitle =
+    paper && !check.demo ? paperLabel(labels, paper.id, check.title) : check.title;
   const original =
     check.demo && !paper && upload.original?.id === check.title ? upload.original : undefined;
   const retry = original?.phase === 'failed' || original?.phase === 'cancelled';
@@ -836,14 +840,14 @@ export function ConsistencyPanel({
                     type="button"
                     className="cons-document"
                     aria-expanded={titleOpen}
-                    aria-label={'文献标题：' + check.title}
+                    aria-label={'文献标题：' + sourceTitle}
                     onClick={() => setTitleOpen(!titleOpen)}
                   >
-                    <bdi>{check.title}</bdi>
+                    <bdi>{sourceTitle}</bdi>
                     <ChevronDown size={14} aria-hidden />
                   </button>
                 ) : (
-                  <span>{check.title}</span>
+                  <span>{sourceTitle}</span>
                 )}
               </p>
               {!check.demo && sourcePages.length > 1 && slots >= 4 && (
@@ -1065,7 +1069,7 @@ export function ConsistencyPanel({
           </>
         ) : (
           <>
-            <p className="cons-caption">{check.title}</p>
+            <p className="cons-caption">{sourceTitle}</p>
             <p className="cons-explain">
               {unreadable
                 ? recognized
@@ -1263,7 +1267,7 @@ export function ConsistencyPanel({
               onClick={async () => {
                 try {
                   await navigator.clipboard.writeText(
-                    (check.demo ? '示例摘录 · ' : '') + check.title + '\n' + note,
+                    (check.demo ? '示例摘录 · ' : '') + sourceTitle + '\n' + note,
                   );
                   setCopied('已复制');
                 } catch {
