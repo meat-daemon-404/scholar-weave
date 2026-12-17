@@ -1,5 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 
+import { fixture } from './pdf-fixture';
+
 test.use({ serviceWorkers: 'block' });
 const action = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
@@ -416,4 +418,91 @@ test('tool events stay visible and isolated or stopped drafts stay out of the an
   await expect(page.locator('.answer-status').last()).toContainText('已停止 · 未核验');
   await expect(page.getByText(/Unfinished claim/)).toHaveCount(0);
   await expect(action(page, '复制回答')).toHaveCount(0);
+});
+
+test('tool outcomes stay distinct from draft status and trace links return to the original page', async ({
+  page,
+  isMobile,
+}) => {
+  if (isMobile) await page.setViewportSize({ width: 320, height: 568 });
+  let requests = 0;
+  const events = [
+    { tool_event: { name: 'read_source_page', args: { page: 1 }, status: 'running' } },
+    {
+      tool_event: {
+        name: 'read_source_page',
+        status: 'done',
+        ids: [1],
+        observation: 'Read first page',
+      },
+    },
+    { tool_event: { name: 'search_arxiv_live', status: 'running' } },
+    {
+      tool_event: {
+        name: 'search_arxiv_live',
+        status: 'error',
+        observation: 'Cannot retrieve records',
+      },
+    },
+    { delta: 'Alpine produced 42 fruits, Coast produced 76 fruits.' },
+  ];
+  await page.route('**/api/research/agent/stream', (r) => {
+    requests++;
+    return r.fulfill({
+      contentType: 'text/event-stream',
+      body:
+        events.map((event) => 'data: ' + JSON.stringify(event) + '\n\n').join('') +
+        'data: [DONE]\n\n',
+    });
+  });
+  await page.goto('/');
+  await expect(page.locator('.model-select')).toContainText('controlled');
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      fixture('Field Record', [
+        [
+          'Harvest Measurements',
+          'OrchidDelta trial. Trees produced 76 fruits in group Alpine and 42 fruits in group',
+          'Coast. Weather conditions were recorded separately.',
+        ],
+      ]),
+    );
+  await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
+  await page.getByLabel('输入科研目标或问题').fill('OrchidDelta Alpine fruits');
+  await action(page, '发送').click();
+  const turn = page.locator('.research-turn').last();
+  await expect(turn.locator('.answer-status')).toContainText('草稿已隔离');
+  const counts = turn.locator('.trace-counts');
+  await expect(counts).toContainText('调用 2 次工具');
+  await expect(counts).toContainText('返回 1');
+  await expect(counts).toContainText('失败 1');
+  const toggle = turn.getByRole('button', { name: /步溯源轨迹/ });
+  await toggle.click();
+  const trace = page.getByLabel('本轮溯源轨迹');
+  const failure = trace.locator('li').filter({ hasText: 'search_arxiv_live' }).last();
+  await expect(failure).toContainText('失败');
+  const evidence = trace.getByRole('button', { name: /打开证据 E1 · 工具返回 · 原件第 1 页/ });
+  await expect(toggle).toBeInViewport({ ratio: 0.98 });
+  await expect(evidence).toBeInViewport({ ratio: 0.98 });
+  await expect(failure.locator('.trace-status')).toBeInViewport({ ratio: 0.98 });
+  await expect(trace).not.toContainText('Cannot retrieve records');
+  await expect(trace).not.toContainText('Alpine produced 42 fruits');
+  await expect(trace.locator('details')).toHaveCount(0);
+  expect(
+    await trace
+      .locator('li')
+      .evaluateAll((items) => items.every((el) => el.scrollWidth <= el.clientWidth)),
+  ).toBe(true);
+  await evidence.click();
+  await expect(page.locator('[aria-current=location]').first()).toContainText(
+    'Trees produced 76 fruits',
+  );
+  await action(page, '返回问答').click();
+  await expect(evidence).toBeFocused();
+  await evidence.press('Escape');
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(requests).toBe(1);
 });

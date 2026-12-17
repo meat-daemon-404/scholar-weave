@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, ChevronDown, ListChecks, Workflow } from 'lucide-react';
 import type { ChatTurn } from '../lib/use-research-chat';
 import type { CitationTarget } from '../lib/workspace-store';
@@ -34,6 +34,23 @@ interface Props {
 
 export function AnswerTrace({ turn, onReview, onOpenCitation }: Props) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const trace = useRef<HTMLDivElement>(null);
+  const traceId = useId();
+
+  // Only reposition on deliberate expansion. Later tool events must not
+  // pull a reader away from the step they are inspecting.
+  useLayoutEffect(() => {
+    const button = trigger.current;
+    const body = trace.current;
+    const pane = button?.closest('.chat-scroll');
+    if (!open || !button || !body || !pane) return;
+    const frame = pane.getBoundingClientRect();
+    const room = button.getBoundingClientRect().top - frame.top - 6;
+    const hidden = body.getBoundingClientRect().bottom - frame.bottom + 8;
+    if (hidden > 0 && room > 0) pane.scrollTop += Math.min(room, hidden);
+  }, [open]);
+
   const tasks = turn.steps.find(
     (s) => s.phase === 'observation' && s.title.startsWith('分项检索 · '),
   );
@@ -46,6 +63,10 @@ export function AnswerTrace({ turn, onReview, onOpenCitation }: Props) {
         ? missing.length + ' 项待补证'
         : gaps?.title;
   const tools = turn.steps.filter((s) => s.phase === 'tool_call');
+  const results = turn.steps.filter((s) => s.phase === 'observation' && s.tool);
+  const failed = results.filter((s) => s.passed === false).length;
+  const returned = results.filter((s) => s.passed === true).length;
+  const unanswered = Math.max(0, tools.length - results.length);
   const auditLink = onReview && !turn.streaming && (
     <button type="button" className="turn-audit" onClick={() => onReview(turn.id)}>
       <ListChecks size={15} aria-hidden />
@@ -55,7 +76,13 @@ export function AnswerTrace({ turn, onReview, onOpenCitation }: Props) {
   return (
     <>
       <div className="answer-process">
-        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <button
+          ref={trigger}
+          type="button"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          aria-controls={open ? traceId : undefined}
+        >
           <Workflow size={15} aria-hidden />
           {turn.steps.length} 步溯源轨迹
           <ChevronDown size={14} aria-hidden />
@@ -67,7 +94,18 @@ export function AnswerTrace({ turn, onReview, onOpenCitation }: Props) {
               : '本地模式'
             : turn.modelUsed}
         </span>
-        {tools.length > 0 && <span>调用 {tools.length} 次工具</span>}
+        {!!(tools.length || results.length) && (
+          <span className="trace-counts">
+            {tools.length > 0 && <span>调用 {tools.length} 次工具</span>}
+            {returned > 0 && <span>返回 {returned}</span>}
+            {failed > 0 && <strong>失败 {failed}</strong>}
+            {unanswered > 0 && (
+              <span>
+                {turn.streaming ? '等待中' : '无回执'} {unanswered}
+              </span>
+            )}
+          </span>
+        )}
         {turn.recalledAntibodies.length > 0 && (
           <span>已调用 {turn.recalledAntibodies.length} 条记忆</span>
         )}
@@ -124,18 +162,41 @@ export function AnswerTrace({ turn, onReview, onOpenCitation }: Props) {
         </div>
       )}
       {open && (
-        <div className="trace-body">
+        <div
+          className="trace-body"
+          ref={trace}
+          id={traceId}
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.defaultPrevented)
+              return;
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+            trigger.current?.focus();
+          }}
+        >
           <ol aria-label="本轮溯源轨迹">
             {turn.steps.map((s) => (
               <li key={s.index} data-step={s.phase} data-warning={s.passed === false}>
-                <strong>
-                  {toolLabel(s)}
-                  {s.tool &&
-                    (s.phase === 'tool_call' ? ' · 调用' : s.passed ? ' · 返回' : ' · 失败')}
-                </strong>
+                <div className="trace-line">
+                  <strong>{toolLabel(s)}</strong>
+                  {s.tool && (
+                    <>
+                      <span className="trace-status">
+                        {s.phase === 'tool_call'
+                          ? '调用'
+                          : s.passed === true
+                            ? '返回'
+                            : s.passed === false
+                              ? '失败'
+                              : '未记录'}
+                      </span>
+                      <span className="trace-tool">{s.tool}</span>
+                    </>
+                  )}
+                </div>
                 {s.tool ? (
                   <>
-                    <span className="trace-tool">{s.tool}</span>
                     {!turn.isolated && !turn.stopped && (
                       <details>
                         <summary>{s.phase === 'tool_call' ? '调用参数' : '返回内容'}</summary>
@@ -152,17 +213,23 @@ export function AnswerTrace({ turn, onReview, onOpenCitation }: Props) {
                       const source = turn.evidenceSnippets.find(
                         (candidate) => candidate.evidenceId === id,
                       );
+                      if (!source) return null;
+                      const position = source.original
+                        ? '原件第 ' + source.page + ' 页'
+                        : source.origin === 'arxiv'
+                          ? '摘要'
+                          : source.origin === 'demo'
+                            ? '示例节选 ' + source.page
+                            : '节选 ' + source.page;
                       return (
-                        source && (
-                          <button
-                            type="button"
-                            key={id}
-                            aria-label={'打开证据 E' + id + ' · 工具返回'}
-                            onClick={() => onOpenCitation(source)}
-                          >
-                            E{id} <ArrowUpRight size={12} aria-hidden />
-                          </button>
-                        )
+                        <button
+                          type="button"
+                          key={id}
+                          aria-label={'打开证据 E' + id + ' · 工具返回 · ' + position}
+                          onClick={() => onOpenCitation(source)}
+                        >
+                          E{id} · {position} <ArrowUpRight size={12} aria-hidden />
+                        </button>
                       );
                     })}
                   </div>
