@@ -4,6 +4,8 @@ import {
   ArrowDownLeft,
   BookOpen,
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   Maximize2,
   Minimize2,
   Orbit,
@@ -354,6 +356,16 @@ function CitationCanvas({
   const selectedPoint = grid.get(hop?.to ?? selected.id);
   const previewPoint = preview && grid.get(preview.id);
   const hasSearch = Boolean(search.trim());
+  const results = useMemo(() => Array.from(matches), [matches]);
+  const position = results.indexOf(selected.id);
+
+  function moveMatch(direction: 1 | -1) {
+    if (!results.length) return;
+    // When the current paper is outside the results, start at the nearest end.
+    const from = position < 0 && direction === -1 ? 0 : position;
+    const id = results[(from + direction + results.length) % results.length];
+    if (id) onSelect(id);
+  }
 
   useLayoutEffect(() => {
     if (projecting) {
@@ -443,15 +455,13 @@ function CitationCanvas({
             onChange={(event) => onSearch(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.nativeEvent.isComposing || !matches.size) return;
-              const ids = Array.from(matches);
-              const next = ids[(ids.indexOf(selected.id) + 1) % ids.length];
-              if (next) onSelect(next);
+              event.preventDefault();
+              moveMatch(event.shiftKey ? -1 : 1);
             }}
             placeholder="查题名、简称、作者或编号"
           />
           {hasSearch && (
             <>
-              <span role="status">命中 {matches.size}</span>
               <button
                 type="button"
                 onClick={() => {
@@ -463,6 +473,46 @@ function CitationCanvas({
               >
                 <X size={15} />
               </button>
+              <span role="status" aria-atomic="true">
+                {results.length && position >= 0 ? (
+                  <>
+                    <span aria-hidden="true">
+                      {position + 1} / {results.length}
+                    </span>
+                    <span className="visually-hidden">
+                      第 {position + 1} 个匹配，共 {results.length} 个：{captionFor(selected)}
+                    </span>
+                  </>
+                ) : results.length ? (
+                  '命中 ' + results.length
+                ) : (
+                  '未命中'
+                )}
+              </span>
+              {results.length > 1 && (
+                <button
+                  type="button"
+                  aria-label="上一个匹配节点"
+                  title="上一个匹配节点 (Shift + Enter)"
+                  onClick={() => moveMatch(-1)}
+                >
+                  <ChevronLeft size={18} aria-hidden />
+                </button>
+              )}
+              {results.length > 0 && (
+                <button
+                  type="button"
+                  aria-label={results.length > 1 ? '下一个匹配节点' : '定位匹配节点'}
+                  title={results.length > 1 ? '下一个匹配节点 (Enter)' : '定位匹配节点 (Enter)'}
+                  onClick={() => moveMatch(1)}
+                >
+                  {results.length > 1 ? (
+                    <ChevronRight size={18} aria-hidden />
+                  ) : (
+                    <Scan size={16} aria-hidden />
+                  )}
+                </button>
+              )}
             </>
           )}
         </div>

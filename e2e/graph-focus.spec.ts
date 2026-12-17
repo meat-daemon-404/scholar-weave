@@ -182,3 +182,72 @@ test('similar filenames stay distinct on the graph and an isolated paper opens i
   await button('查看示例图谱').click();
   await expect(read).toHaveCount(0);
 });
+
+test('multiple graph matches cycle in both directions without changing zoom or query', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1024, height: 768 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.goto('/');
+  const titles = ['Lake samples', 'Forest samples', 'Delta samples', 'Control'];
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      titles.map((title, i) =>
+        fixture(title, [
+          ['Abstract', 'Sample ' + (i + 1) + ' analysis.'],
+          ['Results', 'Yield was ' + (i + 10) + '%.'],
+        ]),
+      ),
+    );
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const activate = async (name: string) => (isMobile ? button(name).tap() : button(name).click());
+  await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
+  await activate('文献与版本');
+  await expect(page.locator('.ingest-item')).toHaveCount(titles.length);
+  await activate('图谱');
+  const chart = page.getByLabel('可滚动引用图谱');
+  const field = page.getByLabel('定位图谱节点');
+  const status = page.locator('.sw-net-search [role="status"]');
+  const current = () => chart.getByRole('button', { pressed: true }).getAttribute('aria-label');
+  // Let the pane finish opening before comparing graph positions across selections.
+  await chart.evaluate(async (canvas) => {
+    for (let el: Element | null = canvas; el; el = el.parentElement) {
+      await Promise.allSettled(el.getAnimations().map((a) => a.finished));
+    }
+  });
+  await field.fill('Control');
+  await activate('定位匹配节点');
+  expect(await current()).toBe('Control');
+  await activate('放大图谱');
+  const initial = await chart.boundingBox();
+  await field.fill('samples');
+  await expect(status).toHaveText('命中 3');
+  await field.press('Shift+Enter');
+  await expect(status).toContainText('3 / 3');
+  const last = await current();
+  await activate('下一个匹配节点');
+  await expect(status).toContainText('1 / 3');
+  const first = await current();
+  await activate('下一个匹配节点');
+  const second = await current();
+  expect(new Set([first, second, last])).toEqual(new Set(titles.slice(0, 3)));
+  await activate('上一个匹配节点');
+  expect(await current()).toBe(first);
+  await field.press('Enter');
+  expect(await current()).toBe(second);
+  await expect(field).toHaveValue('samples');
+  await expect(page.locator('.sw-net-zoom output')).toHaveText('125%');
+  expect(await chart.boundingBox()).toEqual(initial);
+  await expect(chart.getByRole('button', { pressed: true })).toBeInViewport();
+  await field.fill('absent');
+  await expect(status).toHaveText('未命中');
+  await expect(button('下一个匹配节点')).toHaveCount(0);
+  await activate('清除');
+  await expect(field).toBeFocused();
+  expect(await current()).toBe(second);
+});
