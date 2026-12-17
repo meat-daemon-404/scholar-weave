@@ -702,6 +702,20 @@
 .import-receipt button:hover {
   background: var(--surface-hover);
 }
+[data-pdf-trigger][aria-disabled='true'] {
+  cursor: wait;
+  opacity: 0.6;
+}
+.import-receipt .receipt-scan {
+  flex: none;
+  padding-inline: 8px;
+  font-weight: 600;
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+}
+.import-receipt .receipt-scan:hover {
+  background: var(--cta-hover);
+}
 .import-receipt .receipt-title {
   flex: 1;
   min-width: 0;
@@ -709,6 +723,16 @@
   line-height: 1.5;
   padding-block: 5px;
   text-align: left;
+}
+.import-receipt:has(.receipt-scan) .receipt-title[aria-expanded='false'] {
+  padding-block: 2px;
+}
+.import-receipt:has(.receipt-scan) .receipt-title[aria-expanded='false'] span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  line-height: 1.3;
 }
 .receipt-title[aria-expanded='false'] span {
   overflow: hidden;

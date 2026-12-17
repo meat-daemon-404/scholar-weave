@@ -1,6 +1,7 @@
 import { BatchReceipt } from './BatchReceipt';
 import { paperLabel, usePaperLabels } from '../lib/paper-labels';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { checkPaper, type PaperCheck } from '../lib/inspect-paper';
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   BookOpen,
@@ -47,9 +48,9 @@ function searchKey(p: WorkspacePaper) {
   }
   return key;
 }
-function ReceiptTitle({ message }: { message: string }) {
+function ReceiptTitle({ message, compact }: { message: string; compact: boolean }) {
   const [expanded, setExpanded] = useState(false);
-  if (message.length <= 24) return <span>{message}</span>;
+  if (!compact && message.length <= 24) return <span>{message}</span>;
   return (
     <button
       type="button"
@@ -64,9 +65,40 @@ function ReceiptTitle({ message }: { message: string }) {
   );
 }
 
-type ImportNoticeProps = { upload: PaperImports; chooseFiles: () => void };
-export function ImportNotice({ upload, chooseFiles }: ImportNoticeProps) {
+type ImportProps = { upload: PaperImports; inspectImport?: (check: PaperCheck) => void };
+export function ImportNotice({
+  upload,
+  chooseFiles,
+  inspectImport,
+}: ImportProps & { chooseFiles: () => void }) {
   const { busyMsg, importing, dismiss } = upload;
+  const { activePaper, selectedPaperIds, papers } = useLibrary();
+  const labels = usePaperLabels(papers);
+  const canInspect =
+    inspectImport &&
+    activePaper.id === upload.importedId &&
+    activePaper.hasBinary &&
+    activePaper.pages?.length &&
+    selectedPaperIds.includes(activePaper.id);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const scan = useRef<HTMLButtonElement>(null);
+  // A native disabled button loses focus before the file can be cancelled.
+  // Follow only the initiating control, never a draft edited while waiting.
+  useLayoutEffect(() => {
+    const current = document.activeElement;
+    if (
+      upload.localPdf &&
+      current instanceof HTMLButtonElement &&
+      current.hasAttribute('data-pdf-trigger')
+    ) {
+      trigger.current = current;
+      cancel.current?.focus();
+    } else if (trigger.current && (current === document.body || current === trigger.current)) {
+      (scan.current ?? trigger.current).focus();
+    }
+    if (!upload.localPdf) trigger.current = null;
+  }, [upload.localPdf]);
   if (!busyMsg) return null;
   if (upload.batch)
     return (
@@ -77,16 +109,33 @@ export function ImportNotice({ upload, chooseFiles }: ImportNoticeProps) {
         chooseFiles={chooseFiles}
       />
     );
-  if (upload.importedId)
+  if (upload.importedId) {
+    const label = paperLabel(labels, activePaper.id, activePaper.title);
     return (
       <div role="status" className="import-notice import-receipt">
         <Check size={16} aria-hidden />
-        <ReceiptTitle key={busyMsg} message={busyMsg} />
+        <ReceiptTitle key={busyMsg} message={busyMsg} compact={!!canInspect} />
+        {canInspect ? (
+          <button
+            type="button"
+            ref={scan}
+            className="receipt-scan"
+            aria-label={'检测新论文：' + label}
+            title="在本机检测这篇论文，保留此前的报告"
+            onClick={() => {
+              const check = checkPaper(activePaper);
+              if (check) inspectImport(check);
+            }}
+          >
+            检测新论文
+          </button>
+        ) : null}
         <button type="button" aria-label="关闭导入提示" onClick={dismiss}>
           <X size={15} />
         </button>
       </div>
     );
+  }
   const progress = importing && busyMsg.match(/(?:第|OCR) (\d+) \/ (\d+) (?:页|·)/);
   return (
     <div role="status" className="import-notice" data-local={!!upload.localPdf}>
@@ -102,7 +151,12 @@ export function ImportNotice({ upload, chooseFiles }: ImportNoticeProps) {
         )}
       </span>
       {upload.localPdf?.cancel && (
-        <button type="button" aria-label="取消本地 PDF 导入" onClick={upload.localPdf.cancel}>
+        <button
+          ref={cancel}
+          type="button"
+          aria-label="取消本地 PDF 导入"
+          onClick={upload.localPdf.cancel}
+        >
           取消
         </button>
       )}
@@ -235,7 +289,7 @@ function PaperRow({
   );
 }
 
-function ShelfContents({ upload }: { upload: PaperImports }) {
+function ShelfContents({ upload, inspectImport }: ImportProps) {
   const { papers, selectedPaperIds, selectPapers, archivedPapers, restorePaper } = useLibrary();
   const labels = usePaperLabels(
     useMemo(() => [...papers, ...archivedPapers], [papers, archivedPapers]),
@@ -287,9 +341,11 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
         </div>
         <button
           type="button"
-          disabled={importing}
+          data-pdf-trigger
+          disabled={importing && !upload.localPdf}
+          aria-disabled={importing}
           className="shelf-import"
-          onClick={() => input.current?.click()}
+          onClick={importing ? undefined : () => input.current?.click()}
         >
           <Upload size={17} /> 导入文献 <span>PDF / CSV</span>
         </button>
@@ -322,7 +378,11 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
         </div>
       </div>
       <div className="shelf-scroll">
-        <ImportNotice upload={upload} chooseFiles={() => input.current?.click()} />
+        <ImportNotice
+          upload={upload}
+          inspectImport={inspectImport}
+          chooseFiles={() => input.current?.click()}
+        />
         {lastDup && (
           <div className="dup-notice">
             <div className="flex justify-between gap-2">
@@ -440,7 +500,7 @@ function ShelfContents({ upload }: { upload: PaperImports }) {
   );
 }
 
-export function SourcesRail({ upload }: { upload: PaperImports }) {
+export function SourcesRail({ upload, inspectImport }: ImportProps) {
   const { drawer, inline, close } = useShelf();
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -452,7 +512,7 @@ export function SourcesRail({ upload }: { upload: PaperImports }) {
   if (inline)
     return (
       <aside aria-label="文献源侧栏" className="shelf">
-        <ShelfContents upload={upload} />
+        <ShelfContents upload={upload} inspectImport={inspectImport} />
       </aside>
     );
   if (!drawer) return null;

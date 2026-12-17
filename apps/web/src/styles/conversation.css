@@ -542,52 +542,66 @@
   box-shadow: 0 0 0 1px var(--accent) inset;
 }
 /* In a short report viewport keep the question and actions on one line.
-   Receipts, attachments and narrow split panes retain the stacked editor. */
+   One PDF notice can span both columns. Batches and attachments stay stacked. */
 @media (orientation: landscape) and (max-height: 480px) {
   @container (min-width: 510px) {
     .chat-pane[data-inspecting='true'] .chat-footer {
       padding-block: 3px max(4px, env(safe-area-inset-bottom));
     }
-    .chat-pane[data-inspecting='true'] .chat-footer .composer:has(> textarea:first-child) {
+    .chat-pane[data-inspecting='true']
+      .chat-footer
+      .composer:has(
+        > textarea:first-child,
+        > .composer-imports:first-child > .import-notice:only-child
+      ) {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
       gap: 2px 8px;
       padding: 5px 10px;
       border-radius: 14px;
       align-items: center;
-    }
-    .chat-pane[data-inspecting='true'] .chat-footer .composer textarea:first-child {
-      min-width: 0;
-      margin: 0;
-      line-height: 1.5;
-    }
-    .chat-pane[data-inspecting='true'] .chat-footer textarea:first-child + .composer-tools {
-      margin: 0;
-      gap: 3px;
-    }
-    .chat-pane[data-inspecting='true'] .chat-footer textarea:first-child ~ .composer-note {
-      grid-column: 1/-1;
-      margin-block: 0;
-      min-height: 0;
+      &:has(> .composer-imports) {
+        padding-block: 3px;
+        row-gap: 1px;
+      }
+      & .import-notice {
+        margin-block: 0;
+      }
+      & .import-notice[data-local='true'] {
+        padding-block: 2px;
+      }
+      & > .composer-imports,
+      & > .composer-note {
+        grid-column: 1 / -1;
+        min-width: 0;
+      }
+      & textarea {
+        min-width: 0;
+        margin: 0;
+        line-height: 1.5;
+      }
+      & .composer-tools {
+        margin: 0;
+        gap: 3px;
+      }
+      & .composer-note {
+        margin-block: 0;
+        min-height: 0;
+      }
+      @container (max-width:900px) {
+        & textarea::placeholder {
+          font-size: 13px;
+        }
+        & .composer-tools button {
+          padding-inline: 8px;
+        }
+        & .composer-tools button[aria-pressed] span {
+          display: none;
+        }
+      }
     }
     .chat-pane[data-inspecting='true'] .chat-content:has(.consistency[data-explicit='true']) {
       padding-top: 0;
-    }
-  }
-  @container (min-width:510px) and (max-width:900px) {
-    .chat-pane[data-inspecting='true'] .chat-footer textarea:first-child::placeholder {
-      font-size: 13px;
-    }
-    .chat-pane[data-inspecting='true'] .chat-footer textarea:first-child + .composer-tools button {
-      padding-inline: 8px;
-    }
-    .chat-pane[data-inspecting='true']
-      .chat-footer
-      textarea:first-child
-      + .composer-tools
-      button[aria-pressed]
-      span {
-      display: none;
     }
   }
 }

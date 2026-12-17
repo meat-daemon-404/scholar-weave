@@ -16,10 +16,12 @@ import { useShelf } from '../lib/shelf';
 import { ImportNotice } from './SourcesRail';
 import { useLibrary } from '../lib/workspace-store';
 import type { ResearchChat } from '../lib/use-research-chat';
+import type { PaperCheck } from '../lib/inspect-paper';
 import type { PaperImports } from '../lib/use-paper-imports';
 
 interface ComposerProps {
   scanAction?: ReactNode;
+  inspectImport?: (check: PaperCheck) => void;
   chat: ResearchChat;
   upload: PaperImports;
   attach: () => void;
@@ -158,6 +160,7 @@ export function ResearchComposer({
   ask,
   chooseSources,
   scanAction,
+  inspectImport,
 }: ComposerProps) {
   const shelf = useShelf();
   const empty = !chat.turns.length;
@@ -203,7 +206,7 @@ export function ResearchComposer({
                 {upload.busyMsg}
               </span>
             ) : (
-              <ImportNotice upload={upload} chooseFiles={attach} />
+              <ImportNotice upload={upload} chooseFiles={attach} inspectImport={inspectImport} />
             ))}
           {upload.lastDup && (
             <button
@@ -242,8 +245,10 @@ export function ResearchComposer({
           <SourcePicker chooseSources={chooseSources} />
           <button
             type="button"
-            disabled={upload.importing}
-            onClick={attach}
+            data-pdf-trigger
+            disabled={upload.importing && !upload.localPdf}
+            aria-disabled={upload.importing}
+            onClick={upload.importing ? undefined : attach}
             aria-label="上传 PDF 或 CSV"
             title="上传 PDF 或 CSV"
           >

@@ -249,8 +249,19 @@ export function ResearchHomePage({
     else document.querySelector<HTMLInputElement>('.shelf input[type="search"]')?.focus();
   }, [shelf]);
 
+  // The open report still belongs to the previous paper. Offer a separate,
+  // explicit scan only for the newly imported original.
+  const inspectImport =
+    latestCheck &&
+    latestCheck.id !== upload.importedId &&
+    !chat.streaming &&
+    !studioTab &&
+    !shelf.drawer
+      ? runScan
+      : undefined;
   const composer = (
     <ResearchComposer
+      inspectImport={inspectImport}
       scanAction={
         !empty && (
           <InspectionLaunch compact run={runScan} busy={upload.importing || chat.streaming} />
@@ -265,7 +276,7 @@ export function ResearchHomePage({
   );
   return (
     <div className="workspace" data-split={studioTab !== null} data-expanded={studioExpanded}>
-      <SourcesRail upload={upload} />
+      <SourcesRail upload={upload} inspectImport={inspectImport} />
       <section
         id="conversation"
         tabIndex={-1}
@@ -275,7 +286,7 @@ export function ResearchHomePage({
         data-inspecting={
           !!latestCheck?.explicit &&
           !chat.attachedCsv &&
-          (!upload.importing || !!inReport) &&
+          (!upload.importing || !!inReport || !!upload.localPdf) &&
           !chat.streaming
         }
         onDragOver={(e) => {

@@ -211,3 +211,81 @@ test('same title and page count keep distinct identities from report to original
   }
   expect(requests).toEqual([]);
 });
+
+test('a second import keeps the first report and offers a new report only on request', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 568, height: 320 } : { width: 1366, height: 768 });
+  const requests: string[] = [];
+  await page.route('**/api/**', (r) => {
+    if (r.request().url().endsWith('/api/research/health'))
+      return r.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'controlled' } });
+    requests.push(r.request().url());
+    return r.abort();
+  });
+  await page.goto('/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const reports = page.locator('.consistency');
+  const first = page.waitForEvent('filechooser');
+  await button('导入我的论文').press('Enter');
+  await (await first).setFiles('examples/J12.pdf');
+  await page.locator('.scan-launch[data-demo=false]').press('Enter');
+  await expect(reports.first()).toContainText('不直接计算差值');
+  await page.evaluate(() => {
+    const read = File.prototype.arrayBuffer;
+    File.prototype.arrayBuffer = function (this: File) {
+      return new Promise<ArrayBuffer>((resolve, reject) => {
+        window.addEventListener('resume-pdf', () => read.call(this).then(resolve, reject), {
+          once: true,
+        });
+      });
+    };
+  });
+  const trigger = button('上传 PDF 或 CSV');
+  const cancel = button('取消本地 PDF 导入');
+  const prompt = page.getByLabel('输入科研目标或问题');
+  const resume = () => page.evaluate(() => window.dispatchEvent(new Event('resume-pdf')));
+  async function choose(name: string, value: number) {
+    const picker = page.waitForEvent('filechooser');
+    await trigger.press('Enter');
+    await (
+      await picker
+    ).setFiles(
+      fixture(name, [
+        ['Abstract', 'Model A accuracy was ' + value + '%.'],
+        ['Results', 'Model A accuracy was 78%.'],
+      ]),
+    );
+    await expect(cancel).toBeFocused();
+    await expect(cancel).toBeInViewport({ ratio: 1 });
+  }
+  await choose('Cancelled', 61);
+  await cancel.press('Enter');
+  await expect(trigger).toBeFocused();
+  await choose('Replication', 73);
+  await resume();
+  const scan = button('检测新论文：Replication');
+  await expect(scan).toBeFocused();
+  await expect(scan).toBeInViewport({ ratio: 1 });
+  const previous = reports.first().locator('.cons-grid strong');
+  await expect(previous).toHaveText(['81.2%', '84.5%']);
+  for (const value of await previous.all()) await expect(value).toBeInViewport({ ratio: 1 });
+  await expect(reports).toHaveCount(1);
+  await expect(reports.first()).toContainText('J12');
+  await expect(button('选择论文检测内部矛盾')).toBeEnabled();
+  await scan.press('Enter');
+  await expect(reports).toHaveCount(2);
+  await expect(reports.last()).toBeFocused();
+  await expect(reports.last().locator('.cons-grid strong')).toHaveText(['73%', '78%']);
+  await expect(reports.first()).toContainText('不直接计算差值');
+  await expect(scan).toHaveCount(0);
+  await choose('Followup', 82);
+  await prompt.fill('保留这行');
+  await resume();
+  await expect(button('已选 3 篇文献')).toBeVisible();
+  await expect(prompt).toBeFocused();
+  await expect(prompt).toHaveValue('保留这行');
+  await expect(reports).toHaveCount(2);
+  expect(requests).toEqual([]);
+});
