@@ -1301,12 +1301,6 @@
   font-size: 14px;
   color: var(--ink-2);
 }
-.scan-page > button {
-  align-self: flex-start;
-  color: var(--ink-3);
-  font-size: 12px;
-  margin-top: auto;
-}
 .source-detail header {
   color: var(--ink-3);
   font-size: 13px;

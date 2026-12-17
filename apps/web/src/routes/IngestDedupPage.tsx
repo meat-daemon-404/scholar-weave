@@ -14,7 +14,7 @@ import {
   BookMarked,
   ArrowLeftRight,
 } from 'lucide-react';
-import { PaperDetails } from '../components/PaperDetails';
+import { PaperDetails, type ScanFeedback } from '../components/PaperDetails';
 import { VersionComparison } from '../components/VersionComparison';
 import '../styles/studio-tools.css';
 import '../styles/paper-evidence.css';
@@ -109,6 +109,7 @@ export function IngestDedupPage({
     });
   }, [comparison, setComparison]);
   const [uploadStatus, setUploadStatus] = useState('');
+  const [scanFeedback, setScanFeedback] = useState<ScanFeedback | null>(null);
   const [filter, setFilter] = useState('');
   const librarySearch = useRef<HTMLInputElement>(null);
   const search = filter.trim().toLowerCase();
@@ -219,18 +220,25 @@ export function IngestDedupPage({
   }, [activeTab, paperA, paperB, texts]);
   async function retryPage(page: number) {
     if (isParsing || !activePaper.pages) return;
+    const update = (state: ScanFeedback['state'], message: string) =>
+      setScanFeedback({ paperId: activePaper.id, page, state, message });
     setIsParsing(true);
+    update('busy', '正在读取本地原件…');
     try {
       const raw = await loadPdfBinary(activePaper.id);
-      if (!raw) throw new Error('请先导入 PDF 原件');
+      if (!raw) throw new Error('未读到本地原件。点击页码检查原件，或重新导入 PDF。');
       const result = await parsePdfBuffer(raw, {
         retry: { page, previous: activePaper.pages },
-        onProgress: setUploadStatus,
+        onProgress: (message) =>
+          update('busy', message.startsWith('OCR ') ? '正在本地识别英文…' : message),
       });
       if (result.pages[page - 1]?.ocrStatus === 'low-quality')
         throw new Error('本次识别质量较低，保留原内容。请打开原件逐项核对。');
+      if (result.pages[page - 1]?.ocrStatus === 'failed')
+        throw new Error('识别失败，已保留原内容。请检查原页或稍后重试。');
       if (result.pages[page - 1]?.ocrStatus !== 'recognized')
-        throw new Error('未识别到文字，保留原内容。请确认该页有字且语言包可用。');
+        throw new Error('未识别到文字，已保留原内容。请核对原页。');
+      update('busy', '正在更新检索索引…');
       await addPaper(
         {
           ...activePaper,
@@ -242,9 +250,9 @@ export function IngestDedupPage({
         },
         result.storageBuf,
       );
-      setUploadStatus(`已更新第 ${page} 页和检索索引`);
+      update('done', '文字和检索索引已更新，读数仍需核对。');
     } catch (e) {
-      setUploadStatus(e instanceof Error ? e.message : '识别失败，请稍后重试');
+      update('error', e instanceof Error ? e.message : '识别失败，请稍后重试');
     } finally {
       setIsParsing(false);
     }
@@ -840,7 +848,7 @@ export function IngestDedupPage({
           key={activeTab + '-' + activePaper.id}
           tab={activeTab}
           busy={isParsing}
-          status={uploadStatus}
+          feedback={scanFeedback?.paperId === activePaper.id ? scanFeedback : null}
           retry={retryPage}
           onAsk={onAsk}
         />

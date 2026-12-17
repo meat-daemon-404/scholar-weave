@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   BookOpen,
@@ -13,10 +13,17 @@ import { useLibrary, useStudioUi } from '../lib/workspace-store';
 import { focusLine } from '../lib/excerpt-focus';
 import { scanTableLines } from '../lib/pdf-parser';
 
+export interface ScanFeedback {
+  paperId: string;
+  page: number;
+  state: 'busy' | 'done' | 'error';
+  message: string;
+}
+
 interface Props {
   tab: 'ocr' | 'extract' | 'textbook';
   busy: boolean;
-  status: string;
+  feedback: ScanFeedback | null;
   retry: (page: number) => Promise<void>;
   onAsk?: (paperId: string, page: number, text: string) => void;
 }
@@ -30,7 +37,7 @@ const scanState = {
   recognized: '已提取文字',
 };
 
-export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
+export function PaperDetails({ tab, busy, feedback, retry, onAsk }: Props) {
   const { papers, activePaper: paper, setActivePaperId, selectedPaperIds } = useLibrary();
   const { openCitationInReader } = useStudioUi();
   const [limit, setLimit] = useState(30);
@@ -44,13 +51,24 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
     [tab, paper],
   );
   const pending = scans.filter((p) => p.ocrStatus === 'pending').length;
-  const unread = scans.filter(
-    (p) => !p.ocrStatus || ['failed', 'low-quality', 'empty'].includes(p.ocrStatus),
-  );
+  const needsReview = (p: (typeof scans)[number]) =>
+    !p.ocrStatus || ['failed', 'low-quality', 'empty'].includes(p.ocrStatus);
+  const unread = scans.filter(needsReview);
   const recognized = scans.filter((p) => p.ocrStatus === 'recognized').length;
   const skipped = scans.filter((p) => p.ocrStatus === 'blank').length;
   const lowQuality = scans.filter((p) => p.ocrStatus === 'low-quality').length;
-  const pendingOnly = filter === 'unread' && unread.length > 0;
+  const [retrying, setRetrying] = useState<number>();
+  const footer = useRef<HTMLDivElement>(null);
+  const feedbackId = useId();
+  const pendingOnly = filter === 'unread';
+  // Keep the last result in place until the next retry or filter change.
+  // Losing this card during an index update also loses keyboard focus.
+  const displayed = pendingOnly ? scans.filter((p) => p.num === retrying || needsReview(p)) : scans;
+  useLayoutEffect(() => {
+    const node = footer.current;
+    if (!node || !node.contains(document.activeElement)) return;
+    node.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [feedback]);
   const candidates = useMemo(
     () =>
       tab !== 'extract'
@@ -81,11 +99,7 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
   );
   const visible = candidates.filter((c) => filter === 'all' || c.kind === filter);
   const total =
-    tab === 'ocr'
-      ? (pendingOnly ? unread : scans).length
-      : tab === 'textbook'
-        ? paper.chunks.length
-        : visible.length;
+    tab === 'ocr' ? displayed.length : tab === 'textbook' ? paper.chunks.length : visible.length;
   function source(page: number, snippet = '') {
     const label = paper.hasBinary
       ? '第 ' + page + ' 页'
@@ -134,11 +148,6 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
       </div>
       {tab === 'ocr' && (
         <>
-          {!!status && (
-            <p role="status" className="ingest-status">
-              {status}
-            </p>
-          )}
           {!paper.hasBinary || !scans.length ? (
             <div className="details-empty">
               <ScanText size={26} aria-hidden />
@@ -158,11 +167,13 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
                   {skipped > 0 && ' · 跳过空白页 ' + skipped + ' 页'}
                   {lowQuality > 0 && ' · 低质量草稿 ' + lowQuality + ' 页'}
                 </span>
-                {!!unread.length && (
+                {(!!unread.length || pendingOnly) && (
                   <button
                     type="button"
                     aria-pressed={pendingOnly}
+                    disabled={busy}
                     onClick={() => {
+                      setRetrying(undefined);
                       setFilter(pendingOnly ? 'all' : 'unread');
                       setLimit(30);
                     }}
@@ -176,39 +187,72 @@ export function PaperDetails({ tab, busy, status, retry, onAsk }: Props) {
                 只提取文字，数字和公式仍需核对。低质量草稿不参与检索。
               </p>
               <div className="scan-grid">
-                {(pendingOnly ? unread : scans).slice(0, limit).map((p) => (
-                  <article key={p.num} className="scan-page" data-quality={p.ocrStatus}>
-                    <header>
-                      {source(p.num)}
-                      <span data-ready={p.ocrStatus === 'recognized'}>
-                        {p.ocrStatus ? scanState[p.ocrStatus] : '未识别'}
-                      </span>
-                    </header>
-                    {p.ocrDraft ? (
-                      <details className="ocr-draft">
-                        <summary>查看识别草稿</summary>
-                        <p>{p.ocrDraft}</p>
-                      </details>
-                    ) : (
-                      <p className="line-clamp-3">
-                        {p.text.trim().slice(0, 180) ||
-                          (p.ocrStatus === 'blank'
-                            ? '仅检查了正文区域，可打开原页核对边缘内容。'
-                            : p.ocrStatus === 'pending'
-                              ? '可先阅读其他页面。'
-                              : '暂无文本，请查看原页。')}
-                      </p>
-                    )}
-                    <button
-                      type="button"
-                      disabled={busy || !!pending}
-                      onClick={() => void retry(p.num)}
+                {displayed.slice(0, limit).map((p) => {
+                  const notice = feedback?.page === p.num ? feedback : null;
+                  const working = notice?.state === 'busy';
+                  return (
+                    <article
+                      key={p.num}
+                      className="scan-page"
+                      data-quality={p.ocrStatus}
+                      data-retry={notice?.state}
                     >
-                      <RefreshCw size={13} aria-hidden />
-                      重新识别此页
-                    </button>
-                  </article>
-                ))}
+                      <header>
+                        {source(p.num)}
+                        <span data-ready={p.ocrStatus === 'recognized'}>
+                          {p.ocrStatus ? scanState[p.ocrStatus] : '未识别'}
+                        </span>
+                      </header>
+                      {p.ocrDraft ? (
+                        <details className="ocr-draft">
+                          <summary>查看识别草稿</summary>
+                          <p>{p.ocrDraft}</p>
+                        </details>
+                      ) : (
+                        <p className="line-clamp-3">
+                          {p.text.trim().slice(0, 180) ||
+                            (p.ocrStatus === 'blank'
+                              ? '仅检查了正文区域，可打开原页核对边缘内容。'
+                              : p.ocrStatus === 'pending'
+                                ? '可先阅读其他页面。'
+                                : '暂无文本，请查看原页。')}
+                        </p>
+                      )}
+                      <div className="scan-retry" ref={notice ? footer : undefined}>
+                        {notice && (
+                          <div id={feedbackId} role="status" className="scan-notice">
+                            <b>
+                              第 {p.num} 页 ·{' '}
+                              {working
+                                ? '识别中'
+                                : notice.state === 'error'
+                                  ? '未更新'
+                                  : pendingOnly
+                                    ? '已移出待核对'
+                                    : '已提取'}
+                            </b>
+                            {notice.message}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!!pending || (busy && !working)}
+                          aria-disabled={working || undefined}
+                          aria-describedby={notice ? feedbackId : undefined}
+                          aria-label={'重新识别此页 · 第 ' + p.num + ' 页'}
+                          onClick={() => {
+                            if (busy || pending) return;
+                            setRetrying(p.num);
+                            void retry(p.num);
+                          }}
+                        >
+                          <RefreshCw size={14} aria-hidden />
+                          {working ? '正在识别…' : '重新识别此页'}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
             </>
           )}
