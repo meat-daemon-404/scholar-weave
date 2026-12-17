@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useId, useRef, useState } from 'react';
 import {
   ArrowRight,
   MessagesSquare,
@@ -222,10 +222,29 @@ export function StudioAuditPanel() {
   const matchingAudits = auditLogs.filter((log) =>
     log.goal.toLowerCase().includes(auditFilter.trim().toLowerCase()),
   );
+  const history = useRef<HTMLDivElement>(null);
   const activeAudit = selectedAuditId
-    ? (matchingAudits.find((a) => a.id === selectedAuditId) ??
-      (auditFilter ? matchingAudits[0] : undefined))
+    ? matchingAudits.find((a) => a.id === selectedAuditId)
     : matchingAudits[0];
+
+  // An explicit jump from the conversation wins over an old split-pane search.
+  // Typing a filter releases an excluded selection in the same event below.
+  if (selectedAuditId && auditFilter && !activeAudit) setAuditFilter('');
+
+  useLayoutEffect(() => {
+    const strip = history.current;
+    const current = strip?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    if (!strip || !current) return;
+    const bounds = strip.getBoundingClientRect();
+    const button = current.getBoundingClientRect();
+    if (button.left < bounds.left || button.right > bounds.right) {
+      strip.scrollLeft += button.left - bounds.left - (bounds.width - button.width) / 2;
+    }
+    if (selectedAuditId && !strip.closest('.studio')?.contains(document.activeElement)) {
+      const pane = strip.closest('.studio-scroll');
+      if (pane) pane.scrollTop = 0;
+    }
+  }, [activeAudit?.id, matchingAudits.length, selectedAuditId, tab]);
 
   function handleAddAntibody() {
     if (!newTrigger.trim() || !newAvoid.trim() || !newPrescription.trim()) return;
@@ -454,8 +473,180 @@ export function StudioAuditPanel() {
 
       {tab === 'audit' && (
         <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-ink-2">查看最近 40 轮的提示词、工具调用与证据核对结果。</span>
+          {auditLogs.length === 0 ? (
+            <div className="audit-empty">
+              <span>
+                <MessagesSquare size={25} aria-hidden />
+              </span>
+              <h2>还没有问答记录</h2>
+              <p>提问后，你可以在这里核对每一步的原始记录。未通过核对的草稿会单独存放。</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setStudioTab(null);
+                  setStudioExpanded(false);
+                }}
+              >
+                返回问答 <ArrowRight size={16} aria-hidden />
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {(auditLogs.length > 3 || !!auditFilter) && (
+                <label className="audit-filter">
+                  <Search size={15} aria-hidden />
+                  <input
+                    type="search"
+                    aria-label="搜索问答记录"
+                    placeholder="搜索问题"
+                    value={auditFilter}
+                    onChange={(event) => {
+                      const filter = event.target.value;
+                      if (
+                        selectedAuditId &&
+                        !activeAudit?.goal.toLowerCase().includes(filter.trim().toLowerCase())
+                      ) {
+                        setSelectedAuditId(null);
+                      }
+                      setAuditFilter(filter);
+                    }}
+                  />
+                  <span role="status">
+                    {matchingAudits.length} / {auditLogs.length}
+                  </span>
+                </label>
+              )}
+              <div ref={history} className="audit-history" role="group" aria-label="问答记录">
+                {!matchingAudits.length && (
+                  <p role="status">没有匹配的问题。请换个关键词，或清空搜索。</p>
+                )}
+                {matchingAudits.map((rec) => (
+                  <button
+                    key={rec.id}
+                    type="button"
+                    aria-pressed={activeAudit?.id === rec.id}
+                    title={rec.goal}
+                    onClick={() => setSelectedAuditId(rec.id)}
+                    className={`max-w-[240px] truncate rounded-xl px-3 py-1.5 text-left text-[11px] transition-colors ${
+                      activeAudit?.id === rec.id
+                        ? 'bg-accent-soft font-semibold text-accent'
+                        : 'bg-surface-1 text-ink-2 hover:bg-surface-hover hover:text-ink'
+                    }`}
+                  >
+                    {rec.goal}
+                  </button>
+                ))}
+              </div>
+
+              {!activeAudit && !auditFilter && selectedAuditId && (
+                <p role="status" className="text-sm text-ink-3">
+                  本轮记录已清除或已超出最近 40 条记录。
+                </p>
+              )}
+              {activeAudit && (
+                <div
+                  className="audit-entry flex flex-col gap-3 rounded-2xl bg-surface-1 p-4"
+                  data-isolated={!!activeAudit.isolatedDraft}
+                  key={activeAudit.id}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <strong className="text-sm text-ink">{activeAudit.goal}</strong>
+                    <span className="font-mono text-[11px] text-ink-3 tabular-nums">
+                      <span title={activeAudit.modelUsed}>
+                        {activeAudit.mode === 'llm-grounded'
+                          ? activeAudit.modelUsed
+                          : activeAudit.modelUsed === 'deterministic-fallback'
+                            ? '本地回退'
+                            : '本地检索'}
+                      </span>{' '}
+                      · {activeAudit.latencyMs} ms
+                    </span>
+                  </div>
+                  <p className="audit-verdict" role="status">
+                    <strong>{activeAudit.evidenceStatus || '未记录核验状态'}</strong>
+                  </p>
+                  <div className="audit-labels audit-blocks flex flex-wrap gap-1.5 tabular-nums">
+                    {activeAudit.unverifiedNumbersBlocked.length > 0 && (
+                      <span className="rounded-full bg-danger-wash px-2.5 py-0.5 text-[11px] font-medium text-danger">
+                        拦截数字：{activeAudit.unverifiedNumbersBlocked.join(', ')}
+                      </span>
+                    )}
+                    {activeAudit.unverifiedCitationsBlocked &&
+                      activeAudit.unverifiedCitationsBlocked.length > 0 && (
+                        <span className="rounded-full bg-danger-wash px-2.5 py-0.5 text-[11px] font-medium text-danger">
+                          拦截引用：{activeAudit.unverifiedCitationsBlocked.join(', ')}
+                        </span>
+                      )}
+                  </div>
+                  {activeAudit.isolatedDraft && (
+                    <details className="audit-draft rounded-xl bg-gold-wash p-3 text-xs">
+                      <summary>未核实草稿 · 仅供审计</summary>
+                      <div className="mt-2 whitespace-pre-wrap break-words">
+                        {activeAudit.isolatedDraft}
+                      </div>
+                    </details>
+                  )}
+                  {activeAudit.toolTrace?.length > 0 && (
+                    <details className="audit-steps" open={!!activeAudit.isolatedDraft}>
+                      <summary>本轮溯源轨迹 · {activeAudit.toolTrace.length} 步</summary>
+                      <ol>
+                        {activeAudit.toolTrace.map((step, index) => (
+                          <li key={index} data-warning={step.passed === false}>
+                            <strong>{step.title}</strong>
+                            <p>{step.detail}</p>
+                          </li>
+                        ))}
+                      </ol>
+                    </details>
+                  )}
+                  {activeAudit.candidateCount !== undefined && (
+                    <details className="text-xs leading-relaxed text-ink-2">
+                      <summary className="cursor-pointer">
+                        证据与响应 · {activeAudit.candidateCount} 条候选
+                        {activeAudit.firstTextMs !== undefined
+                          ? ' · 首段正文 ' + activeAudit.firstTextMs + ' ms'
+                          : ''}
+                      </summary>
+                      <p>
+                        {activeAudit.citedSources
+                          ? '可定位引用编号 ' +
+                            activeAudit.resolvedSources +
+                            ' / ' +
+                            activeAudit.citedSources
+                          : '本轮无可统计的模型引用编号'}
+                        。可定位不代表内容已证实。
+                      </p>
+                      {!!requests.length && (
+                        <p>
+                          本机保留记录中 {requests.length} 次模型请求，{failed}{' '}
+                          次失败。取消、冷却和纯本地轮次不计。首段正文从发起请求计时，包含尚未核验的草稿。
+                        </p>
+                      )}
+                    </details>
+                  )}
+                  <div className="audit-labels flex flex-wrap gap-1.5 tabular-nums">
+                    <span className="rounded-full bg-card px-2.5 py-0.5 text-[11px] font-medium text-ink-2">
+                      {activeAudit.mode === 'llm-grounded'
+                        ? '文本匹配参考值 ' + (activeAudit.groundednessScore * 100).toFixed(0) + '%'
+                        : '本地结果'}
+                    </span>
+                    <span className="rounded-full bg-gold-wash px-2.5 py-0.5 text-[11px] font-medium text-gold-ink">
+                      唤醒免疫 {activeAudit.recalledAntibodies.length} 条
+                    </span>
+                    <span>历史记忆{activeAudit.memoryEnabled === false ? '关' : '开'}</span>
+                  </div>
+                  {activeAudit.mode === 'llm-grounded' && (
+                    <p className="text-xs text-ink-2">文本匹配度不能衡量回答的准确率。</p>
+                  )}
+                  <AuditPrompt audit={activeAudit} />
+                </div>
+              )}
+            </div>
+          )}
+          <div className="audit-exports flex flex-wrap items-center justify-between gap-2">
+            <span className="text-ink-2">
+              导出本机保留的全部记录（最多 40 轮），包含提示词和引用片段，不含隔离草稿。
+            </span>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -504,163 +695,6 @@ export function StudioAuditPanel() {
                 <Trash2 size={14} />
                 确认清空
               </button>
-            </div>
-          )}
-          {auditLogs.length === 0 ? (
-            <div className="audit-empty">
-              <span>
-                <MessagesSquare size={25} aria-hidden />
-              </span>
-              <h2>还没有问答记录</h2>
-              <p>提问后，你可以在这里核对每一步的原始记录。未通过核对的草稿会单独存放。</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setStudioTab(null);
-                  setStudioExpanded(false);
-                }}
-              >
-                返回问答 <ArrowRight size={16} aria-hidden />
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3">
-              {(auditLogs.length > 3 || !!auditFilter) && (
-                <label className="audit-filter">
-                  <Search size={15} aria-hidden />
-                  <input
-                    type="search"
-                    aria-label="搜索问答记录"
-                    placeholder="搜索问题"
-                    value={auditFilter}
-                    onChange={(event) => setAuditFilter(event.target.value)}
-                  />
-                  <span>
-                    {matchingAudits.length} / {auditLogs.length}
-                  </span>
-                </label>
-              )}
-              <div className="audit-history" role="group" aria-label="问答记录">
-                {!matchingAudits.length && (
-                  <p role="status">没有匹配的问题。请换个关键词，或清空搜索。</p>
-                )}
-                {matchingAudits.map((rec) => (
-                  <button
-                    key={rec.id}
-                    type="button"
-                    aria-pressed={activeAudit?.id === rec.id}
-                    title={rec.goal}
-                    onClick={() => setSelectedAuditId(rec.id)}
-                    className={`max-w-[240px] truncate rounded-xl px-3 py-1.5 text-left text-[11px] transition-colors ${
-                      activeAudit?.id === rec.id
-                        ? 'bg-accent-soft font-semibold text-accent'
-                        : 'bg-surface-1 text-ink-2 hover:bg-surface-hover hover:text-ink'
-                    }`}
-                  >
-                    {rec.goal}
-                  </button>
-                ))}
-              </div>
-
-              {!activeAudit && !auditFilter && selectedAuditId && (
-                <p role="status" className="text-sm text-ink-3">
-                  本轮记录已清除或已超出最近 40 条记录。
-                </p>
-              )}
-              {activeAudit && (
-                <div
-                  className="audit-entry flex flex-col gap-3 rounded-2xl bg-surface-1 p-4"
-                  data-isolated={!!activeAudit.isolatedDraft}
-                  key={activeAudit.id}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <strong className="text-sm text-ink">{activeAudit.goal}</strong>
-                    <span className="font-mono text-[11px] text-ink-3 tabular-nums">
-                      <span title={activeAudit.modelUsed}>
-                        {activeAudit.mode === 'llm-grounded'
-                          ? activeAudit.modelUsed
-                          : activeAudit.modelUsed === 'deterministic-fallback'
-                            ? '本地回退'
-                            : '本地检索'}
-                      </span>{' '}
-                      · {activeAudit.latencyMs} ms
-                    </span>
-                  </div>
-                  {activeAudit.candidateCount !== undefined && (
-                    <details className="text-xs leading-relaxed text-ink-2">
-                      <summary className="cursor-pointer">
-                        证据与响应 · {activeAudit.candidateCount} 条候选
-                        {activeAudit.firstTextMs !== undefined
-                          ? ' · 首段正文 ' + activeAudit.firstTextMs + ' ms'
-                          : ''}
-                      </summary>
-                      <p>
-                        {activeAudit.citedSources
-                          ? '可定位引用编号 ' +
-                            activeAudit.resolvedSources +
-                            ' / ' +
-                            activeAudit.citedSources
-                          : '本轮无可统计的模型引用编号'}
-                        。可定位不代表内容已证实。
-                      </p>
-                      {!!requests.length && (
-                        <p>
-                          本机保留记录中 {requests.length} 次模型请求，{failed}{' '}
-                          次失败。取消、冷却和纯本地轮次不计。首段正文从发起请求计时，包含尚未核验的草稿。
-                        </p>
-                      )}
-                    </details>
-                  )}
-                  <div className="audit-labels flex flex-wrap gap-1.5 tabular-nums">
-                    <span className="rounded-full bg-card px-2.5 py-0.5 text-[11px] font-medium text-ink-2">
-                      {activeAudit.mode === 'llm-grounded'
-                        ? '文本匹配参考值 ' + (activeAudit.groundednessScore * 100).toFixed(0) + '%'
-                        : '本地结果'}
-                    </span>
-                    <span className="rounded-full bg-gold-wash px-2.5 py-0.5 text-[11px] font-medium text-gold-ink">
-                      唤醒免疫 {activeAudit.recalledAntibodies.length} 条
-                    </span>
-                    {activeAudit.unverifiedNumbersBlocked.length > 0 && (
-                      <span className="rounded-full bg-danger-wash px-2.5 py-0.5 text-[11px] font-medium text-danger">
-                        拦截数字：{activeAudit.unverifiedNumbersBlocked.join(', ')}
-                      </span>
-                    )}
-                    {activeAudit.unverifiedCitationsBlocked &&
-                      activeAudit.unverifiedCitationsBlocked.length > 0 && (
-                        <span className="rounded-full bg-danger-wash px-2.5 py-0.5 text-[11px] font-medium text-danger">
-                          拦截引用：{activeAudit.unverifiedCitationsBlocked.join(', ')}
-                        </span>
-                      )}
-                  </div>
-                  <p className="text-xs text-ink-2">
-                    <strong>{activeAudit.evidenceStatus || '未记录核验状态'}</strong> · 历史记忆
-                    {activeAudit.memoryEnabled === false ? '关' : '开'}
-                    {activeAudit.mode === 'llm-grounded' && ' · 文本匹配度不能衡量回答的准确率。'}
-                  </p>
-                  {activeAudit.isolatedDraft && (
-                    <details className="rounded-xl bg-gold-wash p-3 text-xs">
-                      <summary>未核实草稿 · 仅供审计</summary>
-                      <div className="mt-2 whitespace-pre-wrap break-words">
-                        {activeAudit.isolatedDraft}
-                      </div>
-                    </details>
-                  )}
-                  {activeAudit.toolTrace?.length > 0 && (
-                    <details className="audit-steps" open={!!activeAudit.isolatedDraft}>
-                      <summary>本轮溯源轨迹 · {activeAudit.toolTrace.length} 步</summary>
-                      <ol>
-                        {activeAudit.toolTrace.map((step, index) => (
-                          <li key={index} data-warning={step.passed === false}>
-                            <strong>{step.title}</strong>
-                            <p>{step.detail}</p>
-                          </li>
-                        ))}
-                      </ol>
-                    </details>
-                  )}
-                  <AuditPrompt audit={activeAudit} />
-                </div>
-              )}
             </div>
           )}
         </div>

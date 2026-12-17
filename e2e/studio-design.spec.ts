@@ -449,3 +449,74 @@ test('stable library search keeps the matched paper and its actions in view acro
   await expect(items.locator('mark')).toHaveCount(0);
   expect(posts).toEqual([]);
 });
+
+test('audit jump reveals the exact quarantined turn before exports and survives stale filters', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'controlled' } }),
+  );
+  const delta = 'Alpine produced 42 fruits, Coast produced 76 fruits.';
+  let requests = 0;
+  await page.route('**/api/research/agent/stream', (r) => {
+    requests++;
+    return r.fulfill({
+      contentType: 'text/event-stream',
+      body: 'data: ' + JSON.stringify({ delta }) + '\n\ndata: [DONE]\n\n',
+    });
+  });
+  await page.reload();
+  await expect(page.locator('.model-select')).toContainText('controlled');
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      fixture('Orchid Study', [
+        [
+          'Harvest Measurements',
+          'OrchidDelta trial. Trees produced 76 fruits in group Alpine and 42 fruits in group',
+          'Coast. Weather conditions were recorded separately.',
+        ],
+      ]),
+    );
+  await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
+  const goal = (i: number) => 'OrchidDelta Alpine fruits ' + i + ' · 核对两组测量值';
+  for (let i = 1; i <= 5; i++) {
+    await page.getByLabel('输入科研目标或问题').fill(goal(i));
+    await button(page, '发送').click();
+    await expect(page.locator('.research-turn')).toHaveCount(i);
+    await expect(page.locator('.answer-status').last()).toContainText('草稿已隔离');
+  }
+  const jumps = button(page, '查看本轮审计');
+  await jumps.first().click();
+  const entry = page.locator('.audit-entry');
+  const strip = page.getByRole('group', { name: '问答记录' });
+  await expect(strip.getByRole('button', { name: goal(1) })).toBeInViewport({ ratio: 0.99 });
+  await expect(entry.locator('.audit-verdict')).toContainText('草稿已隔离');
+  await expect(entry.locator('.audit-verdict')).toBeInViewport({ ratio: 1 });
+  await expect(entry.locator('.audit-blocks')).toContainText(/42.*76/);
+  await expect(entry.locator('.audit-draft summary')).toBeInViewport({ ratio: 1 });
+  await expect(entry.locator('.audit-steps summary')).toBeInViewport({ ratio: 0.99 });
+  await entry.locator('.audit-draft summary').click();
+  await expect(entry.getByText(delta, { exact: true })).toBeVisible();
+  const filter = page.getByLabel('搜索问答记录');
+  await filter.fill('fruits 3');
+  await expect(entry.locator('strong').first()).toHaveText(goal(3));
+  await expect(entry.getByText(delta, { exact: true })).not.toBeVisible();
+  if (!isMobile) {
+    await jumps.nth(1).click();
+    await expect(entry.locator('strong').first()).toHaveText(goal(2));
+    await expect(filter).toHaveValue('');
+    await expect(page.locator('.studio-bar h2')).toBeFocused();
+  }
+  const saved = page.waitForEvent('download');
+  await button(page, '导出 JSON').click();
+  const data = JSON.parse(await readFile(await (await saved).path(), 'utf8'));
+  expect(data.records).toHaveLength(5);
+  for (const record of data.records) expect(record).not.toHaveProperty('isolatedDraft');
+  await page.locator('.studio-bar').getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(jumps.nth(isMobile ? 0 : 1)).toBeFocused();
+  expect(requests).toBe(5);
+});

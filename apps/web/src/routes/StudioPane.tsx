@@ -110,7 +110,8 @@ interface StudioProps {
   setInput: Dispatch<SetStateAction<string>>;
 }
 export function StudioPane({ onScan, note, attachedCsv, setAttachedCsv, setInput }: StudioProps) {
-  const { studioTab, setStudioTab, studioExpanded, setStudioExpanded } = useStudioUi();
+  const { studioTab, setStudioTab, studioExpanded, setStudioExpanded, selectedAuditId } =
+    useStudioUi();
   const { papers, activePaper } = useLibrary();
   const heading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -166,6 +167,21 @@ export function StudioPane({ onScan, note, attachedCsv, setAttachedCsv, setInput
       opener.current = null;
     }
   }, [studioTab]);
+
+  // A second audit jump in split view does not switch tabs. Return to
+  // that turn instead of the button that originally opened the pane.
+  useLayoutEffect(() => {
+    const current = document.activeElement;
+    if (
+      studioTab === 'audit' &&
+      selectedAuditId &&
+      current instanceof HTMLElement &&
+      current.matches('.turn-audit, .review-jump')
+    ) {
+      opener.current = current;
+      heading.current?.focus({ preventScroll: true });
+    }
+  }, [studioTab, selectedAuditId]);
 
   const title = !studioTab
     ? ''
