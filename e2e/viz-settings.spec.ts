@@ -391,3 +391,44 @@ test('crowded scatter plots keep the fit, repeated observations and full labels 
     .getAttribute('src');
   expect(decodeURIComponent(src!)).toContain('X = 21.9');
 });
+
+test('short landscape keeps the chart, selected reading and export actions together', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 568, height: 320 } : { width: 844, height: 390 });
+  const plot = page.getByRole('img', { name: '图表预览' });
+  const svg = button(page, '下载 SVG');
+  const point = page.getByLabel('查看柱形图数据点');
+  const within = async () => {
+    await expect(plot).toBeInViewport({ ratio: 0.99 });
+    await expect(svg).toBeInViewport({ ratio: 0.99 });
+    await expect(button(page, '插入草稿')).toBeInViewport({ ratio: 0.99 });
+  };
+  await within();
+  await page
+    .getByLabel('导入 CSV', { exact: true })
+    .setInputFiles({
+      name: 'results.csv',
+      mimeType: 'text/csv',
+      buffer: Buffer.from('Method,Latency_ms\nOrchid,11\nFern,35\nPine,17'),
+    });
+  await expect(plot).toContainText('Fern');
+  await expect(point).toBeInViewport({ ratio: 0.99 });
+  await point.selectOption('1');
+  await button(page, '图表设置').click();
+  await expect(page.getByLabel('图表类型')).toBeFocused();
+  await button(page, '返回预览 ↑').press('Enter');
+  await expect(plot).toBeFocused();
+  await within();
+  const download = page.waitForEvent('download');
+  await svg.click();
+  expect((await download).suggestedFilename()).toMatch(/\.svg$/);
+  await button(page, '专注展示').click();
+  await expect(button(page, '退出展示')).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press('Escape');
+  await expect(button(page, '专注展示')).toBeFocused();
+  await within();
+  await expect(point).toHaveValue('1');
+  await expect(point).toBeInViewport({ ratio: 0.99 });
+});
