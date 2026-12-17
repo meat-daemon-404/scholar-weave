@@ -142,3 +142,51 @@ test('a pending second PDF is not missing, and a failed read stays recoverable a
   await expect(a).toHaveValue(updated);
   await expect(b).toHaveValue(base);
 });
+
+test('paragraph search recovers without losing the selected kind or discarding a matching query', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: false } }),
+  );
+  await page.route('**/api/research/agent/**', (r) => r.abort());
+  await page.goto('/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('文献与版本').click();
+  await button('跨版本对比').click();
+  const filter = button('修订 3');
+  await filter.press('Enter');
+  const search = page.getByRole('searchbox', { name: '搜索对比段落' });
+  const rows = page.locator('.version-hunk');
+  await search.fill('Model Variations');
+  await expect(rows).toHaveCount(0);
+  const widen = button('查看其他类型的 1 段匹配');
+  await expect(widen).toBeInViewport({ ratio: 1 });
+  await expect(search).toBeInViewport({ ratio: 1 });
+  await widen.press('Enter');
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('Model Variations');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('Model Variations');
+  await expect(button('全部 10')).toHaveAttribute('aria-pressed', 'true');
+  await filter.click();
+  await search.fill('no matching section 654321');
+  await expect(widen).toHaveCount(0);
+  await button('清除关键词，查看修订段落').click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
+  await expect(filter).toHaveAttribute('aria-pressed', 'true');
+  await expect(rows).toHaveCount(3);
+  await search.fill('significantly');
+  await expect(page.locator('.version-hit')).toHaveCount(2);
+  await expect(page.locator('.version-find [role=status]')).toContainText('1 段');
+  await button('清除段落搜索').click();
+  await expect(search).toBeFocused();
+  await search.fill('Model Variations');
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  await expect(rows).toHaveCount(3);
+  await expect(filter).toHaveAttribute('aria-pressed', 'true');
+});

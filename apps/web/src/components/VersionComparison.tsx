@@ -1,5 +1,5 @@
 import { versionRanges, type Change } from '../lib/version-ranges';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -7,6 +7,7 @@ import {
   GitCompareArrows,
   Search,
   TriangleAlert,
+  X,
 } from 'lucide-react';
 import { useStudioUi, type WorkspacePaper } from '../lib/workspace-store';
 import {
@@ -472,16 +473,33 @@ export function VersionComparison({
     removed: summary.removedParagraphs,
     same: summary.unchangedParagraphs,
   };
-  const visible = hunks
-    .map((h, index) => ({ h, index }))
-    .filter(
-      ({ h }) =>
-        (filter === 'all' || h.kind === filter) &&
-        (!query ||
-          [h.section === 'Front Matter' ? '文献开头' : h.section, h.v1Text, h.v2Text].some((text) =>
-            text?.toLowerCase().includes(query),
-          )),
-    );
+  const searchField = useRef<HTMLInputElement>(null);
+  // One match per paragraph, even when a number appears on both sides.
+  // A scope change must never silently discard the typed query.
+  const matches = useMemo(
+    () =>
+      hunks
+        .map((h, index) => ({ h, index }))
+        .filter(
+          ({ h }) =>
+            !query ||
+            [h.section === 'Front Matter' ? '文献开头' : h.section, h.v1Text, h.v2Text].some(
+              (text) => text?.toLowerCase().includes(query),
+            ),
+        ),
+    [hunks, query],
+  );
+  const visible = filter === 'all' ? matches : matches.filter(({ h }) => h.kind === filter);
+  const outside = visible.length === 0 && matches.length > 0;
+  function clearSearch() {
+    setSearch('');
+    setCount(30);
+    searchField.current?.focus({ preventScroll: true });
+  }
+  function revealSearch() {
+    // Leave enough room below the field to show the first result or recovery action.
+    searchField.current?.parentElement?.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  }
   function choose(kind: Kind | 'all') {
     setSelection({ kind, base: paperA.id });
     setCount(30);
@@ -544,7 +562,7 @@ export function VersionComparison({
           <div className="version-toolbar">
             <div className="version-filters" role="group" aria-label="筛选段落差异">
               <button type="button" aria-pressed={filter === 'all'} onClick={() => choose('all')}>
-                全部 {hunks.length}
+                <span>全部</span> <b>{hunks.length}</b>
               </button>
               {(Object.keys(kinds) as Kind[]).map((kind) => (
                 <button
@@ -555,28 +573,78 @@ export function VersionComparison({
                   aria-pressed={filter === kind}
                   onClick={() => choose(kind)}
                 >
-                  <i aria-hidden />
-                  {kinds[kind]} {totals[kind]}
+                  <span>
+                    <i aria-hidden />
+                    {kinds[kind]}
+                  </span>{' '}
+                  <b>{totals[kind]}</b>
                 </button>
               ))}
             </div>
-            <label className="version-find">
+            <div className="version-find">
               <Search size={15} aria-hidden />
               <input
+                ref={searchField}
                 type="search"
                 value={search}
                 aria-label="搜索对比段落"
                 placeholder="搜索章节、术语或数值"
+                onFocus={revealSearch}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape' || event.nativeEvent.isComposing || !search) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  clearSearch();
+                }}
                 onChange={(event) => {
                   setSearch(event.currentTarget.value);
                   setCount(30);
                 }}
               />
-              <span role="status">{query && visible.length + ' 段'}</span>
-            </label>
+              <span role="status" aria-atomic="true">
+                {query && (
+                  <>
+                    <span className="sr-only">
+                      {filter === 'all' ? '全部' : kinds[filter]}中匹配{' '}
+                    </span>
+                    {visible.length} 段
+                    {outside && (
+                      <span className="sr-only">，其他类型有 {matches.length} 段匹配</span>
+                    )}
+                  </>
+                )}
+              </span>
+              {search && (
+                <button
+                  type="button"
+                  aria-label="清除段落搜索"
+                  title="清除搜索 (Esc)"
+                  onClick={clearSearch}
+                >
+                  <X size={16} aria-hidden />
+                </button>
+              )}
+            </div>
           </div>
           {!visible.length && (
-            <p className="version-empty">当前筛选下没有匹配段落，请更换关键词或筛选类型。</p>
+            <div className="version-empty">
+              <p>当前筛选下没有匹配段落</p>
+              {outside ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    choose('all');
+                    searchField.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  查看其他类型的 {matches.length} 段匹配 <ArrowRight size={15} aria-hidden />
+                </button>
+              ) : (
+                <button type="button" onClick={clearSearch}>
+                  清除关键词，查看{filter === 'all' ? '全部' : kinds[filter]}段落
+                </button>
+              )}
+            </div>
           )}
           {visible.slice(0, count).map(({ h, index }) => (
             <VersionRow key={index} h={h} query={query} paperA={paperA} paperB={paperB} />
