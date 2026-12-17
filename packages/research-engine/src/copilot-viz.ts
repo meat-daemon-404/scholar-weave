@@ -252,19 +252,104 @@ function scatterRegression(dataset: CsvDataset, x: string, y: string) {
   );
 }
 
+// The same SVG is used in the browser, PNG export and offline Markdown.
+// Estimate widths without a DOM, keeping full text across adjacent tspans.
+function radarLines(label: string, width: number, size: number) {
+  const lines: string[] = [];
+  let line = '';
+  let used = 0;
+  let split = 0;
+  let splitWidth = 0;
+  for (const ch of label) {
+    const advance =
+      size *
+      (/[a-z0-9]/.test(ch) && ch !== 'm' && ch !== 'w'
+        ? 0.64
+        : /[ .,:;_-]/.test(ch)
+          ? 0.58
+          : /[A-Z]/.test(ch) && ch !== 'W'
+            ? 0.88
+            : 1.14);
+    if (line && used + advance > width) {
+      // Prefer a word or column-name boundary, but still wrap unbroken IDs.
+      const cut = splitWidth >= width / 2 ? split : line.length;
+      lines.push(line.slice(0, cut));
+      line = line.slice(cut);
+      used = line ? used - splitWidth : 0;
+      splitWidth = 0;
+    }
+    line += ch;
+    used += advance;
+    if (/[ _-]/.test(ch)) {
+      split = line.length;
+      splitWidth = used;
+    }
+  }
+  lines.push(line);
+  return lines;
+}
+
+function radarKey(
+  columns: string[],
+  labels: string[],
+  palette: readonly string[],
+  title: string,
+  compact: boolean,
+) {
+  const width = compact ? 340 : 640;
+  const items: string[] = [];
+  function text(value: string, x: number, y: number, size = 13, bold = false) {
+    const lines = radarLines(value, width - x - 18, size);
+    const spans = lines
+      .map((line, i) => `<tspan x="${x}" y="${y + i * 18}">${escapeXml(line)}</tspan>`)
+      .join('');
+    items.push(
+      `<text font-size="${size}" font-weight="${bold ? 700 : 400}" fill="#172b49">${spans}</text>`,
+    );
+    return y + lines.length * 18;
+  }
+  const top = text(title + ' (Multi-Metric Radar)', 18, 26, 14, true);
+  const cy = top + 143;
+  const axisX = compact ? 18 : 332;
+  let y = compact ? cy + 166 : top + 24;
+  for (const [i, metric] of columns.entries()) {
+    items.push(
+      `<text x="${axisX}" y="${y}" font-size="13" font-weight="700" fill="#2452bc">${String.fromCharCode(65 + i)}</text>`,
+    );
+    y = text(metric, axisX + 24, y) + 9;
+  }
+  y = Math.max(y, cy + 159);
+  items.push(`<line x1="18" y1="${y - 6}" x2="${width - 18}" y2="${y - 6}" stroke="#cbd5e1"/>`);
+  y += 18;
+  for (const [i, label] of labels.entries()) {
+    items.push(
+      `<rect x="18" y="${y - 10}" width="12" height="12" rx="2" fill="${palette[i % palette.length]}"/>`,
+    );
+    y = text(label, 42, y) + 6;
+  }
+  return { width, height: y, cy, markup: items.join('\n  ') };
+}
+
 function buildRadarSvg(
   dataset: CsvDataset,
   theme: FigureTheme,
   title: string,
   stats?: ColumnStats[],
+  compact = false,
 ): string {
   const palette = THEME_PALETTES[theme];
   const metrics = radarMetrics(dataset, stats);
   const cols = metrics.map(({ column }) => column);
-  const width = 620;
-  const height = Math.max(340, 90 + dataset.rows.length * 24);
-  const cx = 250;
-  const cy = 180;
+  const labels = dataset.rows.map((row, i) => String(row[dataset.labelColumn] ?? `Row ${i + 1}`));
+  const needsKey =
+    cols.some((c) => radarLines(c, 100, 11).length > 1) ||
+    labels.some((label) => label.length > 18 || radarLines(label, 145, 11).length > 1) ||
+    radarLines(title + ' (Multi-Metric Radar)', 570, 14).length > 1;
+  const key = needsKey ? radarKey(cols, labels, palette, title, compact) : undefined;
+  const width = key?.width ?? 620;
+  const height = key?.height ?? Math.max(340, 90 + dataset.rows.length * 24);
+  const cx = key ? 166 : 250;
+  const cy = key?.cy ?? 180;
   const radius = 112;
 
   if (cols.length < 3 || dataset.rows.length === 0) {
@@ -292,7 +377,7 @@ function buildRadarSvg(
       const ly = cy + Math.sin(angle) * (radius + 18);
       return (
         `<line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="#94a3b8" stroke-width="1" />` +
-        `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="#1e293b">${escapeXml(c)}</text>`
+        `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" font-size="${key ? 14 : 11}" font-weight="600" fill="${key ? '#2452bc' : '#1e293b'}">${key ? String.fromCharCode(65 + idx) : escapeXml(c)}</text>`
       );
     })
     .join('\n  ');
@@ -308,19 +393,23 @@ function buildRadarSvg(
           return `${(cx + Math.cos(angle) * radius * norm).toFixed(1)},${(cy + Math.sin(angle) * radius * norm).toFixed(1)}`;
         })
         .join(' ');
-      const label = String(row[dataset.labelColumn] ?? `Row ${rIdx + 1}`);
+      const label = labels[rIdx]!;
       const ly = 72 + rIdx * 24;
       return (
         `<polygon points="${pts}" fill="${color}" fill-opacity="0.18" stroke="${color}" stroke-width="2" />` +
-        `<rect x="442" y="${ly - 9}" width="12" height="12" rx="2" fill="${color}" />` +
-        `<text x="460" y="${ly + 1}" font-size="11" fill="#1e293b">${escapeXml(label.slice(0, 18))}</text>`
+        (key
+          ? ''
+          : `<rect x="442" y="${ly - 9}" width="12" height="12" rx="2" fill="${color}" />` +
+            `<text x="460" y="${ly + 1}" font-size="11" fill="#1e293b">${escapeXml(label)}</text>`)
       );
     })
     .join('\n  ');
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="100%" style="background:#ffffff;font-family:Helvetica,Arial,sans-serif">`,
-    `  <text x="28" y="28" font-size="14" font-weight="700" fill="#0f172a">${escapeXml(title)} (Multi-Metric Radar)</text>`,
+    key
+      ? key.markup
+      : `  <text x="28" y="28" font-size="14" font-weight="700" fill="#0f172a">${escapeXml(title)} (Multi-Metric Radar)</text>`,
     `  ${rings}`,
     `  ${axes}`,
     `  ${polygons}`,
@@ -350,7 +439,7 @@ function renderChart(
 
   const title = opts.title || `${yCol} Comparison (${theme.toUpperCase()} Style)`;
   if (chartKind === 'radar') {
-    return buildRadarSvg(dataset, theme, title, plan?.stats);
+    return buildRadarSvg(dataset, theme, title, plan?.stats, compact);
   }
 
   const width = 620;

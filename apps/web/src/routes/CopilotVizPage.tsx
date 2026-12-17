@@ -316,7 +316,9 @@ export function CopilotVizPage({
     [viz, captionDirection],
   );
   const compactFigure =
-    narrow && viz.dataset.rows.length <= 6 && (chartKind === 'bar' || chartKind === 'line');
+    narrow &&
+    (chartKind === 'radar' ||
+      (viz.dataset.rows.length <= 6 && (chartKind === 'bar' || chartKind === 'line')));
   const activeSvg = useMemo(
     () =>
       mode === 'chart'
@@ -1310,12 +1312,17 @@ export function CopilotVizPage({
                   onPointerOver={inspectBar}
                   onPointerDown={inspectBar}
                   data-bars={inspectBars}
+                  data-radar={isChart && chartKind === 'radar'}
                   className="viz-preview"
                   role="img"
                   aria-label={isChart ? '图表预览' : 'Mermaid 方法流程图'}
                   aria-describedby={isChart ? 'viz-caption' : undefined}
                   data-zoomed={zoomed}
-                  tabIndex={zoomed ? 0 : -1}
+                  tabIndex={
+                    zoomed || (isChart && chartKind === 'radar' && activeSvg.includes('<tspan'))
+                      ? 0
+                      : -1
+                  }
                   dangerouslySetInnerHTML={{ __html: activeSvg }}
                 />
                 {inspectBars && inspected && csvSource && viz.yColumn && (

@@ -263,3 +263,71 @@ test('a delayed PNG result cannot replace the import warning for a newer action'
   await expect(warning).toBeVisible();
   await expect(page.locator('.viz-exports [role=status]')).toBeEmpty();
 });
+
+test('long radar axes and similar series retain their full names inside the exported figure', async ({
+  page,
+  isMobile,
+}) => {
+  await page.setViewportSize(isMobile ? { width: 320, height: 568 } : { width: 1366, height: 768 });
+  const names = [
+    '多任务联合学习与检索增强消融实验模型_基础组',
+    '多任务联合学习与检索增强消融实验模型_实验组',
+    'Contrastive Learning with Retrieval <A&B>',
+  ];
+  const metrics = [
+    'Validation accuracy on the held-out replication dataset (%)',
+    '推理时延_无缓存条件下的中位数（毫秒）',
+    'Long_context_retrieval_normalized_score_without_augmentation',
+    'Token_Throughput_per_Second',
+  ];
+  await page.getByLabel('导入 CSV', { exact: true }).setInputFiles({
+    name: 'replication.csv',
+    mimeType: 'text/csv',
+    buffer: Buffer.from(
+      [
+        'Method,' + metrics.join(','),
+        ...names.map((n, i) => n + ',' + [77 + i, 12 + i, 90 - i, 33 + i].join(',')),
+      ].join('\n'),
+    ),
+  });
+  await expect(
+    page.getByLabel('科研工作台右侧面板').getByText('replication.csv', { exact: true }),
+  ).toBeVisible();
+  await page.getByLabel('图表类型').selectOption('radar');
+  const figure = page.getByRole('img', { name: '图表预览' }).locator('svg');
+  await expect(figure.locator('polygon')).toHaveCount(7);
+  const texts = await figure.locator('text').allTextContents();
+  for (const name of [...metrics, ...names]) expect(texts).toContain(name);
+  const fits = await figure.evaluate((svg: SVGSVGElement) => {
+    const { width, height } = svg.viewBox.baseVal;
+    const boxes = Array.from(svg.querySelectorAll('text'), (t) => t.getBBox());
+    return boxes.every(
+      (b, i) =>
+        b.x >= 0 &&
+        b.y >= 0 &&
+        b.x + b.width <= width &&
+        b.y + b.height <= height &&
+        boxes
+          .slice(i + 1)
+          .every(
+            (a) =>
+              b.x + b.width <= a.x ||
+              a.x + a.width <= b.x ||
+              b.y + b.height <= a.y ||
+              a.y + a.height <= b.y,
+          ),
+    );
+  });
+  expect(fits).toBe(true);
+  const file = page.waitForEvent('download');
+  await button(page, '下载 SVG').click();
+  const raw = Buffer.concat(await (await (await file).createReadStream()).toArray()).toString(
+    'utf8',
+  );
+  expect(
+    await page.evaluate((source) => {
+      const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
+      return Array.from(doc.querySelectorAll('text'), (t) => t.textContent);
+    }, raw),
+  ).toEqual(texts);
+});

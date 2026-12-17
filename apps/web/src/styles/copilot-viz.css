@@ -267,6 +267,13 @@
   height: auto;
 }
 
+.viz-preview[data-radar='true'][data-zoomed='false']:has(tspan) {
+  max-height: max(320px, 66dvh);
+}
+.viz-preview[data-radar='true'][data-zoomed='false'] svg:has(tspan) {
+  max-height: none;
+  max-width: 680px;
+}
 .viz-preview[data-zoomed='true'] svg {
   width: max(680px, 150%);
   max-width: none;
