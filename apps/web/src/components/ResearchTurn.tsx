@@ -506,6 +506,7 @@ export const ResearchTurn = memo(function ResearchTurn({
                           onNote({
                             paperId: source.paperId,
                             digest: source.digest,
+                            excerpt: { id: source.evidenceId, page: source.page },
                             text: '第 ' + source.page + ' 页 · ' + text.trim(),
                           })
                         }

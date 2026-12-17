@@ -168,6 +168,19 @@ export function StudioPane({ onScan, note, attachedCsv, setAttachedCsv, setInput
     }
   }, [studioTab]);
 
+  // An excerpt can also be inserted while writing stays open in split view.
+  useLayoutEffect(() => {
+    const current = document.activeElement;
+    if (
+      studioTab === 'viz' &&
+      note?.excerpt &&
+      current instanceof HTMLButtonElement &&
+      current.matches('.extract .note-link')
+    ) {
+      opener.current = current;
+    }
+  }, [note, studioTab]);
+
   // A second audit jump in split view does not switch tabs. Return to
   // that turn instead of the button that originally opened the pane.
   useLayoutEffect(() => {

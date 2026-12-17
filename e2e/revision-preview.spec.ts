@@ -470,6 +470,18 @@ test('an archived excerpt cannot open the same-title replacement or lose its num
   await expect(number).toBeFocused();
   await visibleEvidence(0, '73');
   await expect(prompt).toHaveValue(draft);
+  const unselected = page.locator('.extract .note-link').first();
+  await unselected.press('Enter');
+  const blocked = page.locator('.draft-arrival');
+  await expect(blocked).toBeFocused();
+  await expect(blocked).toBeInViewport({ ratio: 1 });
+  await expect(blocked).toContainText('未插入');
+  await expect(blocked).toContainText(id);
+  await expect(page.getByLabel('学术草稿', { exact: true })).toHaveValue('');
+  await blocked.getByRole('button', { name: '返回问答' }).press('Enter');
+  await expect(unselected).toBeFocused();
+  await expect(button('已选 1 篇文献')).toBeVisible();
+  await expect(prompt).toHaveValue(draft);
   expect(requests).toEqual([]);
 });
 
@@ -482,6 +494,7 @@ test('the excerpt draft button accepts a pointer independently of its reader lin
   await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
   await prompt.fill('Results Model A accuracy');
   await prompt.press('Enter');
+  await prompt.fill('保留未发送的问题');
   const insert = page.locator('.extract').first().getByRole('button', { name: '带出处插入草稿' });
   await insert.scrollIntoViewIfNeeded();
   if (isMobile) await insert.tap();
@@ -494,5 +507,50 @@ test('the excerpt draft button accepts a pointer independently of its reader lin
   expect(value).toContain('PDF SHA-256: ' + hash);
   expect(value).not.toContain('72%');
   await expect(page.getByLabel('切换阅读文献')).toHaveCount(0);
+  const receipt = page.locator('.draft-arrival');
+  async function seeExcerpt(pageNumber: number) {
+    await expect(receipt).toBeFocused();
+    await expect(receipt).toBeInViewport({ ratio: 1 });
+    await expect(receipt).toContainText('第 ' + pageNumber + ' 页');
+    await expect(draft).toBeInViewport({ ratio: 0.4 });
+    const top = (await draft.boundingBox())!.y;
+    const bar = await page.locator('.studio-bar').boundingBox();
+    expect(top).toBeGreaterThanOrEqual(bar!.y + bar!.height);
+    expect(top + 100).toBeLessThanOrEqual(page.viewportSize()!.height);
+  }
+  await seeExcerpt(2);
+  await expect(receipt).toContainText('已插入原文 [1]');
+  await page.keyboard.press('Escape');
+  await expect(insert).toBeFocused();
+  await expect(prompt).toHaveValue('保留未发送的问题');
+  await insert.press('Enter');
+  await seeExcerpt(2);
+  await expect(receipt).toContainText('未重复插入');
+  await expect(draft).toHaveValue(value);
+  const prior = '既有笔记和未发表的想法。\n'.repeat(44) + '\n' + value;
+  await draft.fill(prior);
+  await page.locator('.studio-bar').getByRole('button', { name: '关闭', exact: true }).click();
+  const second = page.locator('.extract').nth(1).getByRole('button', { name: '带出处插入草稿' });
+  await second.press('Enter');
+  await seeExcerpt(1);
+  await expect(draft).toHaveValue(/72%/);
+  expect(await draft.evaluate((e) => (e as HTMLTextAreaElement).scrollTop)).toBeGreaterThan(0);
+  const updated = await draft.inputValue();
+  expect(updated).toContain('73%');
+  expect(updated.split(hash)).toHaveLength(2);
+  await receipt.getByRole('button', { name: '撤销插入' }).click();
+  await expect(draft).toHaveValue(prior);
+  await expect(receipt).toContainText('已撤销插入');
+  await expect(receipt).toBeFocused();
+  await expect(receipt).toBeInViewport({ ratio: 1 });
+  await expect(receipt.getByRole('button', { name: '撤销插入' })).toHaveCount(0);
+  if (!isMobile) {
+    await insert.press('Enter');
+    await seeExcerpt(2);
+    await expect(receipt).toContainText('未重复插入');
+    await expect(draft).toHaveValue(prior);
+    await page.keyboard.press('Escape');
+    await expect(insert).toBeFocused();
+  }
   expect(requests).toEqual([]);
 });

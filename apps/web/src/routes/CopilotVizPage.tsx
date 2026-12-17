@@ -180,6 +180,13 @@ function showDraftBlock(editor: HTMLTextAreaElement, block: string | number, foc
   editor.scrollIntoView({ block: 'nearest' });
 }
 
+interface ExcerptReceipt {
+  source: string;
+  message: string;
+  block?: string;
+  kind: 'inserted' | 'existing' | 'blocked' | 'undone';
+}
+
 export function CopilotVizPage({
   note,
   attachedCsv,
@@ -266,7 +273,11 @@ export function CopilotVizPage({
     });
   }
   const [translationSource, setTranslationSource] = useState('');
-  const [priorDraft, setPriorDraft] = useState<{ text: string; inserted?: string }>();
+  const [priorDraft, setPriorDraft] = useState<{
+    text: string;
+    inserted?: string;
+    excerpt?: string;
+  }>();
   const figureReceipt = useRef<HTMLDivElement>(null);
   const [figureKey, setFigureKey] = useState('');
   const linkedFigures = useMemo(() => {
@@ -282,7 +293,34 @@ export function CopilotVizPage({
   const shownSvg = shownFigure?.svg;
   const thumbnail = useMemo(() => (shownSvg ? embeddedSvg(shownSvg) : undefined), [shownSvg]);
   const [idea, setIdea] = useState('');
-  const [writingStatus, setWritingStatus] = useState('');
+  const [writingStatus, setWritingStatus] = useState<string | ExcerptReceipt>('');
+  const receipt = useRef<HTMLDivElement>(null);
+  const shownReceipt = useRef<ExcerptReceipt>(undefined);
+  // A hidden Activity replays effects when reopened. Only navigate on a new
+  // insertion request, after StudioPane has saved the originating button.
+  useEffect(() => {
+    const target = receipt.current;
+    const editor = draftEditor.current;
+    if (
+      typeof writingStatus === 'string' ||
+      !target ||
+      !editor ||
+      shownReceipt.current === writingStatus
+    )
+      return;
+    shownReceipt.current = writingStatus;
+    if (writingStatus.block) showDraftBlock(editor, writingStatus.block);
+    const pane = target.closest<HTMLElement>('.studio-scroll');
+    if (pane) {
+      // Preserve the full toolbar on tall screens. In short panes the
+      // receipt and the first lines of the excerpt take precedence.
+      const offset = pane.scrollTop - pane.getBoundingClientRect().top;
+      const firstLines = editor.getBoundingClientRect().top + offset + 180;
+      pane.scrollTop =
+        firstLines <= pane.clientHeight ? 0 : target.getBoundingClientRect().top + offset - 6;
+    }
+    target.focus({ preventScroll: true });
+  }, [writingStatus]);
   const [translation, setTranslation] = useState('');
   const [translating, setTranslating] = useState(false);
   const translationAbort = useRef<AbortController | null>(null);
@@ -455,8 +493,16 @@ export function CopilotVizPage({
       setFigures(figures.filter((f) => f.key !== priorDraft.inserted));
       setFigureKey('');
     }
-    setWritingStatus(priorDraft.inserted ? '已撤销插图。' : '已恢复替换前的草稿。');
     setPriorDraft(undefined);
+    if (priorDraft.excerpt) {
+      setWritingStatus({
+        kind: 'undone',
+        source: priorDraft.excerpt,
+        message: '已撤销插入，草稿已恢复。',
+      });
+      return;
+    }
+    setWritingStatus(priorDraft.inserted ? '已撤销插图。' : '已恢复替换前的草稿。');
     requestAnimationFrame(() => draftEditor.current?.focus());
   }
 
@@ -655,7 +701,23 @@ export function CopilotVizPage({
     const source = library.find(
       (p) => p.id === note.paperId && (!note.digest || note.digest === p.sha256),
     );
-    if (!source) setWritingStatus('请重新勾选原文，再插入这条证据。');
+    const excerpt = note.excerpt;
+    const fingerprint = source ? labels.get(source.id) : note.digest?.slice(0, 8);
+    const origin = excerpt
+      ? 'E' +
+        excerpt.id +
+        ' · 第 ' +
+        excerpt.page +
+        ' 页' +
+        (fingerprint ? ' · #' + fingerprint : '')
+      : '';
+    if (excerpt) setJump(undefined);
+    if (!source)
+      setWritingStatus(
+        excerpt
+          ? { kind: 'blocked', source: origin, message: '未插入，请先勾选这篇文献。' }
+          : '请重新勾选原文，再插入这条证据。',
+      );
     else {
       const { body, bibliography, entries } = splitWritingReferences(draft);
       const reference = citationEntry(source).replace(/\s+/g, ' ');
@@ -683,8 +745,17 @@ export function CopilotVizPage({
         .join('\n\n');
       if (body.includes(block)) {
         if (key) setDraftSource(key);
-        setJump({ block });
-        setWritingStatus('草稿已包含同一条证据 [' + number + ']。');
+        if (excerpt)
+          setWritingStatus({
+            source: origin,
+            block,
+            kind: 'existing',
+            message: '草稿已有这段原文 [' + number + ']，未重复插入。',
+          });
+        else {
+          setJump({ block });
+          setWritingStatus('草稿已包含同一条证据 [' + number + ']。');
+        }
       } else if (key && before && body.trim()) {
         // Require an entire intact paragraph; never replace a user's edits.
         const parts = body.split(/\n\s*\n/);
@@ -698,10 +769,21 @@ export function CopilotVizPage({
           setDraftSource(key);
           setNotes({ ...notes, [key]: block });
         }
-        setPriorDraft(draft ? { text: draft } : undefined);
+        setPriorDraft(
+          excerpt ? { text: draft, excerpt: origin } : draft ? { text: draft } : undefined,
+        );
         setDraft(appended);
-        setJump({ block });
-        setWritingStatus('已插入带页码的原文依据 [' + number + ']，请核对后引用。');
+        if (excerpt)
+          setWritingStatus({
+            source: origin,
+            block,
+            kind: 'inserted',
+            message: '已插入原文 [' + number + ']，请核对后引用。',
+          });
+        else {
+          setJump({ block });
+          setWritingStatus('已插入带页码的原文依据 [' + number + ']，请核对后引用。');
+        }
       }
     }
   }
@@ -990,6 +1072,29 @@ export function CopilotVizPage({
                 </button>
               </details>
             )}
+            {typeof writingStatus !== 'string' && (
+              <div
+                ref={receipt}
+                className="draft-arrival"
+                tabIndex={-1}
+                data-blocked={writingStatus.kind === 'blocked'}
+              >
+                <p role="status">
+                  <strong>{writingStatus.source}</strong>
+                  <span>{writingStatus.message}</span>
+                </p>
+                {!writingStatus.block && (
+                  <button type="button" onClick={() => setStudioTab(null)}>
+                    返回问答
+                  </button>
+                )}
+                {writingStatus.kind === 'inserted' && priorDraft?.excerpt && (
+                  <button type="button" onClick={undoDraft}>
+                    撤销插入
+                  </button>
+                )}
+              </div>
+            )}
             <textarea
               ref={draftEditor}
               aria-label="学术草稿"
@@ -1004,11 +1109,13 @@ export function CopilotVizPage({
               placeholder="在这里写下研究内容，或从章节清单添加标题…"
               className="w-full rounded-xl border border-line-field bg-bg-soft p-2.5 text-sm text-ink"
             />
-            {priorDraft && !priorDraft.inserted && (
-              <button className="writing-undo" type="button" onClick={undoDraft}>
-                撤销替换草稿
-              </button>
-            )}
+            {priorDraft &&
+              !priorDraft.inserted &&
+              !(typeof writingStatus !== 'string' && writingStatus.kind === 'inserted') && (
+                <button className="writing-undo" type="button" onClick={undoDraft}>
+                  {priorDraft.excerpt ? '撤销上次原文插入' : '撤销替换草稿'}
+                </button>
+              )}
             {!!library.length && draftNotes.length > 0 && writingTools}
             <div className="writing-translate">
               {(
@@ -1042,7 +1149,7 @@ export function CopilotVizPage({
                 <span className="text-ink-3">连接可用的语言模型后可翻译。</span>
               )}
             </div>
-            {writingStatus && (
+            {typeof writingStatus === 'string' && writingStatus && (
               <p role="status" className="m-0 text-sm text-ink-2">
                 {writingStatus}
               </p>

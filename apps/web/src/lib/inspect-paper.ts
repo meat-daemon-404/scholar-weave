@@ -28,7 +28,13 @@ export type PaperCheck = ConsistencyReport & {
   total: number;
   explicit: boolean;
 };
-export type EvidenceNote = { paperId: string; text: string; digest?: string; reviewKey?: string };
+export type EvidenceNote = {
+  paperId: string;
+  text: string;
+  digest?: string;
+  reviewKey?: string;
+  excerpt?: { id: number; page: number };
+};
 
 export function checkPaper(paper: WorkspacePaper, explicit = true): PaperCheck | undefined {
   const demo = paper.source === 'demo' && paper.id === DEMO_PAPER_V7.id;

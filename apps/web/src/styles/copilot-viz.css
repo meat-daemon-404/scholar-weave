@@ -491,6 +491,52 @@
   border: 1px solid var(--line);
   font-size: 13px;
 }
+.draft-arrival {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  background: var(--accent-soft);
+  border-left: 3px solid var(--accent);
+  border-radius: 4px 10px 10px 4px;
+  font: 500 13px/1.55 var(--font-sans);
+  color: var(--ink);
+}
+.draft-arrival:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.draft-arrival p {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  flex: 1;
+}
+.draft-arrival strong {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+.draft-arrival[data-blocked='true'] {
+  border-color: var(--warn);
+  background: var(--surface-1);
+}
+.draft-arrival[data-blocked='true'] strong {
+  color: var(--warn);
+}
+.writing-editor .draft-arrival button {
+  background: var(--card);
+  color: var(--ink-2);
+  min-height: 36px;
+  padding-inline: 10px;
+  white-space: nowrap;
+  border-radius: 8px;
+}
+.writing-editor .draft-arrival button:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .writing-editor .writing-save {
   margin-left: auto;
   background: var(--accent-soft);
