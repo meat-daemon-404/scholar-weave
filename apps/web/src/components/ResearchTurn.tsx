@@ -378,11 +378,18 @@ export const ResearchTurn = memo(function ResearchTurn({
               <span>
                 <strong>{turn.serviceMessage ?? '模型没有返回完整回答。'}</strong>
                 {turn.excerpts?.length
-                  ? '本轮只展示本地证据，可继续核对原文。'
-                  : '本轮未生成回答，请核对文献范围。'}
+                  ? '仅显示本地证据，可核对原文。'
+                  : '未生成回答，请核对文献范围。'}
               </span>
-              {onRestore && (
-                <button type="button" onClick={onRestore}>
+              {turn.restorable && (
+                <button
+                  type="button"
+                  onClick={onRestore}
+                  disabled={!onRestore}
+                  title={
+                    onRestore ? '仅填入输入框，不会自动发送' : '输入栏为空、无附件且未生成时可填回'
+                  }
+                >
                   填回问题
                 </button>
               )}

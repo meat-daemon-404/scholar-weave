@@ -119,3 +119,84 @@ test('a damaged stream cannot mark a partial answer complete and retry remains m
   await expect(page.locator('.turn-recover')).toHaveCount(1);
   expect(requests).toBe(2);
 });
+
+test('a short screen keeps both local scores and the manual recovery action above the composer', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'controlled' } }),
+  );
+  let requests = 0;
+  await page.route('**/api/research/agent/stream', (r) => {
+    requests++;
+    return r.fulfill({
+      status: 429,
+      headers: { 'Retry-After': '60' },
+      json: { error: 'provider_limit' },
+    });
+  });
+  await page.goto('/');
+  await expect(page.locator('.model-select')).toContainText('controlled');
+  const input = page.getByLabel('输入科研目标或问题');
+  const question = 'Transformer 的 BLEU 分数是多少？';
+  await input.fill(question);
+  await input.press('Enter');
+  const restore = page.getByRole('button', { name: '填回问题' });
+  const proof = page.locator('.quick-readout');
+  const german = proof.getByRole('button', { name: /28.4 BLEU/ });
+  const french = proof.getByRole('button', { name: /41.8 BLEU/ });
+  await expect(proof).toContainText('非原件');
+  for (const control of [restore, german, french]) {
+    await expect(control).toBeInViewport({ ratio: 0.99 });
+  }
+  await expect(page.locator('.turn-recover')).toContainText('本地证据');
+  await french.click();
+  await expect(page.locator('[aria-current=location] mark').first()).toContainText('41.8 BLEU');
+  await page.getByRole('button', { name: '返回问答', exact: true }).click();
+  await expect(french).toBeFocused();
+  await restore.press('Enter');
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(question);
+  await input.fill('保留我的新问题');
+  await expect(restore).toBeDisabled();
+  await expect(input).toHaveValue('保留我的新问题');
+  expect(requests).toBe(1);
+});
+
+test('service fallback respects readers who have scrolled back during the request', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'controlled' } }),
+  );
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/research/agent/stream', async (r) => {
+    await gate;
+    await r.fulfill({ status: 503, json: { error: 'provider_unavailable' } });
+  });
+  await page.goto('/');
+  await expect(page.locator('.model-select')).toContainText('controlled');
+  const input = page.getByLabel('输入科研目标或问题');
+  await input.fill(
+    '请逐句标记出处，保留原始读数。'.repeat(12) + 'Transformer 的 BLEU 分数是多少？',
+  );
+  await input.press('Enter');
+  const pane = page.locator('.chat-scroll');
+  try {
+    await expect(page.locator('.quick-readout')).toBeVisible();
+    await pane.evaluate(async (el) => {
+      el.scrollTop = 0;
+      await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+    });
+    await expect.poll(() => pane.evaluate((el) => el.scrollTop)).toBe(0);
+  } finally {
+    release();
+  }
+  await expect(page.locator('.turn-recover')).toContainText('模型服务暂不可用');
+  expect(await pane.evaluate((el) => el.scrollTop)).toBe(0);
+});

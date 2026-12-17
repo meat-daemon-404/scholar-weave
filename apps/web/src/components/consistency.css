@@ -492,6 +492,27 @@
   .quick-readout b {
     font-size: 16px;
   }
+  /* Keep the two measured values comparable without trading away their
+     individual citation targets. Long hardware names can still wrap. */
+  .quick-readout > div:has(> :nth-child(2):last-child) {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(116px, 100%), 1fr));
+  }
+  .quick-readout > div:has(> :nth-child(2):last-child) button {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 3px;
+    text-align: left;
+    overflow-wrap: anywhere;
+    color: var(--ink-2);
+    font-size: 12px;
+  }
+  .quick-readout > div:has(> :nth-child(2):last-child) b {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
 }
 
 .cons-review select {

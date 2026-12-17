@@ -41,6 +41,7 @@ export function ResearchHomePage({
   const file = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const readingAnchor = useRef<number | null>(null);
   const caseImport = useRef(false);
   const scanDestination = useRef<'report' | 'welcome' | null>(null);
   const citationOrigin = useRef<HTMLButtonElement | null>(null);
@@ -100,12 +101,25 @@ export function ResearchHomePage({
     const el = scroll.current;
     if (!el || !follow.current) return;
     const latest = chat.turns.at(-1);
+    readingAnchor.current = null;
     // A local response arrives as a whole list. Start with the question and E1
     // rather than jumping past them to the final card. Still follow live drafts.
     if (latest?.check || latest?.readout || latest?.comparison) {
       const last = el.querySelector('.research-turn:last-child');
-      if (last)
-        el.scrollTop += last.getBoundingClientRect().top - el.getBoundingClientRect().top - 14;
+      if (!last) return;
+      const pane = el.getBoundingClientRect();
+      let anchor = last.getBoundingClientRect().top - 14;
+      // A long question can push the manual recovery action behind the composer.
+      // Only move as far as the source label: evidence always stays first.
+      const recovery = last.querySelector('.turn-recover');
+      const readings = last.querySelector('.quick-readout');
+      if (recovery && readings) {
+        const fit = recovery.getBoundingClientRect().bottom + 8 - el.clientHeight;
+        anchor = Math.max(anchor, Math.min(fit, readings.getBoundingClientRect().top - 8));
+      }
+      el.scrollTop += anchor - pane.top;
+      // This scroll event is ours, not a reader leaving the active turn.
+      if (latest.streaming && latest.readout) readingAnchor.current = el.scrollTop;
     } else if (latest?.excerpts?.length) {
       const turn = el.querySelector('.research-turn:last-child');
       if (!turn) return;
@@ -267,6 +281,8 @@ export function ResearchHomePage({
           }}
           onScroll={(e) => {
             const el = e.currentTarget;
+            if (readingAnchor.current === el.scrollTop) return;
+            readingAnchor.current = null;
             follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
           }}
         >
