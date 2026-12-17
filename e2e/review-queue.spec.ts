@@ -105,3 +105,57 @@ test('a later successful mark never relabels an unsaved opinion as persisted', a
   await group.selectOption('1');
   await expect(decision).toHaveValue('实验条件不同');
 });
+
+test('group arrows stay put across different metrics and hand focus to the picker at both ends', async ({
+  page,
+  isMobile,
+}) => {
+  const panel = page.getByRole('region', { name: '论文内部矛盾检测' });
+  const group = panel.getByLabel('跳至指定对照组');
+  const previous = panel.getByRole('button', { name: '上一组指标' });
+  const next = panel.getByRole('button', { name: '下一组指标' });
+  const values = panel.locator('.cons-grid strong');
+  await next.click({ trial: true });
+  const origin = await next.boundingBox();
+  if (!origin) throw new Error('Missing group control');
+  if (isMobile) {
+    expect(origin.width).toBeGreaterThanOrEqual(36);
+    expect(origin.height).toBeGreaterThanOrEqual(36);
+  }
+  for (const i of [1, 2, 3, 4]) {
+    if (isMobile)
+      await page.touchscreen.tap(origin.x + origin.width / 2, origin.y + origin.height / 2);
+    else await next.press('Enter');
+    await expect(group).toHaveValue(String(i));
+    if (isMobile) expect(await next.boundingBox()).toEqual(origin);
+    for (const value of await values.all()) await expect(value).toBeInViewport({ ratio: 1 });
+    if (i === 3) {
+      await expect(values).toHaveText(['18ms', '29ms']);
+      for (const value of await values.all()) {
+        expect(
+          await value.evaluate((el) => {
+            const num = document.createRange();
+            num.selectNodeContents(el.firstChild!);
+            const unit = el.querySelector('small')!.getBoundingClientRect();
+            const line = num.getBoundingClientRect();
+            return unit.left >= line.right - 1 && unit.top < line.bottom && unit.bottom > line.top;
+          }),
+        ).toBe(true);
+      }
+    }
+  }
+  await expect(next).toBeDisabled();
+  await expect(group).toBeFocused();
+  await expect(values).toHaveText(['81%', '81%']);
+  await page.keyboard.press('Shift+Tab');
+  await expect(previous).toBeFocused();
+  for (const i of [3, 2, 1, 0]) {
+    await page.keyboard.press('Enter');
+    await expect(group).toHaveValue(String(i));
+  }
+  await expect(previous).toBeDisabled();
+  await expect(group).toBeFocused();
+  await expect(values).toHaveText(['72%', '73%']);
+  await page.keyboard.press('Tab');
+  await expect(next).toBeFocused();
+});

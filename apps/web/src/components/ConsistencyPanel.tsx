@@ -352,6 +352,14 @@ export function ConsistencyPanel({
     pick(null);
     setCopied('');
   }
+  function stepGroup(direction: -1 | 1) {
+    const next = index + direction;
+    // The arrow becomes disabled at the boundary. Keep keyboard focus in the group navigator.
+    if (next === 0 || next === comparable.length - 1) {
+      groupPicker.current?.focus({ preventScroll: true });
+    }
+    navigate(next);
+  }
   function open(o: Observation, i: number) {
     if (upload.importing) return;
     pick(i);
@@ -759,7 +767,7 @@ export function ConsistencyPanel({
                 type="button"
                 aria-label="上一组指标"
                 disabled={!index}
-                onClick={() => navigate(index - 1)}
+                onClick={() => stepGroup(-1)}
               >
                 <ChevronLeft size={16} />
               </button>
@@ -789,7 +797,7 @@ export function ConsistencyPanel({
                 type="button"
                 aria-label="下一组指标"
                 disabled={index + 1 >= comparable.length}
-                onClick={() => navigate(index + 1)}
+                onClick={() => stepGroup(1)}
               >
                 <ChevronRight size={16} />
               </button>
@@ -941,7 +949,9 @@ export function ConsistencyPanel({
                     </span>
                     <strong>
                       {protocol ? o.conditions?.陈述 : o.value}
-                      <small data-percent={o.unit === '%'}>
+                      <small
+                        data-compact-unit={!protocol && !method && !!o.unit && o.unit.length <= 4}
+                      >
                         {protocol
                           ? null
                           : method

@@ -1478,6 +1478,41 @@
   .cons-map {
     display: none;
   }
+  /* Keep the arrows under the same fingertips when a short delta becomes a longer verdict. */
+  .cons-result:has(.cons-nav):not(:has(.cons-switch, .cons-full-check)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 4px;
+  }
+  .consistency .cons-result:has(.cons-nav):not(:has(.cons-switch, .cons-full-check)) h3 {
+    font-size: clamp(17px, 6.1cqi, 20px);
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+  .cons-nav:not(:has(.cons-switch)) {
+    align-self: start;
+    gap: 2px;
+    border-radius: 10px;
+    background: var(--surface-1);
+    font-variant-numeric: tabular-nums;
+  }
+  .cons-nav:not(:has(.cons-switch)) button {
+    min-width: 36px;
+    min-height: 38px;
+    justify-content: center;
+  }
+  .cons-nav:not(:has(.cons-switch)) button:enabled {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .cons-nav:not(:has(.cons-switch)) button:enabled:hover {
+    box-shadow: inset 0 0 0 1px currentColor;
+  }
+  .cons-nav:not(:has(.cons-switch)) .cons-jump {
+    justify-content: center;
+    min-width: 44px;
+    min-height: 38px;
+  }
   .cons-jump {
     min-height: 32px;
   }
@@ -1777,7 +1812,7 @@
   }
 }
 @container report (max-width: 540px) {
-  .consistency .cons-grid .cons-entry button strong small[data-percent='true'] {
+  .consistency .cons-grid .cons-entry button strong small[data-compact-unit='true'] {
     display: inline;
     margin-left: 2px;
   }
