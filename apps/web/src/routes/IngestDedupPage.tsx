@@ -702,8 +702,11 @@ export function IngestDedupPage({
         <section className="ingest-compare flex flex-col gap-3">
           <div className="version-selectors">
             <label className="flex flex-col gap-1 text-xs text-ink-2">
-              <span>文献 A · 基准版本</span>
+              <span>
+                文献 A · 基准版本 <b>{paperA.arxivId?.match(/v\d+$/)?.[0]}</b>
+              </span>
               <select
+                title={paperA.title}
                 value={paperA.id}
                 onChange={(e) => setPaperAId(e.target.value)}
                 className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"
@@ -729,8 +732,11 @@ export function IngestDedupPage({
               <ArrowLeftRight size={17} aria-hidden />
             </button>
             <label className="flex flex-col gap-1 text-xs text-ink-2">
-              <span>文献 B · 目标版本</span>
+              <span>
+                文献 B · 目标版本 <b>{paperB.arxivId?.match(/v\d+$/)?.[0]}</b>
+              </span>
               <select
+                title={paperB.title}
                 value={paperB.id}
                 onChange={(e) => setPaperBId(e.target.value)}
                 className="rounded-xl border border-line-field bg-bg-soft px-3 py-2 text-xs text-ink"

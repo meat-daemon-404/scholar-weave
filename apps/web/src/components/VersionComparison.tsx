@@ -153,6 +153,98 @@ function SourceButton({
   );
 }
 
+// This is a literal passage comparison, not a claim that two measurements
+// contradict each other. Keep the original line for navigation, even if the
+// excerpt is shortened around the first change.
+function revisionLine(text: string, changes: Change[]) {
+  const first = changes[0];
+  if (!first) return;
+  const start = text.lastIndexOf('\n', first.start - 1) + 1;
+  const newline = text.indexOf('\n', first.start);
+  const end = newline < 0 ? text.length : newline;
+  const line = text.slice(start, end).trim();
+  if (line.length < 4) return;
+  let from = Math.max(start, first.start - 24);
+  let to = Math.min(end, Math.max(first.start + 36, from + 60));
+  // Prefer whole words, and never show a number cut off by the excerpt edge.
+  if (from > start) {
+    const space = text.lastIndexOf(' ', from);
+    if (space >= start && from - space <= 14) from = space + 1;
+    else if (/[\uDC00-\uDFFF]/.test(text.charAt(from))) from--;
+  }
+  if (to < end) {
+    const space = text.indexOf(' ', to);
+    if (space > to && space - to <= 14) to = space;
+    else if (/[\uDC00-\uDFFF]/.test(text.charAt(to))) to++;
+  }
+  const insideNumber = (at: number) =>
+    /[0-9.,+−%-]/.test(text.charAt(at - 1)) && /[0-9.,%]/.test(text.charAt(at));
+  while (from > start && insideNumber(from)) from--;
+  while (to < end && insideNumber(to)) to++;
+  if (to - from > 110) return;
+  const ranges = changes
+    .filter((c) => c.end > from && c.start < to)
+    .map((c) => ({ start: Math.max(0, c.start - from), end: Math.min(to, c.end) - from }));
+  return {
+    line,
+    content: (
+      <>
+        {from > start ? '…' : ''}
+        {highlighted(text.slice(from, to), '', ranges).content}
+        {to < end ? '…' : ''}
+      </>
+    ),
+  };
+}
+
+function RevisionPreview({
+  h,
+  paperA,
+  paperB,
+}: {
+  h: Difference['hunks'][number];
+  paperA: WorkspacePaper;
+  paperB: WorkspacePaper;
+}) {
+  const { openCitationInReader } = useStudioUi();
+  const { v1Text = '', v2Text = '', v1Page, v2Page } = h;
+  const [left, right] = useMemo(() => {
+    const ranges = versionRanges(v1Text, v2Text);
+    return [revisionLine(v1Text, ranges.left), revisionLine(v2Text, ranges.right)];
+  }, [v1Text, v2Text]);
+  if (!left || !right || !v1Page || !v2Page || left.line === right.line) return null;
+  function side(
+    label: string,
+    paper: WorkspacePaper,
+    page: number,
+    source: NonNullable<typeof left>,
+  ) {
+    return (
+      <button
+        type="button"
+        data-reader-return="版本对比"
+        title={paper.title}
+        onClick={() => openCitationInReader({ paperId: paper.id, page, snippet: source.line })}
+      >
+        <span>
+          {label} · 第 {page} 页 <ArrowUpRight size={13} aria-hidden />
+        </span>
+        <strong>{source.content}</strong>
+      </button>
+    );
+  }
+  return (
+    <section className="version-preview" aria-label="首处修订摘录">
+      <header>
+        <b>首处修订摘录</b>
+        <span>点按 A、B 核对原页</span>
+      </header>
+      {side('A', paperA, v1Page, left)}
+      {side('B', paperB, v2Page, right)}
+    </section>
+  );
+}
+
 function VersionRow({
   h,
   query,
@@ -370,6 +462,10 @@ export function VersionComparison({
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
   const { summary, hunks, isSameWork } = result;
+  const firstRevision =
+    !demo && isSameWork && paperA.hasBinary && paperB.hasBinary && !result.tableChanges?.length
+      ? hunks.find((h) => h.kind === 'modified')
+      : undefined;
   const totals = {
     modified: summary.modifiedParagraphs,
     added: summary.addedParagraphs,
@@ -392,6 +488,7 @@ export function VersionComparison({
   }
   return (
     <div className="versions">
+      {firstRevision && <RevisionPreview h={firstRevision} paperA={paperA} paperB={paperB} />}
       <div className="version-summary">
         <div>
           <h2>

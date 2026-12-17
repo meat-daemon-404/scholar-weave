@@ -144,3 +144,111 @@
   color: var(--ink-2);
   max-width: 46ch;
 }
+
+.version-selectors b {
+  font-weight: 650;
+  color: var(--accent);
+}
+.version-preview {
+  background: var(--card);
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-bottom: 10px;
+}
+.version-preview header {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 10px 14px 7px;
+  color: var(--ink-2);
+  font-size: 13px;
+  border-bottom: 1px solid var(--rule);
+}
+.version-preview header b {
+  flex: none;
+  font-weight: 600;
+}
+.version-preview header span {
+  color: var(--ink-3);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ingest-view .version-preview button {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 14px 14px;
+  border-radius: 0;
+  outline-offset: -3px;
+}
+.version-preview button + button {
+  border-inline-start: 1px solid var(--rule);
+}
+.version-preview button:hover {
+  background: var(--surface-1);
+}
+.version-preview button span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font-weight: 560;
+}
+.version-preview strong {
+  color: var(--ink);
+  font:
+    500 18px/1.38 Georgia,
+    var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.version-preview mark {
+  color: var(--warn);
+  background: var(--warn-wash);
+  font-weight: bold;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.version-preview button:last-child mark {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+@container (max-width: 695px) {
+  .ingest-compare .version-selectors {
+    grid-template-columns: minmax(0, 1fr) 38px minmax(0, 1fr);
+    gap: 6px;
+    padding: 0;
+  }
+  .version-selectors .swap-papers {
+    position: static;
+  }
+  .version-selectors .swap-papers svg {
+    rotate: none;
+  }
+  .ingest-compare .version-selectors label {
+    min-width: 0;
+  }
+  .version-selectors select {
+    padding-inline: 7px 20px;
+  }
+  .version-preview {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .version-preview button + button {
+    border-inline-start: 0;
+    border-top: 1px solid var(--rule);
+  }
+  .ingest-view .version-preview button {
+    gap: 2px;
+    padding: 8px 12px;
+  }
+  .version-preview strong {
+    font-size: 17px;
+  }
+}
