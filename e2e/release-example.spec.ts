@@ -140,4 +140,12 @@ test('compact citation keeps the PDF line, extracted measurement and return acti
   await back.click();
   await expect(source).toBeFocused();
   await expect(report.locator('.cons-verdict')).toContainText('不直接计算差值');
+  await expect(report.locator('.cons-verdict')).toBeInViewport({ ratio: 1 });
+  if (!isMobile)
+    await expect(report.getByRole('heading', { name: '实验条件不同' })).toBeInViewport({
+      ratio: 1,
+    });
+  for (const reading of await report.locator('.cons-entry > button').all()) {
+    await expect(reading).toBeInViewport({ ratio: 0.99 });
+  }
 });

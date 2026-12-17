@@ -245,6 +245,13 @@ test(
     await dialog.getByRole('button', { name: /Model C/ }).press('Enter');
     await expect(panel.getByLabel('跳至指定对照组')).toBeFocused();
     await checkPair(['84%', '89%']);
+    const source = panel.getByRole('button', { name: /定位.*89%/ });
+    await source.click();
+    await expect(page.locator('.reader-line[aria-current=location] mark')).toHaveText('89');
+    await page.keyboard.press('Escape');
+    await expect(source).toBeFocused();
+    await expect(source).toBeInViewport({ ratio: 1 });
+    await checkPair(['84%', '89%']);
     await expect(editor).toHaveValue('解释原句');
     await page.getByRole('button', { name: '深度思考', exact: true }).click();
     await expect(editor).toHaveValue('解释原句');

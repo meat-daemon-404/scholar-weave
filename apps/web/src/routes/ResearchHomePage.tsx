@@ -201,6 +201,26 @@ export function ResearchHomePage({
       if (card && pane && pane.clientHeight) {
         // Keep the excerpt, its source and the selected number together if they fit.
         const region = pane.getBoundingClientRect();
+        // A short screen may fit the two source buttons but not the checkboxes
+        // below them. Return to the most context that fits above both quotes.
+        if (!studioTab && card.matches('.cons-grid[data-count="2"]')) {
+          const report = card.closest('.consistency[data-explicit="true"][data-demo="false"]');
+          const sources = card.querySelectorAll('.cons-entry > button');
+          if (report && sources.length === 2 && card.scrollHeight <= card.clientHeight) {
+            const bottom = Math.max(
+              ...Array.from(sources, (el) => el.getBoundingClientRect().bottom),
+            );
+            for (const context of report.querySelectorAll(
+              '.cons-head, .cons-coverage, .cons-result, .cons-verdict',
+            )) {
+              const top = context.getBoundingClientRect().top;
+              if (bottom - top + 8 > pane.clientHeight) continue;
+              if (top < region.top + 4) pane.scrollTop += top - region.top - 4;
+              else if (bottom > region.bottom - 4) pane.scrollTop += bottom - region.bottom + 4;
+              return;
+            }
+          }
+        }
         const box = card.getBoundingClientRect();
         const gap = 58;
         if (box.height + gap + 10 <= region.height) {
