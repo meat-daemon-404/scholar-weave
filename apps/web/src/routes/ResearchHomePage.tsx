@@ -3,6 +3,8 @@ import { UploadCloud } from 'lucide-react';
 import { ResearchComposer } from '../components/ResearchComposer';
 import { useShelf } from '../lib/shelf';
 import { ResearchStart, Welcome } from '../components/ResearchStart';
+import { useChatCitations } from '../lib/use-chat-citations';
+import { CitationRecovery } from '../components/CitationRecovery';
 import { ResearchTurn } from '../components/ResearchTurn';
 import { SourcesRail } from '../components/SourcesRail';
 import { usePaperImports } from '../lib/use-paper-imports';
@@ -32,6 +34,7 @@ export function ResearchHomePage({
     setAuditSubTab,
     setSelectedAuditId,
   } = useStudioUi();
+  const citations = useChatCitations(openCitationInReader);
   const [dragging, setDragging] = useState(false);
   const shelf = useShelf();
   const chat = useResearchChat();
@@ -388,7 +391,9 @@ export function ResearchHomePage({
                     }
                     onRecheck={chat.streaming || upload.importing ? undefined : chat.recheck}
                     onScan={chat.streaming ? undefined : runScan}
-                    onOpenCitation={openCitationInReader}
+                    onOpenCitation={citations.open}
+                    labels={citations.labels}
+                    unavailable={citations.unavailable}
                     onReview={openAudit}
                     onSources={chooseSources}
                     onRestore={
@@ -413,6 +418,24 @@ export function ResearchHomePage({
         </div>
         {!empty && <div className="chat-footer">{composer}</div>}
       </section>
+      {citations.pending && (
+        <CitationRecovery
+          pending={citations.pending}
+          paper={citations.paper}
+          restorePaper={citations.restorePaper}
+          cancel={() => {
+            const origin = citationOrigin.current;
+            if (origin) delete origin.dataset.citationActive;
+            citationOrigin.current = null;
+            citations.clear();
+            origin?.focus({ preventScroll: true });
+          }}
+          read={() => {
+            if (citations.pending) openCitationInReader(citations.pending);
+            citations.clear();
+          }}
+        />
+      )}
       {studioTab && <WorkspaceDivider />}
       <StudioPane
         onScan={chat.streaming || upload.importing ? undefined : runScan}

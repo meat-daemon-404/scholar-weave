@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { CitationTarget } from '../lib/workspace-store';
 import { issueLabels, type ChatTurn, type ResearchChat } from '../lib/use-research-chat';
+import { paperLabel } from '../lib/paper-labels';
 import { AnswerView, type EvidenceRef } from './AnswerView';
 import { AnswerTrace } from './AnswerTrace';
 import { focusTerms, excerptRanges } from '../lib/excerpt-focus';
@@ -108,6 +109,8 @@ interface TurnCardProps {
   onRecheck?: ResearchChat['recheck'];
   onSources?: () => void;
   onOpenCitation: (target: CitationTarget) => void;
+  labels?: ReadonlyMap<string, string>;
+  unavailable?: (source: EvidenceRef) => { label: string; archived: boolean } | undefined;
 }
 
 function ReviewActions({
@@ -215,10 +218,17 @@ export const ResearchTurn = memo(function ResearchTurn({
   onDismissExample,
   onRestore,
   onOpenCitation,
+  unavailable,
+  labels,
   onReview,
   onRecheck,
   onSources,
 }: TurnCardProps) {
+  function excerptLabel(source: EvidenceRef) {
+    return labels && !unavailable?.(source)
+      ? paperLabel(labels, source.paperId, source.label)
+      : source.label;
+  }
   const [copied, setCopied] = useState('');
   const [reasoningOpen, setReasoningOpen] = useState(false);
   const { state, Icon, label } = answerState(turn);
@@ -320,7 +330,15 @@ export const ResearchTurn = memo(function ResearchTurn({
           {turn.readout && !turn.stopped && (
             <QuickReadout
               result={turn.readout}
-              open={onOpenCitation}
+              open={(target) => {
+                const index = turn.readout?.items.find(
+                  (item) => item.target === target,
+                )?.sourceIndex;
+                const source = turn.evidenceSnippets.find(
+                  (s) => s.evidenceId === index && s.paperId === target.paperId,
+                );
+                onOpenCitation({ ...source, ...target });
+              }}
               source={
                 firstSource ? firstSource.label + ' · ' + sourcePosition(firstSource) : undefined
               }
@@ -432,57 +450,70 @@ export const ResearchTurn = memo(function ResearchTurn({
                       </option>
                       {turn.excerpts.map(({ source }, index) => (
                         <option key={source.evidenceId} value={index}>
-                          E{source.evidenceId} · {source.label} · {sourcePosition(source)}
+                          E{source.evidenceId} · {excerptLabel(source)} · {sourcePosition(source)}
                         </option>
                       ))}
                     </select>
                   </label>
                 )}
               </p>
-              {turn.excerpts.map(({ source, text }) => (
-                <div key={source.evidenceId} className="extract" data-original={!!source.original}>
-                  <button
-                    type="button"
-                    className="extract-meta"
-                    aria-label={
-                      '打开证据 E' +
-                      source.evidenceId +
-                      ' · ' +
-                      source.label +
-                      ' · ' +
-                      sourcePosition(source)
-                    }
-                    onClick={() => onOpenCitation(source)}
+              {turn.excerpts.map(({ source, text }) => {
+                const missing = unavailable?.(source);
+                return (
+                  <div
+                    key={source.evidenceId}
+                    className="extract"
+                    data-original={!!source.original}
                   >
-                    <b className="evidence-index">E{source.evidenceId}</b>
-                    <strong>{source.label}</strong>
-                    <small>{sourcePosition(source)}</small>
-                    <ArrowUpRight size={15} aria-hidden="true" />
-                  </button>
-                  <span className="extract-text">
-                    <HighlightExcerpt
-                      text={text}
-                      goal={turn.goal}
-                      source={source}
-                      open={onOpenCitation}
-                    />
-                  </span>
-                  {source.original && onNote && (
                     <button
                       type="button"
-                      className="note-link"
-                      onClick={() =>
-                        onNote({
-                          paperId: source.paperId,
-                          text: '第 ' + source.page + ' 页 · ' + text.trim(),
-                        })
+                      className="extract-meta"
+                      aria-label={
+                        '打开证据 E' +
+                        source.evidenceId +
+                        ' · ' +
+                        excerptLabel(source) +
+                        ' · ' +
+                        sourcePosition(source) +
+                        (missing ? ' · ' + missing.label : '')
                       }
+                      onClick={() => onOpenCitation(source)}
                     >
-                      带出处插入草稿
+                      <b className="evidence-index">E{source.evidenceId}</b>
+                      <strong>{excerptLabel(source)}</strong>
+                      <small>{sourcePosition(source)}</small>
+                      <ArrowUpRight size={15} aria-hidden="true" />
                     </button>
-                  )}
-                </div>
-              ))}
+                    {missing && (
+                      <span className="extract-unavailable">
+                        {missing.label} · {missing.archived ? '打开片段可恢复' : '仅可查看摘录'}
+                      </span>
+                    )}
+                    <span className="extract-text">
+                      <HighlightExcerpt
+                        text={text}
+                        goal={turn.goal}
+                        source={source}
+                        open={onOpenCitation}
+                      />
+                    </span>
+                    {!missing && source.original && onNote && (
+                      <button
+                        type="button"
+                        className="note-link"
+                        onClick={() =>
+                          onNote({
+                            paperId: source.paperId,
+                            text: '第 ' + source.page + ' 页 · ' + text.trim(),
+                          })
+                        }
+                      >
+                        带出处插入草稿
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           ) : (
             <>

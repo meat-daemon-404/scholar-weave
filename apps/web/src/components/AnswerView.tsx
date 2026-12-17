@@ -5,6 +5,8 @@ export interface EvidenceRef {
   label: string;
   evidenceId: number;
   original: boolean;
+  /** Local revision identity, separate from model input. */
+  digest?: string;
   origin?: 'demo' | 'arxiv' | 'upload';
   paperId: string;
   page: number;

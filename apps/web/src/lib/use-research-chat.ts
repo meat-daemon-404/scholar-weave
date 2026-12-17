@@ -628,6 +628,7 @@ export function useResearchChat() {
         section: chunk.section,
         label: paper?.arxivId || paper?.title.slice(0, 28) || chunk.paperId,
         original: !!evidence[i]?.original,
+        digest: paper?.sha256,
         origin: paper?.source,
         snippet:
           pinned?.source.snippet ??

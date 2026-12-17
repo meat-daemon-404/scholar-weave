@@ -764,3 +764,78 @@
   font-size: 13px;
   font-weight: 550;
 }
+
+.research-turn .extract-unavailable {
+  display: block;
+  margin-top: 6px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.citation-recovery {
+  margin: auto;
+  width: min(408px, calc(100vw - 28px));
+  max-height: calc(100dvh - 24px);
+  padding: clamp(14px, 4vw, 22px);
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-strong);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.citation-recovery::backdrop {
+  background: rgb(7 15 47 / 38%);
+}
+.citation-recovery h2 {
+  margin: 0;
+  font: 650 19px/1.45 var(--display);
+}
+.citation-recovery > div {
+  margin-block: 12px 8px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--accent-soft);
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+  max-height: 30dvh;
+  overflow: auto;
+}
+.citation-recovery b {
+  font-size: 13px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.citation-recovery p {
+  margin: 0;
+  color: var(--ink-2);
+}
+.citation-recovery footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+.citation-recovery button {
+  min-height: 42px;
+  padding-inline: 14px;
+  border-radius: 9px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+.citation-recovery button + button {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--card);
+}
+.citation-recovery button:hover {
+  box-shadow: var(--shadow);
+}
+.citation-recovery button:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}

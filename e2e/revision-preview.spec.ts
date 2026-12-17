@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { fixture } from './pdf-fixture';
 
 test.use({ serviceWorkers: 'block' });
@@ -285,10 +285,7 @@ test('matching titles identify both files before a reversible version choice', a
   expect(requests).toEqual([]);
 });
 
-test('an archived report restores only its own PDF and labels historical exports', async ({
-  page,
-  isMobile,
-}) => {
+async function revisionPair(page: Page, isMobile: boolean) {
   await page.setViewportSize(isMobile ? { width: 568, height: 320 } : { width: 1366, height: 768 });
   const requests: string[] = [];
   await page.route('**/api/**', (r) => {
@@ -332,29 +329,40 @@ test('an archived report restores only its own PDF and labels historical exports
     await (await chooser).setFiles(file);
   };
   await pick('导入我的论文', original);
+  async function archiveFirst() {
+    await pick('上传 PDF 或 CSV', version(79));
+    await expect(button('已选 2 篇文献')).toBeVisible();
+    if (isMobile) await page.getByRole('button', { name: /^打开文献源/ }).click();
+    const decision = new Promise<string>((resolve) =>
+      page.once('dialog', async (d) => {
+        resolve(d.message());
+        await d.accept();
+      }),
+    );
+    await button('保留推荐版本').press('Enter');
+    expect((await decision).split('\n')[1]).toContain(id);
+    await expect(page.getByText(/已保留.*另一份已移至回收站/).first()).toBeVisible();
+    if (isMobile)
+      await page
+        .getByRole('dialog', { name: '文献源列表' })
+        .getByRole('button', { name: '关闭', exact: true })
+        .press('Enter');
+    if (!isMobile)
+      await expect(page.getByRole('button', { name: /已保留.*另一份已移至回收站/ })).toBeFocused();
+  }
+  return { archiveFirst, button, id, hash, requests };
+}
+
+test('an archived report restores only its own PDF and labels historical exports', async ({
+  page,
+  isMobile,
+}) => {
+  const { archiveFirst, button, id, hash, requests } = await revisionPair(page, isMobile);
   await page.locator('.scan-launch[data-demo=false]').press('Enter');
   const report = page.locator('.consistency');
   const link = report.getByRole('button', { name: /定位.*73%/ }).first();
   await expect(link).toBeEnabled();
-  await pick('上传 PDF 或 CSV', version(79));
-  await expect(button('已选 2 篇文献')).toBeVisible();
-  if (isMobile) await page.getByRole('button', { name: /^打开文献源/ }).click();
-  const decision = new Promise<string>((resolve) =>
-    page.once('dialog', async (d) => {
-      resolve(d.message());
-      await d.accept();
-    }),
-  );
-  await button('保留推荐版本').press('Enter');
-  expect((await decision).split('\n')[1]).toContain(id);
-  await expect(page.getByText(/已保留.*另一份已移至回收站/).first()).toBeVisible();
-  if (isMobile)
-    await page
-      .getByRole('dialog', { name: '文献源列表' })
-      .getByRole('button', { name: '关闭', exact: true })
-      .press('Enter');
-  if (!isMobile)
-    await expect(page.getByRole('button', { name: /已保留.*另一份已移至回收站/ })).toBeFocused();
+  await archiveFirst();
   const restore = report.getByRole('button', { name: '恢复原件：' + id + ' · Alpine study' });
   await expect(restore).toBeInViewport({ ratio: 1 });
   await expect(report).toContainText('原件在回收站');
@@ -394,5 +402,51 @@ test('an archived report restores only its own PDF and labels historical exports
   expect(latest).not.toContain('回收站');
   expect(latest).toContain(hash);
   expect(latest).toContain('73%');
+  expect(requests).toEqual([]);
+});
+
+test('an archived excerpt cannot open the same-title replacement or lose its numeric anchor', async ({
+  page,
+  isMobile,
+}) => {
+  const { archiveFirst, button, id, requests } = await revisionPair(page, isMobile);
+  const prompt = page.getByLabel('输入科研目标或问题');
+  await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
+  await prompt.fill('Results Model A accuracy');
+  await prompt.press('Enter');
+  const first = page.getByRole('button', { name: /^打开证据 E1 ·/ }).first();
+  const second = page.getByRole('button', { name: /^打开证据 E2 ·/ }).first();
+  await expect(first).toBeVisible();
+  await prompt.fill('保留这条未发送的问题');
+  await archiveFirst();
+  await expect(page.locator('.extract .note-link')).toHaveCount(0);
+  await expect(first).toHaveAccessibleName(/原件在回收站/);
+  await second.press('Enter');
+  const dialog = page.getByRole('dialog', { name: '原件在回收站' });
+  await expect(dialog).toContainText('E2 · 第 1 页');
+  await expect(dialog).toContainText(id);
+  await expect(page.getByLabel('切换阅读文献')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(second).toBeFocused();
+  await expect(dialog).toHaveCount(0);
+  await expect(second).not.toHaveAttribute('data-citation-active', 'true');
+  const number = page.locator('.extract-measure').filter({ hasText: '73' }).first();
+  await number.press('Enter');
+  await expect(dialog).toContainText('E1 · 第 2 页');
+  const restore = button('恢复并定位');
+  await expect(restore).toBeInViewport({ ratio: 1 });
+  await restore.press('Enter');
+  const current = page.locator('.reader-line[aria-current=location]');
+  await expect(page.getByLabel('切换阅读文献').locator('option:checked')).toContainText(id);
+  await expect(current).toContainText('73%');
+  await expect(current.locator('mark')).toContainText('73');
+  await page.keyboard.press('Escape');
+  await expect(number).toBeFocused();
+  await expect(first).toContainText(id);
+  await expect(button('已选 1 篇文献')).toBeVisible();
+  await expect(prompt).toHaveValue('保留这条未发送的问题');
+  await expect(page.locator('.extract .note-link')).toHaveCount(2);
+  await second.press('Enter');
+  await expect(current).toContainText('72%');
   expect(requests).toEqual([]);
 });
