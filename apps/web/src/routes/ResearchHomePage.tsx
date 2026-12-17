@@ -212,6 +212,7 @@ export function ResearchHomePage({
       <SourcesRail upload={upload} />
       <section
         id="conversation"
+        tabIndex={-1}
         className="chat-pane"
         aria-label="科研对话区"
         data-empty={empty}

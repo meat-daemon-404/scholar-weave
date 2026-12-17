@@ -208,6 +208,9 @@
   background: var(--bg);
   overflow: hidden;
 }
+.chat-pane:focus-visible {
+  outline-offset: -3px;
+}
 .chat-pane {
   container-type: inline-size;
   position: relative;

@@ -105,6 +105,19 @@ export function AppShell({ children }: { children: ReactNode }) {
     return () => cancelAnimationFrame(frame);
   }, [fits, overlay]);
 
+  // The cover is unmounted while a tool is open. Remember its stable action
+  // rather than the detached DOM instance when Ctrl+K starts a visit.
+  const coverShortcut = useRef('');
+  useLayoutEffect(() => {
+    if (studioTab === 'audit' || !coverShortcut.current) return;
+    const id = coverShortcut.current;
+    coverShortcut.current = '';
+    const current = document.activeElement;
+    if (!studioTab && (current === document.body || current?.matches('[aria-keyshortcuts]'))) {
+      document.getElementById(id)?.focus();
+    }
+  }, [studioTab]);
+
   function showTool(tab: StudioTab | null) {
     const next = tab === studioTab ? null : tab;
     if (!next) setStudioExpanded(false);
@@ -119,6 +132,8 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (!e.altKey && !e.shiftKey && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         if (e.repeat) return;
+        if (!studioTab && e.target instanceof HTMLElement && e.target.closest('.case-actions'))
+          coverShortcut.current = e.target.id;
         if (studioTab === 'audit') setStudioExpanded(false);
         setStudioTab(studioTab === 'audit' ? null : 'audit');
       } else if (e.key === 'Escape' && studioTab !== null) {
@@ -139,7 +154,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   return (
     <Shelf.Provider value={{ inline, drawer, open, close }}>
       <div className="sw-shell" data-expanded={studioExpanded}>
-        <a href="#main-content" className="skip-link visually-hidden">
+        <a
+          href={studioTab ? '#studio-title' : '#conversation'}
+          className="skip-link visually-hidden"
+        >
           跳到正文内容
         </a>
         <header className="workspace-bar">

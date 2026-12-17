@@ -258,6 +258,7 @@ export function Welcome({
                 <div className="case-actions">
                   {showSources ? (
                     <button
+                      id="home-cover-link"
                       className="cover-link"
                       type="button"
                       disabled={upload.importing}
@@ -268,6 +269,7 @@ export function Welcome({
                     </button>
                   ) : (
                     <button
+                      id="home-case-read"
                       className="cover-link case-read"
                       type="button"
                       onClick={() => openCitationInReader(example.target)}
@@ -278,6 +280,7 @@ export function Welcome({
                   )}
                   <button
                     type="button"
+                    id="home-case-upload"
                     className="case-upload"
                     onClick={attach}
                     disabled={upload.importing}

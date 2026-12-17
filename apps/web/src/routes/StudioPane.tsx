@@ -152,7 +152,17 @@ export function StudioPane({ onScan, note, attachedCsv, setAttachedCsv, setInput
       }
       heading.current?.focus({ preventScroll: true });
     } else {
-      if (current === document.body) opener.current?.focus({ preventScroll: true });
+      // A hidden panel can still own focus during this layout effect. Waiting
+      // for the browser to blur it would leave keyboard users at the body.
+      if (opener.current && (current === document.body || current?.closest('.studio'))) {
+        const target = opener.current;
+        if (target.isConnected) target.focus({ preventScroll: true });
+        if (document.activeElement !== target) {
+          document
+            .querySelector<HTMLButtonElement>('.workspace-bar button[aria-pressed="true"]')
+            ?.focus({ preventScroll: true });
+        }
+      }
       opener.current = null;
     }
   }, [studioTab]);
@@ -218,7 +228,7 @@ export function StudioPane({ onScan, note, attachedCsv, setAttachedCsv, setInput
             返回{origin?.label ?? '问答'}
           </button>
         )}
-        <h2 ref={heading} tabIndex={-1}>
+        <h2 id="studio-title" ref={heading} tabIndex={-1}>
           {title}
         </h2>
         <button
