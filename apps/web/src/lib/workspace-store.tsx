@@ -40,6 +40,7 @@ import {
   savePaperColdHot,
 } from './pdf-idb';
 import { analyzePaperInWorker } from './research-worker-client';
+import { comparisonExcerpts } from './inspect-paper';
 import { failedOcr, finishPendingOcr } from './pending-ocr';
 
 export interface WorkspacePaper {
@@ -112,6 +113,7 @@ export interface PromptAuditRecord {
   goal: string;
   mode: 'llm-grounded' | 'deterministic';
   modelUsed: string;
+  fallbackFrom?: string;
   systemPrompt: string;
   reasoningText?: string;
   recalledAntibodies: ResearchAntibody[];
@@ -226,7 +228,11 @@ function makeSeedPaper(
   text: string,
   opts: { arxivId?: string; year?: number; pageCount?: number } = {},
 ): WorkspacePaper {
-  const pages = buildPagesFromText(text);
+  // Append reader targets without renumbering the six existing passages.
+  // Only an explicit within-paper comparison retrieves these transcriptions.
+  const pages = buildPagesFromText(
+    id === DEMO_PAPER_V7.id ? [text, ...comparisonExcerpts].join('\f') : text,
+  );
   const chunks = hierarchicalChunk(id, text);
   return {
     id,

@@ -304,13 +304,19 @@ export function StudioAuditPanel() {
         ok?: boolean;
         model?: string;
         latencyMs?: number;
+        fallbackFrom?: string;
+        retried?: boolean;
         error?: string;
       };
       if (resp.ok && data.ok) {
         setProbeFeedback({
           state: 'ok',
           latencyMs: data.latencyMs,
-          message: `已连通 · ${data.model || (target === 'cloud' ? serverLlm.model : llmConfig.model)}`,
+          message:
+            (data.retried ? '重试后' : '') +
+            '已连通 · ' +
+            (data.fallbackFrom ? '备用模型 ' : '') +
+            `${data.model || (target === 'cloud' ? serverLlm.model : llmConfig.model)}`,
         });
       } else {
         setProbeFeedback({
@@ -398,7 +404,7 @@ export function StudioAuditPanel() {
             '',
             ...auditLogs.flatMap((rec, i) => [
               `## ${i + 1}. ${rec.goal}`,
-              `- 时间：${rec.timestamp} · 模式：\`${rec.mode}\` · 模型：\`${rec.modelUsed}\` · 耗时：${rec.latencyMs}ms`,
+              `- 时间：${rec.timestamp} · 模式：\`${rec.mode}\` · 模型：\`${rec.fallbackFrom ? rec.modelUsed + ' (备用，默认 ' + rec.fallbackFrom + ')' : rec.modelUsed}\` · 耗时：${rec.latencyMs}ms`,
               `- 文本匹配参考值：${(rec.groundednessScore * 100).toFixed(0)}% · 拦截未证实数字：${rec.unverifiedNumbersBlocked.length ? rec.unverifiedNumbersBlocked.join(', ') : '无'} · 拦截虚假引用：${rec.unverifiedCitationsBlocked?.length ? rec.unverifiedCitationsBlocked.join(', ') : '无'}`,
               ...(rec.candidateCount !== undefined
                 ? [
@@ -554,7 +560,13 @@ export function StudioAuditPanel() {
                     <span className="font-mono text-[11px] text-ink-3 tabular-nums">
                       <span title={activeAudit.modelUsed}>
                         {activeAudit.mode === 'llm-grounded'
-                          ? activeAudit.modelUsed
+                          ? activeAudit.fallbackFrom
+                            ? '备用 · ' +
+                              activeAudit.modelUsed +
+                              '（默认 ' +
+                              activeAudit.fallbackFrom +
+                              '）'
+                            : activeAudit.modelUsed
                           : activeAudit.modelUsed === 'deterministic-fallback'
                             ? '本地回退'
                             : '本地检索'}

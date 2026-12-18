@@ -42,12 +42,17 @@ export async function requestModel(
   shared: boolean,
   send: (model: string) => Promise<Response>,
   signal?: AbortSignal,
+  probe = false,
 ) {
   const eligible = shared && url === WX && name === PRIMARY;
   if (eligible && deniedUntil > Date.now()) return { model: name, denial: 'both_denied' };
-  const model = eligible && verifiedUntil > Date.now() ? BACKUP : name;
+  // Check primary recovery even during a cached failover.
+  const model = eligible && !probe && verifiedUntil > Date.now() ? BACKUP : name;
   const response = await send(model);
-  if (!(await modelDenied(response))) return { response, model };
+  if (!(await modelDenied(response))) {
+    if (eligible && probe && response.ok) verifiedUntil = 0;
+    return { response, model };
+  }
   if (!eligible || model === BACKUP || signal?.aborted) {
     if (eligible && model === BACKUP) verifiedUntil = 0;
     return { model, denial: 'model_access' };
@@ -80,7 +85,7 @@ export async function requestModel(
   const text = result?.choices?.[0]?.message?.content;
   if (typeof text !== 'string' || !text.trim()) return { model: BACKUP, denial: 'empty_probe' };
   verifiedUntil = Date.now() + 300000;
-  if (!signal) return { model: BACKUP, response: Response.json(result) };
+  if (probe || !signal) return { model: BACKUP, response: Response.json(result) };
   if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
   const retry = await send(BACKUP);
   if (await modelDenied(retry)) {

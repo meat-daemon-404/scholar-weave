@@ -538,10 +538,59 @@ describe('permission errors from model gateways', () => {
     });
     const text = await result.text();
     expect(text).toContain('GLM-5.2');
+    expect(text).toContain('"fallbackFrom":"Deepseek-v4-flash"');
     expect(text).toContain('[DONE]');
     expect(requests.map((r) => r.model)).toEqual(['Deepseek-v4-flash', 'GLM-5.2', 'GLM-5.2']);
     expect(requests[1]?.messages).toEqual([{ role: 'user', content: 'Reply with OK.' }]);
     expect(requests[0]?.messages).toEqual(requests[2]?.messages);
+  });
+  it.each(['timeout', 'gateway', 'limited', 'retry-after', 'cancel'] as const)(
+    'bounds a managed synthetic probe: %s',
+    async (kind) => {
+      const controller = new AbortController();
+      const calls: string[] = [];
+      globalThis.fetch = async (_, init) => {
+        const payload = JSON.parse(String(init?.body));
+        expect(payload.messages).toEqual([{ role: 'user', content: 'Reply with OK.' }]);
+        calls.push(payload.model);
+        if (calls.length === 1) {
+          if (kind === 'cancel') {
+            controller.abort();
+            throw new DOMException('aborted', 'AbortError');
+          }
+          if (kind === 'timeout') throw new DOMException('slow', 'TimeoutError');
+          if (kind === 'limited') return new Response('', { status: 429 });
+          if (kind === 'retry-after')
+            return new Response('', { status: 503, headers: { 'Retry-After': '40' } });
+          return new Response('', { status: 504 });
+        }
+        return Response.json({ choices: [{ message: { content: 'OK' } }] });
+      };
+      const result = await probePost({
+        request: new Request(request(), { signal: controller.signal }),
+        env: { LLM_API_KEY: 'fixture-local', LLM_MODEL: 'probe-only' },
+      });
+      const retry = kind === 'timeout' || kind === 'gateway';
+      expect(calls).toEqual(retry ? ['probe-only', 'probe-only'] : ['probe-only']);
+      expect(result.ok).toBe(retry);
+      if (retry) expect(await result.json()).toMatchObject({ retried: true, model: 'probe-only' });
+    },
+  );
+  it('announces a different reported provider family without copying arbitrary headers', async () => {
+    globalThis.fetch = async () =>
+      makeSseResponse([
+        'data: {"model":"private-header","choices":[]}\n\n',
+        'data: {"model":"GLM-5.2","choices":[{"delta":{"content":"Hello"}}]}\n\ndata: [DONE]\n\n',
+      ]);
+    const response = await streamPost({
+      request: request(),
+      env: { LLM_API_KEY: 'fixture-local', LLM_MODEL: 'Deepseek-v4-flash' },
+    });
+    const text = await response.text();
+    expect(text).toContain(
+      '"model":"GLM-5.2","fallbackFrom":"Deepseek-v4-flash","providerReported":true',
+    );
+    expect(text).not.toContain('private-header');
   });
   it('rejects an empty 200 and does not report a fabricated OK', async () => {
     globalThis.fetch = async () => Response.json({ choices: [] });

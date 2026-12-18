@@ -170,23 +170,48 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
     return jsonResponse({ ok: false, error: '请先填写模型名称（Model ID）' }, 400);
   }
 
+  // Only replay the fixed ping. The overall budget includes the retry.
+  const deadline = AbortSignal.any([context.request.signal, AbortSignal.timeout(PROBE_TIMEOUT_MS)]);
+  let retried = false;
   try {
-    const result = await requestModel(baseUrl, apiKey, model, usingServerKey, (selected) =>
-      safeFetch(baseUrl + '/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: selected,
-          stream: false,
-          temperature: 0,
-          max_tokens: 128,
-          messages: [{ role: 'user', content: 'Reply with OK.' }],
-        }),
-        signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
-      }),
+    const result = await requestModel(
+      baseUrl,
+      apiKey,
+      model,
+      usingServerKey,
+      async (selected) => {
+        const ping = (signal: AbortSignal) =>
+          safeFetch(baseUrl + '/chat/completions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+            body: JSON.stringify({
+              model: selected,
+              stream: false,
+              temperature: 0,
+              max_tokens: 128,
+              ...(usingServerKey && baseUrl === 'https://chatapi.weixin.qq.com/openai/v1'
+                ? { thinking: { type: 'disabled' } }
+                : {}),
+              messages: [{ role: 'user', content: 'Reply with OK.' }],
+            }),
+            signal,
+          });
+        if (!usingServerKey || selected !== model) return ping(deadline);
+        try {
+          const response = await ping(AbortSignal.any([deadline, AbortSignal.timeout(7000)]));
+          if (![502, 503, 504].includes(response.status) || response.headers.has('Retry-After'))
+            return response;
+          void response.body?.cancel().catch(() => undefined);
+        } catch (err) {
+          if (!(err && typeof err === 'object' && 'name' in err && err.name === 'TimeoutError'))
+            throw err;
+        }
+        deadline.throwIfAborted();
+        retried = true;
+        return ping(deadline);
+      },
+      deadline,
+      true,
     );
     const resp = result.response;
     if (!resp && result.denial === 'empty_probe')
@@ -252,13 +277,18 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
       ok: true,
       builtIn: usingServerKey,
       model: resolvedModel,
+      retried,
+      fallbackFrom: usingServerKey && result.model !== model ? model : undefined,
       latencyMs,
       replyPreview,
     });
   } catch (err) {
     const latencyMs = Date.now() - startedAt;
     const isTimeout =
-      err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      !!err &&
+      typeof err === 'object' &&
+      'name' in err &&
+      (err.name === 'TimeoutError' || err.name === 'AbortError');
     return jsonResponse(
       {
         ok: false,
@@ -266,7 +296,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
         model,
         latencyMs,
         error: isTimeout
-          ? '连通性测试超时（15s），请确认端点支持 OpenAI 兼容协议'
+          ? '连通性测试超时（15 秒），请稍后重试。未确认模型可用。'
           : redactSecrets(err instanceof Error ? err.message : '网络请求失败', apiKey).slice(
               0,
               140,

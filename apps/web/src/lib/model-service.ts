@@ -41,7 +41,12 @@ interface AgentFrame {
   delta?: string;
   reasoning?: string;
   replace_draft?: boolean;
-  meta?: { mode: 'llm-grounded' | 'deterministic'; model?: string };
+  meta?: {
+    mode: 'llm-grounded' | 'deterministic';
+    model?: string;
+    fallbackFrom?: string;
+    providerReported?: boolean;
+  };
   tool_event?: {
     name: string;
     status?: string;
@@ -68,7 +73,9 @@ function parseFrame(data: string): AgentFrame {
     (meta !== undefined &&
       (!meta ||
         !['llm-grounded', 'deterministic'].includes(meta.mode) ||
-        (meta.model !== undefined && typeof meta.model !== 'string'))) ||
+        (meta.model !== undefined && typeof meta.model !== 'string') ||
+        (meta.fallbackFrom !== undefined && typeof meta.fallbackFrom !== 'string') ||
+        (meta.providerReported !== undefined && typeof meta.providerReported !== 'boolean'))) ||
     (tool !== undefined &&
       (!tool ||
         typeof tool.name !== 'string' ||

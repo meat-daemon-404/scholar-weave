@@ -144,3 +144,82 @@ test('a number found for another model opens its original line without promoting
   await expect(chinese.locator('.cons-result h3')).toContainText('相差 5 个百分点');
   expect(requests).toEqual([]);
 });
+
+test('a cited correction stays local to the named group, and discloses the fallback', async ({
+  page,
+}) => {
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'Deepseek-v4-flash' } }),
+  );
+  let reply = 'Model B 的准确率在两处记录中均为 81%，并非 73% [E1][E2]。';
+  let evidence: { text: string; section: string }[] = [];
+  await page.route('**/api/research/agent/stream', (r) => {
+    evidence = r.request().postDataJSON().evidence;
+    return r.fulfill({
+      contentType: 'text/event-stream',
+      body:
+        'data: ' +
+        JSON.stringify({
+          meta: { mode: 'llm-grounded', model: 'GLM-5.2', fallbackFrom: 'Deepseek-v4-flash' },
+        }) +
+        '\n\ndata: ' +
+        JSON.stringify({ delta: reply }) +
+        '\n\ndata: [DONE]\n\n',
+    });
+  });
+  await page.goto('/');
+  await expect(page.locator('.model-name').first()).toHaveText('Deepseek-v4-flash');
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles(
+      fixture('Audit', [
+        ['Abstract', 'Model A accuracy was 72%.', 'Model B accuracy was 81%.'],
+        ['Results', 'Model A accuracy was 73%.', 'Model B accuracy was 81%.'],
+      ]),
+    );
+  await expect(page.locator('.scan-launch[data-demo=false]')).toBeVisible();
+  const question = 'Model B accuracy was 73%?';
+  const b = await ask(page, question);
+  await expect(b.locator('.answer-status')).toHaveAttribute('data-state', 'checked');
+  await expect(b.locator('.model-route')).toContainText('备用');
+  await expect(b.locator('.model-route')).toContainText('GLM-5.2');
+  expect(evidence[1]?.section).toMatch(/Results/i);
+  await expect(b.locator('.cons-grid strong')).toHaveText(['81%', '81%']);
+  await expect(b.getByLabel('跳至指定对照组').locator('option')).toHaveCount(2);
+  reply = 'Model B accuracy was 73% [E1].';
+  await expect((await ask(page, question)).locator('.answer-status')).toHaveAttribute(
+    'data-state',
+    'quarantined',
+  );
+  reply = 'Model A accuracy was 72% [E1].';
+  await expect((await ask(page, 'Model A accuracy?')).locator('.answer-status')).toHaveAttribute(
+    'data-state',
+    'quarantined',
+  );
+});
+test('the three comparison excerpts go to the model with source boundaries', async ({ page }) => {
+  await page.route('**/api/research/health', (r) =>
+    r.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'Deepseek-v4-flash' } }),
+  );
+  let evidence: { text: string; original: boolean }[] = [];
+  await page.route('**/api/research/agent/stream', (r) => {
+    evidence = r.request().postDataJSON().evidence;
+    return r.fulfill({
+      contentType: 'text/event-stream',
+      body: 'data: {"meta":{"mode":"llm-grounded","model":"Deepseek-v4-flash"}}\n\ndata: {"delta":"摘要 41.8 [E1]。"}\n\ndata: [DONE]\n\n',
+    });
+  });
+  await page.goto('/');
+  await expect(page.locator('.model-name').first()).toHaveText('Deepseek-v4-flash');
+  const t = await ask(
+    page,
+    '示例论文 Attention Is All You Need 英译法 BLEU 的摘要、表格和正文分别报多少？只引用节选，说明能否直接判错。',
+  );
+  expect(evidence[0]?.text).toMatch(/Abstract[\s\S]*41\.8/);
+  expect(evidence[1]?.text).toMatch(/Table 2[\s\S]*41\.8/);
+  expect(evidence[2]?.text).toMatch(/6\.1 Machine Translation[\s\S]*41\.0/);
+  expect(evidence.every((x) => !x.original)).toBe(true);
+  await expect(t.locator('.answer-status')).toHaveAttribute('data-state', 'quarantined');
+  await expect(t.locator('.model-route')).toContainText('Deepseek-v4-flash');
+});

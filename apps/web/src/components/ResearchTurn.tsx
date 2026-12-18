@@ -248,6 +248,15 @@ export const ResearchTurn = memo(function ResearchTurn({
   return (
     <article className="research-turn sw-turn-item sw-enter" id={'turn-' + turn.id}>
       {!turn.check?.explicit && <div className="question-bubble">{turn.goal}</div>}
+      {(!turn.streaming || !!turn.fallbackFrom) &&
+        !turn.stopped &&
+        turn.mode === 'llm-grounded' && (
+          <div aria-live="polite" className="model-route" data-backup={!!turn.fallbackFrom}>
+            {turn.fallbackFrom
+              ? '本轮使用备用模型 · ' + turn.modelUsed + '（默认 ' + turn.fallbackFrom + '）'
+              : '本轮模型 · ' + turn.modelUsed}
+          </div>
+        )}
       {turn.streaming && (
         <WaitHint ready={!!(turn.excerpts?.length || turn.readout || turn.check)} />
       )}

@@ -1,7 +1,12 @@
 import { expect, it, vi } from 'vitest';
 import { searchWithCoverage } from '../src/lib/evidence-search';
 import { extractPremiseClaims, verifyClaimAgainstSources } from '@scholarweave/research-engine';
-import { checkForQuestion, directReadout } from '../src/lib/inspect-paper';
+import {
+  checkForQuestion,
+  directReadout,
+  comparisonEvidence,
+  focusedAnswer,
+} from '../src/lib/inspect-paper';
 import type { WorkspacePaper } from '../src/lib/workspace-store';
 
 const hit = (paperId: string, id: string, text: string) => ({
@@ -302,4 +307,39 @@ it('uses the exact subject to open a group without reordering or removing any ev
   expect(
     checkForQuestion(input, 'What accuracy did the model achieve?')?.questionFocus,
   ).toBeUndefined();
+});
+
+it('only discounts a rejected premise when the same named model has consistent direct evidence', () => {
+  const question = 'Model B accuracy was 73%?';
+  const paper = {
+    id: 'control',
+    hasBinary: true,
+    pageCount: 2,
+    pages: ['Abstract', 'Results'].map((name, i) => ({
+      num: i + 1,
+      text: name + '\nModel B accuracy was 81%.',
+    })),
+  } as WorkspacePaper;
+  const group = comparisonEvidence([paper], question)!.group!;
+  expect(focusedAnswer('Model B 的准确率为 81% [E1]，并非 73%。', question, group).text).toBe(
+    'Model B 的准确率为 81% [E1]。',
+  );
+  for (const text of [
+    'Model B 的准确率为 81%，并非 77% [E1]。',
+    'Model B 的准确率为 81%，另有 73% [E1]。',
+    'Model B 的准确率为 81%，不是 73% 或 93% [E1]。',
+    'Model B 的准确率为 79%，并非 73% [E1]。',
+    'Model B 的准确率为 81%，并非 73%。',
+    'Model B 的准确率为 81%，而 Model A 并非 73% [E1]。',
+  ]) {
+    expect(focusedAnswer(text, question, group).text).toBe(text);
+  }
+  const badRef = focusedAnswer('Model B 的准确率 81%，并非 73% [E9]。', question, group);
+  expect(
+    verifyClaimAgainstSources(badRef.text, comparisonEvidence([paper], question)!.hits)
+      .unverifiedCitations,
+  ).toContain('[E9]');
+  expect(focusedAnswer('Model A accuracy 81% [E1].', question, group).wrongSubject).toBe(true);
+  expect(comparisonEvidence([paper], 'Model X accuracy?')).toBeUndefined();
+  expect(comparisonEvidence([paper], 'Model B and Model C accuracy?')).toBeUndefined();
 });

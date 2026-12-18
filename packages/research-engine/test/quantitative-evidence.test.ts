@@ -51,6 +51,17 @@ describe('quantitative evidence', () => {
     expect(verify('英译法 28.4 BLEU，英译德 41.8 BLEU。')).toEqual(['28.4', '41.8']);
   });
 
+  it('checks both ordered translation scores before a quoted source independently', () => {
+    const quote =
+      '：“Our big Transformer model achieves 28.4 BLEU on WMT 2014 English-to-German and 41.8 BLEU on WMT 2014 English-to-French…” [E1]。';
+    const stem = '原文将英译德与英译法列为两个并列的翻译方向，并分别报告 ';
+    expect(verify(stem + '28.4 BLEU 与 41.8 BLEU' + quote)).toEqual([]);
+    expect(verify(stem + '41.8 BLEU 与 28.4 BLEU' + quote)).toEqual(['41.8', '28.4']);
+    expect(verify('英译德 28.4 BLEU 与英译法 41.8 BLEU [E1]。')).toEqual([]);
+    expect(verify('英译德 41.8 BLEU 与英译法 28.4 BLEU [E1]。')).toEqual(['41.8', '28.4']);
+    expect(verify('英译法 28.4 BLEU' + quote)).toEqual(['28.4']);
+  });
+
   it('keeps prefix scores, numeric boundaries and named measurements distinct', () => {
     const source = searchChunks(
       hierarchicalChunk(

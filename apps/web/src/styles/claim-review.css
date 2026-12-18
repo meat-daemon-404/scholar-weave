@@ -262,3 +262,16 @@
     line-height: 1.55;
   }
 }
+
+.model-route {
+  color: var(--ink-2);
+  font-size: 12px;
+  text-align: right;
+  line-height: 1.5;
+  margin: -6px 2px 8px;
+  overflow-wrap: anywhere;
+}
+.model-route[data-backup='true'] {
+  color: var(--gold);
+  font-weight: 600;
+}

@@ -34,6 +34,9 @@ import {
 } from '@scholarweave/research-engine';
 
 import {
+  focusedAnswer,
+  asksForSections,
+  comparisonEvidence,
   checkForQuestion,
   directReadout,
   type PaperCheck,
@@ -103,6 +106,7 @@ export interface ChatTurn {
   streaming: boolean;
   mode: 'llm-grounded' | 'deterministic';
   modelUsed: string;
+  fallbackFrom?: string;
   serviceMessage?: string;
   restorable?: boolean;
   status?: string;
@@ -263,6 +267,7 @@ export function useResearchChat() {
     restricted: boolean,
     callbacks: {
       onAttempt: () => void;
+      onRoute: (model: string, from?: string) => void;
       onDelta: (delta: string) => void;
       onReplace: () => void;
       onReasoning: (chunk: string) => void;
@@ -278,6 +283,7 @@ export function useResearchChat() {
     issue?: ServiceIssue;
     usedLlm: boolean;
     modelUsed: string;
+    fallbackFrom?: string;
     fullText: string;
     reasoning: string;
     aborted: boolean;
@@ -308,6 +314,7 @@ export function useResearchChat() {
     let issue: ServiceIssue | undefined;
     let acc = '';
     let reasoningAcc = '';
+    let fallbackFrom: string | undefined;
     let mode: 'llm-grounded' | 'deterministic' = 'llm-grounded';
     let modelUsed = hasByok ? llmConfig.model || 'deepseek-flash' : serverLlm.model;
 
@@ -369,7 +376,16 @@ export function useResearchChat() {
           callbacks.onReplace();
         }
         if (parsed.meta?.mode) mode = parsed.meta.mode;
-        if (parsed.meta?.model) modelUsed = parsed.meta.model;
+        if (parsed.meta?.model) {
+          modelUsed = parsed.meta.model;
+          if (hasCloud)
+            fallbackFrom =
+              parsed.meta.fallbackFrom ??
+              (!parsed.meta.providerReported && serverLlm.model !== modelUsed
+                ? serverLlm.model
+                : undefined);
+        }
+        if (parsed.meta?.model) callbacks.onRoute(modelUsed, fallbackFrom);
         if (parsed.tool_event?.name) {
           callbacks.onToolEvent({
             name: parsed.tool_event.name,
@@ -393,6 +409,7 @@ export function useResearchChat() {
         return {
           usedLlm: mode === 'llm-grounded',
           modelUsed,
+          fallbackFrom,
           fullText: acc,
           reasoning: reasoningAcc,
           aborted: false,
@@ -508,7 +525,13 @@ export function useResearchChat() {
       : selectedPaperIds;
     const pinned = followUp?.pinned;
     const restricted = !!pinned || originalsOnly;
-    const comparison = !pinned && isPaperComparison(question, selectedIds);
+    const comparison =
+      !pinned &&
+      !(
+        asksForSections(question) &&
+        (selectedIds.length === 1 || /示例|1706\.03762v7|Attention Is All You Need/i.test(question))
+      ) &&
+      isPaperComparison(question, selectedIds);
     const sourceScope = pinned
       ? '仅限上轮 E' +
         pinned.source.evidenceId +
@@ -562,29 +585,38 @@ export function useResearchChat() {
         csvAnswer = '无法读取这份 CSV，请检查分隔符、表头及数据格式。';
       }
     }
-    const retrieval: EvidenceRetrieval = csvAnswer
-      ? { hits: [], trace: '' }
-      : pinned
-        ? {
-            // Replay the exact authorized text, even when a page contains many
-            // other chunks. Never send a removed, deselected or replaced source.
-            hits: selected.some(
-              (p) =>
-                p.id === pinned.source.paperId &&
-                p.sha256 === pinned.digest &&
-                p.hasBinary === pinned.source.original,
-            )
-              ? [pinned.hit]
-              : [],
-            trace: '限定单条原文复核，不读取其他片段、历史回答或外部资料。',
-          }
-        : scope
-          ? scopedEvidence(scope, question, selected)
-          : searchWithCoverage(question, selectedIds, (query, limit, id) =>
-              searchSelectedChunks(query, limit, id).filter((hit) =>
-                selectedIds.includes(hit.chunk.paperId),
-              ),
-            );
+    const focus =
+      !pinned && !csvAnswer && !scope && !comparison && !offline
+        ? comparisonEvidence(
+            selected.filter((p) => selectedIds.includes(p.id)),
+            question,
+          )
+        : undefined;
+    const retrieval: EvidenceRetrieval =
+      focus ??
+      (csvAnswer
+        ? { hits: [], trace: '' }
+        : pinned
+          ? {
+              // Replay the exact authorized text, even when a page contains many
+              // other chunks. Never send a removed, deselected or replaced source.
+              hits: selected.some(
+                (p) =>
+                  p.id === pinned.source.paperId &&
+                  p.sha256 === pinned.digest &&
+                  p.hasBinary === pinned.source.original,
+              )
+                ? [pinned.hit]
+                : [],
+              trace: '限定单条原文复核，不读取其他片段、历史回答或外部资料。',
+            }
+          : scope
+            ? scopedEvidence(scope, question, selected)
+            : searchWithCoverage(question, selectedIds, (query, limit, id) =>
+                searchSelectedChunks(query, limit, id).filter((hit) =>
+                  selectedIds.includes(hit.chunk.paperId),
+                ),
+              ));
     const { hits: candidates, trace: coverage, goals } = retrieval;
     const work = goals?.rows ?? [];
     // An explicit request for external discovery is different from a local
@@ -607,9 +639,8 @@ export function useResearchChat() {
             ),
           )
         : [];
-    const evidenceChunks = restricted
-      ? ragHits.map((h) => h.chunk)
-      : selectEvidence(ragHits, candidates);
+    const evidenceChunks =
+      restricted || focus ? ragHits.map((h) => h.chunk) : selectEvidence(ragHits, candidates);
     const evidence = evidenceChunks.map((c) => ({
       paperId: c.paperId,
       page: c.pageStart,
@@ -666,7 +697,12 @@ export function useResearchChat() {
     // Never scan the full document for a page-limited question. Exclude
     // abstract-only scopes, where even the rest of the same page is private.
     const analysis =
-      csvAnswer || pinned || scope?.abstract || comparison || (scope && !ragHits.length)
+      csvAnswer ||
+      pinned ||
+      focus?.directions ||
+      scope?.abstract ||
+      comparison ||
+      (scope && !ragHits.length)
         ? undefined
         : checkForQuestion(
             scope && candidatePaper
@@ -677,8 +713,10 @@ export function useResearchChat() {
               : candidatePaper,
             question,
           );
-    const conflicts = analysis?.groups.filter((g) => g.differs).length ?? 0;
-    const uncertain = analysis?.groups.some((g) => g.status === 'uncertain');
+    const totalConflicts = analysis?.groups.filter((g) => g.differs).length ?? 0;
+    const relevant = focus?.group ? [focus.group] : analysis?.groups;
+    const conflicts = relevant?.filter((g) => g.differs).length ?? 0;
+    const uncertain = relevant?.some((g) => g.status === 'uncertain');
     const initialSteps: TraceStep[] = [];
     if (recalled.length > 0) {
       initialSteps.push({
@@ -734,7 +772,7 @@ export function useResearchChat() {
           ' · 比对 ' +
           analysis.scanned +
           ' 页文本，发现 ' +
-          conflicts +
+          totalConflicts +
           ' 组待核对的数值分歧。',
       });
     const initialBlockedNumbers = premiseAudit?.unverifiedNumbers ?? [];
@@ -795,6 +833,16 @@ export function useResearchChat() {
       conflicts
         ? '本地原文对照发现有分歧的数值。分别保留每一项来源和数值，任何一处都不能代替全文结论。'
         : '',
+      focus?.directions
+        ? '只判断这两个翻译方向是否属于同一个任务，引用所给节选。不要列举成绩、比较版本或断言某一任务内部没有分歧。'
+        : '',
+      focus?.demo
+        ? '三条均为同一 v7 论文的人工转录节选，非 PDF 原件。按摘要、表 2、正文逐一列出英译法读数和证据号。表头 EN-FR 对应最后一列。摘要型号是推定，不能据此直接判错。'
+        : '',
+      focus?.group
+        ? '同一份 PDF 的不同位置不是不同版本。只回答所问对象。按每条证据的章节和原句逐项引用，不输出文件 ID。不复述提问中的错误数字。'
+        : '',
+      '每句只写一项有直接原文支持的结论并紧接引用，勿输出模板或无关数字。不同翻译方向是不同任务。不要把工具结果或示例片段编号当成原页。',
       '=== 已勾选文献原文证据 ===',
       evidenceBlock,
       uncertain ? '原文缺少可比条件。仅分别引用原句，明确说明缺失的条件，不能断言结论矛盾。' : '',
@@ -920,6 +968,7 @@ export function useResearchChat() {
     let finalFullText = fallbackText;
     let finalReasoning = '';
     let usedMode: 'llm-grounded' | 'deterministic' = 'deterministic';
+    let fallbackFrom: string | undefined;
     let modelUsed = 'deterministic-grounded';
 
     let serviceMessage: string | undefined;
@@ -931,8 +980,12 @@ export function useResearchChat() {
         fallbackText,
         evidence,
         controller.signal,
-        restricted,
+        restricted || !!focus,
         {
+          onRoute: (modelUsed, fallbackFrom) =>
+            setTurns((prev) =>
+              prev.map((t) => (t.id === turnId ? { ...t, modelUsed, fallbackFrom } : t)),
+            ),
           onAttempt: () => {
             started = nowPerfMs();
           },
@@ -991,6 +1044,7 @@ export function useResearchChat() {
       finalReasoning = llmRes.reasoning;
       usedMode = llmRes.usedLlm ? 'llm-grounded' : 'deterministic';
       modelUsed = llmRes.modelUsed;
+      fallbackFrom = llmRes.fallbackFrom;
       if (!controller.signal.aborted && !llmRes.aborted) {
         if (llmRes.usedLlm) setDelivery({ state: 'complete', model: llmRes.modelUsed });
         else {
@@ -1036,15 +1090,20 @@ export function useResearchChat() {
           ]
         : [],
     );
+    const checkedAnswer = focusedAnswer(finalFullText, question, focus?.group);
     const postAudit =
       usedMode === 'llm-grounded' && !stopped
-        ? verifyClaimAgainstSources(finalFullText, reviewed, {
+        ? verifyClaimAgainstSources(checkedAnswer.text, reviewed, {
             evidenceIds: delivered.map((ev) => ev.evidenceId),
           })
         : null;
     const finalBlockedNumbers = postAudit?.unverifiedNumbers ?? [];
     const finalBlockedCitations = [...(postAudit?.unverifiedCitations ?? [])];
     const issues: ReviewIssue[] = [...(postAudit?.issues ?? [])];
+    if (postAudit && checkedAnswer.wrongSubject) {
+      finalBlockedCitations.push('回答对象与提问对象不符');
+      issues.push({ sentence: 0, reason: 'assignment', evidenceIds: [] });
+    }
     const citedIds = new Set(
       postAudit ? Array.from(finalFullText.matchAll(/\[E(\d+)\]/gi), (m) => Number(m[1])) : [],
     );
@@ -1212,6 +1271,7 @@ export function useResearchChat() {
               mode: usedMode,
               serviceMessage,
               modelUsed,
+              fallbackFrom,
               blockedNumbers: finalBlockedNumbers,
               blockedCitations: finalBlockedCitations,
             }
@@ -1225,6 +1285,7 @@ export function useResearchChat() {
       goal: followUp?.label ?? trimmed,
       mode: usedMode,
       modelUsed,
+      fallbackFrom,
       systemPrompt: offline
         ? '离线检索，未请求模型'
         : csvAnswer

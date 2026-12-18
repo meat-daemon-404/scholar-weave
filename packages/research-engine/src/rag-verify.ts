@@ -744,7 +744,21 @@ function extractCitationBracketNumbers(text: string): number[] {
  * a second group, paper or page is not support for this one. Deliberately
  * conservative: these are consistency checks, never semantic entailment. */
 function factClauses(text: string, fromSource = false) {
-  return normalizeThousands(text.replace(/\*\*/g, ''))
+  // Split only explicit, ordered pairs in the answer. Both values still
+  // have to match their own direction within the cited source clause.
+  // A following translated quote must not lend its task to a different score.
+  const plain = text.replace(/\*\*/g, '');
+  const aligned =
+    fromSource || /\bv\d+\b/i.test(plain) || new Set(plain.match(/\[E\d+\]/gi)).size > 1
+      ? plain
+      : plain
+          .replace(
+            /([英德法]译[英德法])\s*[和与、]\s*([英德法]译[英德法])(?:列为两个并列的翻译方向)?[，,]?(?:并)?分别(?:为|报告|取得|是)\s*(\d+(?:\.\d+)?\s*BLEU)\s*[和与、]\s*(\d+(?:\.\d+)?\s*BLEU)(?=\s*(?:[，。；：“”"[]|$))/gi,
+            '$1 $3，$2 $4',
+          )
+          .replace(/(BLEU)\s*[和与]\s*(?=[英德法]译[英德法])/gi, '$1，')
+          .replace(/(BLEU)\s*[：:]\s*(?=[“"])/gi, '$1；');
+  return normalizeThousands(aligned)
     .split(/[;；。!?！？]|\.(?=\s)|\n+/)
     .flatMap((sentence) => {
       // “For English-to-French, ...” constrains a score. Only an explicit

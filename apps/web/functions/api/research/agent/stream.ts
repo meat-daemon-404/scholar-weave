@@ -485,6 +485,7 @@ async function pumpUpstreamSse(
   enableThinking: boolean,
   onActivity: () => void,
   signal: AbortSignal,
+  reportModel: (name: string) => void,
 ): Promise<PumpResult> {
   const toolCallMap = new Map<number, ToolCallItem>();
   let fullContent = '';
@@ -513,6 +514,7 @@ async function pumpUpstreamSse(
       break;
     }
     const parsed = JSON.parse(data) as {
+      model?: unknown;
       error?: unknown;
       choices?: Array<{
         finish_reason?: string | null;
@@ -526,6 +528,7 @@ async function pumpUpstreamSse(
     };
 
     if (parsed.error || !Array.isArray(parsed.choices)) throw new IncompleteStream();
+    if (typeof parsed.model === 'string') reportModel(parsed.model);
     // Usage-only trailers and role announcements are valid, but not progress.
     if (!parsed.choices.length) continue;
     const choice = parsed.choices[0];
@@ -752,6 +755,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
       streamAbort.signal,
     );
     const { response: turn1Resp, model } = result;
+    const fallbackFrom = usingServerKey && configuredModel !== model ? configuredModel : undefined;
     if (!turn1Resp) {
       reqSignal?.removeEventListener('abort', onClientAbort);
       return jsonResponse(
@@ -833,10 +837,32 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
         try {
           controller.enqueue(
             encoder.encode(
-              `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed: false, thinkingEnabled: enableThinking } })}\n\n`,
+              `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, fallbackFrom, reactUsed: false, thinkingEnabled: enableThinking } })}\n\n`,
             ),
           );
 
+          // Report only public model identifiers on the built-in gateway.
+          // Never forward arbitrary provider metadata or alter the tool target.
+          let reported = model;
+          let reportedFallback = fallbackFrom;
+          const reportModel = (name: string) => {
+            if (
+              !usingServerKey ||
+              !/^(?:deepseek|glm)[-_]v?\d+(?:\.\d+)?(?:[-_](?:flash|pro|air))?$/i.test(name) ||
+              name.toLowerCase() === reported.toLowerCase()
+            )
+              return;
+            reported = name;
+            const changedFamily = /^glm/i.test(name) !== /^glm/i.test(configuredModel);
+            reportedFallback = changedFamily ? configuredModel : fallbackFrom;
+            const meta = {
+              mode: 'llm-grounded',
+              model: name,
+              fallbackFrom: reportedFallback,
+              providerReported: true,
+            };
+            controller.enqueue(encoder.encode('data: ' + JSON.stringify({ meta }) + '\n\n'));
+          };
           let current = await pumpUpstreamSse(
             turn1Body,
             controller,
@@ -844,6 +870,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
             enableThinking,
             resetIdleTimer,
             streamAbort.signal,
+            reportModel,
           );
 
           const history = [...baseMessages];
@@ -854,7 +881,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
           ) {
             controller.enqueue(
               encoder.encode(
-                `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, reactUsed: true, thinkingEnabled: enableThinking } })}\n\n`,
+                `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model: reported, fallbackFrom: reportedFallback, reactUsed: true, providerReported: reported !== model, thinkingEnabled: enableThinking } })}\n\n`,
               ),
             );
 
@@ -950,6 +977,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                   enableThinking,
                   resetIdleTimer,
                   streamAbort.signal,
+                  reportModel,
                 );
               }
             }
