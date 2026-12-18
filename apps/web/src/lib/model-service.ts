@@ -103,13 +103,13 @@ export async function* agentFrames(body: ReadableStream<Uint8Array>, signal?: Ab
 
 // A new deadline for each request, restarted only by a substantive event.
 // The caller's controller remains reusable for subsequent translation batches.
-export function modelDeadline(parent?: AbortSignal, thinking = false) {
+export function modelDeadline(parent?: AbortSignal, thinking = false, managedDeepSeek = false) {
   const controller = new AbortController();
   const cancel = () => controller.abort(parent?.reason);
   parent?.addEventListener('abort', cancel, { once: true });
   if (parent?.aborted) cancel();
   const timeout = () => controller.abort(new Error('模型响应超时，请稍后重试。'));
-  let timer = setTimeout(timeout, thinking ? 45000 : 30000);
+  let timer = setTimeout(timeout, thinking ? 45000 : managedDeepSeek ? 38000 : 30000);
   return {
     signal: controller.signal,
     progress() {

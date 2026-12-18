@@ -232,8 +232,10 @@ test('directional questions only send on-topic evidence and unsupported causes c
   );
   let evidence: { text: string; paperId: string }[] = [];
   let blocked = false;
+  let toolsEnabled: boolean | undefined;
   await page.route('**/api/research/agent/stream', (route) => {
     evidence = route.request().postDataJSON().evidence;
+    toolsEnabled = route.request().postDataJSON().enableReAct;
     const frame = blocked
       ? { delta: '【证据检查】已隐藏缺少直接依据的归因，原因待核对。', attributionBlocked: true }
       : { delta: '英译德取得了 28.4 BLEU [E1]。' };
@@ -259,6 +261,7 @@ test('directional questions only send on-topic evidence and unsupported causes c
   const u = await ask(page, '1706.03762v7 的英译德 BLEU 是多少？能归因于样本量吗？');
   expect(evidence.length).toBe(1);
   expect(evidence[0]?.text).toContain('English-to-French');
+  expect(toolsEnabled).toBe(false);
   await expect(u.locator('.answer-status')).toContainText('原因缺少直接证据');
   await expect(u.getByRole('button', { name: '复制回答' })).toHaveCount(0);
   evidence = [];

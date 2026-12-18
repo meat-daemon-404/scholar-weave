@@ -491,6 +491,114 @@ it('honors a shared model cooldown without echoing upstream bodies or retrying t
   }
 });
 
+describe('managed DeepSeek latency', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    resetSharedEdgeStateForTests();
+  });
+  const request = (enableThinking = false, byok = false) =>
+    streamPost({
+      request: new Request('https://example.test/api/research/agent/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          goal: 'Check',
+          enableThinking,
+          enableReAct: false,
+          ...(byok
+            ? {
+                llmConfig: {
+                  model: 'Deepseek-v4-flash',
+                  baseUrl: 'https://chatapi.weixin.qq.com/openai/v1',
+                  apiKey: 'fixture',
+                },
+              }
+            : {}),
+        }),
+      }),
+      env: {
+        LLM_API_KEY: 'fixture',
+        LLM_MODEL: 'Deepseek-v4-flash',
+        LLM_BASE_URL: 'https://chatapi.weixin.qq.com/openai/v1',
+      },
+    });
+  const success = () =>
+    makeSseResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n']);
+  it('honors both explicit modes on the shared channel without changing custom requests', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return success();
+    });
+    for (const [thinking, custom] of [
+      [false, false],
+      [true, false],
+      [false, true],
+    ] as const) {
+      const r = await request(thinking, custom);
+      expect(await r.text()).toContain('[DONE]');
+    }
+    expect(bodies.map((x) => x.model)).toEqual(Array(3).fill('Deepseek-v4-flash'));
+    expect(bodies.map((x) => x.thinking)).toEqual([
+      { type: 'disabled' },
+      { type: 'enabled' },
+      undefined,
+    ]);
+  });
+  it('accepts late headers within the managed budget and disarms the connect timer for streaming', async () => {
+    vi.useFakeTimers();
+    const fake = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(success()), 27000);
+          init.signal!.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(init.signal!.reason);
+          });
+        }),
+    );
+    vi.stubGlobal('fetch', fake);
+    const result = request();
+    await vi.advanceTimersByTimeAsync(27500);
+    const r = await result;
+    expect(r.status).toBe(200);
+    expect(await r.text()).toContain('[DONE]');
+    expect(r.headers.get('Server-Timing')).toMatch(/upstream;dur=27000/);
+    expect(fake).toHaveBeenCalledTimes(1);
+  });
+  it('does not repeat an ambiguous connection timeout', async () => {
+    vi.useFakeTimers();
+    const fake = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+        }),
+    );
+    vi.stubGlobal('fetch', fake);
+    const answer = request();
+    await vi.advanceTimersByTimeAsync(34000);
+    expect((await answer).status).toBe(504);
+    expect(fake).toHaveBeenCalledTimes(1);
+  });
+  it('does not replay a stalled POST or multiply connection budgets after a gateway rejection', async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    vi.stubGlobal(
+      'fetch',
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          if (++attempts === 1) setTimeout(() => resolve(new Response('', { status: 502 })), 20000);
+          init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+        }),
+    );
+    const result = request();
+    await vi.advanceTimersByTimeAsync(34100);
+    expect(attempts).toBe(2);
+    expect((await result).status).toBe(504);
+  });
+});
+
 describe('permission errors from model gateways', () => {
   const original = globalThis.fetch;
   afterEach(() => {
@@ -886,6 +994,42 @@ describe('evidence-bound explanations', () => {
       expect(body).not.toContain('样本偏差');
       expect(body).toContain('attributionBlocked');
     }
+  });
+  it.each([
+    ['**归因**：\n现有材料无法确定原因 [E1]。', '能归因于样本量吗？'],
+    ['**原因**：现有材料无法确定原因 [E1]。', '能归因于样本量吗？'],
+    ['**归因**：现有材料无法确定原因 [E1]。', '能归因于样本量吗？'],
+    ['现有证据不足以将该结果归因于样本量 [E1]。', '能归因于样本量吗？'],
+    ['不能仅凭这些数字判断差异是否由四舍五入或样本偏差造成。', '是四舍五入或样本偏差造成的吗？'],
+    ['无法确定是否由硬件故障造成。', '延迟差异是硬件故障造成的吗？'],
+    [
+      'The gap cannot be attributed to training data changes.',
+      'Is the gap due to training data changes?',
+    ],
+    ['差 5 个百分点，现有证据不足以归因于样本量。', '能归因于样本量吗？'],
+    ['差值为 5 个百分点。\n**原因**：无法归因 [E1]。', '能归因于样本量吗？'],
+  ])('preserves uncertainty without introducing another cause: %s', async (line, goal) => {
+    const body = await answer([...line], '只有两组读数。', goal);
+    expect(body).not.toContain('attributionBlocked');
+    expect(
+      body
+        .split('\n')
+        .filter((l) => l.startsWith('data: {'))
+        .map((l) => JSON.parse(l.slice(6)).delta || '')
+        .join(''),
+    ).toBe(line);
+  });
+  it.each([
+    '证据不足以归因于样本量，但可能是标签污染。',
+    '现有证据不足以归因于样本量。其实是因为标签污染。',
+    '**原因**：\n标签污染。',
+    '差 5 个百分点，可能是样本量导致的。',
+    '不能归因于未提到的新病因。',
+    'The gap cannot be attributed to sample size but is due to drift.',
+  ])('keeps unsupported alternatives out: %s', async (line) => {
+    expect(await answer([line], '准确率 84%。', '能归因于样本量吗？')).toContain(
+      'attributionBlocked',
+    );
   });
   it('keeps cited explicit causes and uncertainty without suggesting causes', async () => {
     const source = '准确率差距是因为样本偏差。';

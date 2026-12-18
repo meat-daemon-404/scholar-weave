@@ -206,7 +206,7 @@ function WaitHint({ ready }: { ready: boolean }) {
   if (!slow) return null;
   return (
     <p role="status" className="turn-wait">
-      {ready ? '原文已就绪，可先核对出处。' : '已等待超过 6 秒。'}模型仍在生成，可在输入栏停止。
+      {ready ? '原文已就绪，可先核对出处。' : '已等待超过 6 秒。'}仍在等待模型回复，可在输入栏停止。
     </p>
   );
 }

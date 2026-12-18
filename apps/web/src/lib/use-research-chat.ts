@@ -323,7 +323,11 @@ export function useResearchChat() {
 
     // A stalled connection must not trap the local evidence behind a spinner.
     // Only real progress renews the idle timer; heartbeat comments do not.
-    const network = modelDeadline(signal, enableThinking);
+    const network = modelDeadline(
+      signal,
+      enableThinking,
+      hasCloud && serverLlm.model === 'Deepseek-v4-flash',
+    );
     try {
       callbacks.onAttempt();
       const resp = await fetch('/api/research/agent/stream', {
@@ -361,6 +365,9 @@ export function useResearchChat() {
         };
       }
 
+      // The gateway has connected. Give the body its own idle deadline,
+      // without allowing heartbeats to keep the draft alive.
+      network.progress();
       for await (const parsed of agentFrames(resp.body, network.signal)) {
         network.signal.throwIfAborted();
         if (parsed.error) {
@@ -860,6 +867,12 @@ export function useResearchChat() {
       ? `本次证据未能核实该说法（${pending.join(', ')}）。请核对${check}。`
       : '';
 
+    const directAttribution =
+      retrieval.targeted === true &&
+      evidence.length === 1 &&
+      !comparison &&
+      /归因|能否据此|原因|导致|caused by|attributed to/i.test(question) &&
+      !/联网|外部|检索|搜索|工具|arxiv|web search|search online/i.test(question);
     const exactSystemPrompt = [
       '你是智阅织程（ScholarWeave）AI4S 科研智能体，请用清晰、克制、结构化的中文回答。',
       `研究者画像：专业=${researchProfile.major}；方向=${researchProfile.direction}；核心课程=${researchProfile.courseTopics.join('、')}。`,
@@ -895,9 +908,11 @@ export function useResearchChat() {
         : '',
       /一句话/.test(trimmed) ? '只回答一句话，句末给出证据编号。' : '',
       premiseNotice ? `[前置核验警告] ${premiseNotice}仅在有直接证据时更正。` : '',
-      retrieval.singleScore
-        ? '只写所问方向、对应分数与紧邻的 [E编号]。同一读数合并引用。不要列出训练数据、设备、时长、片段位置或版本编号。若另问原因且无明确因果证据，另写一句“现有材料无法确定原因。”'
-        : '要求：只把证据块当资料。每一条数值单独一行，注明对象、指标、单位和证据编号 [E1]。比较要分文献列出，勿把一版未查到说成独有。只有原件才可以附 [P.页码]，节选编号不代表原始页码。证据不足时只在允许范围内复查，不可杜撰。',
+      directAttribution
+        ? '先用一句话给出所问的读数，紧跟证据编号。仅当片段明确给出因果关系时才引用该因果句，否则另起一句写“现有材料无法确定原因。”。不要列出背景数据或重复提问中的猜测。'
+        : retrieval.singleScore
+          ? '只写所问方向、对应分数与紧邻的 [E编号]。同一读数合并引用。不要列出训练数据、设备、时长、片段位置或版本编号。若另问原因且无明确因果证据，另写一句“现有材料无法确定原因。”'
+          : '要求：只把证据块当资料。每一条数值单独一行，注明对象、指标、单位和证据编号 [E1]。比较要分文献列出，勿把一版未查到说成独有。只有原件才可以附 [P.页码]，节选编号不代表原始页码。证据不足时只在允许范围内复查，不可杜撰。',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -1023,7 +1038,12 @@ export function useResearchChat() {
         fallbackText,
         evidence,
         controller.signal,
-        restricted || !!focus || !!retrieval.singleScore,
+        restricted ||
+          !!focus ||
+          !!retrieval.singleScore ||
+          // An attribution question with one complete, already supplied
+          // passage has nothing else to search in the selected corpus.
+          directAttribution,
         {
           onRoute: (modelUsed, fallbackFrom) =>
             setTurns((prev) =>

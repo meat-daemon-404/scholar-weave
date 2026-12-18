@@ -76,6 +76,9 @@ interface PumpResult {
 }
 
 const CONNECT_TIMEOUT_MS = 25_000;
+// One pre-header budget across capability and gateway retries. The shared
+// channel sometimes takes more than 25s to open, even for short prompts.
+const MANAGED_CONNECT_MS = 33_000;
 const IDLE_TIMEOUT_MS = 25_000;
 const KEEPALIVE_INTERVAL_MS = 15_000;
 const ARXIV_TOOL_TIMEOUT_MS = 10_000;
@@ -383,7 +386,13 @@ async function fetchStreamWithFallback(
   model: string,
   apiKey: string,
   basePayload: Record<string, unknown>,
-  opts: { enableThinking: boolean; includeTools: boolean; retryGateway?: boolean },
+  opts: {
+    enableThinking: boolean;
+    includeTools: boolean;
+    retryGateway?: boolean;
+    managedDeepSeek?: boolean;
+    connectBy?: number;
+  },
   parentSignal: AbortSignal,
 ): Promise<Response> {
   const caps = getUpstreamCapabilities(baseUrl, model);
@@ -393,10 +402,14 @@ async function fetchStreamWithFallback(
   // Fetch resolves at headers. Its signal also controls the response body,
   // so a fixed AbortSignal.timeout here would kill a healthy SSE stream.
   const send = async (bodyObj: Record<string, unknown>) => {
+    parentSignal.throwIfAborted();
+    const remaining =
+      opts.connectBy === undefined ? CONNECT_TIMEOUT_MS : opts.connectBy - Date.now();
+    if (remaining <= 0) throw new DOMException('Connection timed out', 'TimeoutError');
     const connect = new AbortController();
     const timer = setTimeout(
       () => connect.abort(new DOMException('Connection timed out', 'TimeoutError')),
-      CONNECT_TIMEOUT_MS,
+      remaining,
     );
     try {
       return await safeFetch(endpoint, {
@@ -415,7 +428,7 @@ async function fetchStreamWithFallback(
     ...(withThinking
       ? { thinking: { type: 'enabled' } }
       : !opts.enableThinking &&
-          model === 'GLM-5.2' &&
+          (model === 'GLM-5.2' || (opts.managedDeepSeek && model === 'Deepseek-v4-flash')) &&
           baseUrl === 'https://chatapi.weixin.qq.com/openai/v1'
         ? { thinking: { type: 'disabled' } }
         : {}),
@@ -739,6 +752,12 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
   }
 
   try {
+    const startedAt = Date.now();
+    const managedDeepSeek =
+      usingServerKey &&
+      configuredModel === 'Deepseek-v4-flash' &&
+      baseUrl === 'https://chatapi.weixin.qq.com/openai/v1';
+    const connectBy = managedDeepSeek ? startedAt + MANAGED_CONNECT_MS : undefined;
     let firstAttempt = usingServerKey;
     const result = await requestModel(
       baseUrl,
@@ -760,7 +779,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
             max_tokens: MAX_TOKENS_STREAM,
             messages: baseMessages,
           },
-          { enableThinking, includeTools: enableReAct, retryGateway },
+          { enableThinking, includeTools: enableReAct, retryGateway, managedDeepSeek, connectBy },
           streamAbort.signal,
         );
       },
@@ -790,6 +809,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
 
     const encoder = new TextEncoder();
     const turn1Body = turn1Resp.body;
+    const headerMs = Date.now() - startedAt;
     let cancelled = false;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
@@ -972,7 +992,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                   max_tokens: MAX_TOKENS_STREAM,
                   messages: history,
                 },
-                { enableThinking, includeTools: round === 0 && enableReAct },
+                { enableThinking, includeTools: round === 0 && enableReAct, managedDeepSeek },
                 streamAbort.signal,
               );
 
@@ -1016,6 +1036,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
 
     return new Response(sse, {
       headers: {
+        'Server-Timing': 'upstream;dur=' + headerMs,
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache, no-transform',
         'Access-Control-Allow-Origin': '*',
@@ -1024,7 +1045,10 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
   } catch (err) {
     reqSignal?.removeEventListener('abort', onClientAbort);
     const isTimeout =
-      err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      typeof err === 'object' &&
+      err !== null &&
+      'name' in err &&
+      (err.name === 'TimeoutError' || err.name === 'AbortError');
     const rawMsg = err instanceof Error ? err.message : 'LLM stream error';
     return jsonResponse(
       {
