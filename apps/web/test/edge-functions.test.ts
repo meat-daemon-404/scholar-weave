@@ -987,6 +987,25 @@ describe('evidence-bound explanations', () => {
       '第一行只给两项读数',
     );
   });
+  it('marks invented evidence IDs even if split across frames, without suppressing the answer', async () => {
+    const body = await answer(['相差 5 个百分点。依据 [E', '1][E2] 两处不同。']);
+    expect(body).toContain('相差 5 个百分点');
+    expect(body).not.toMatch(/\[E[12]\]/);
+    expect(body).toContain('无对应引文');
+    const mixed = await answer(['差 5 个百分点 [E2]，可能是四舍五入。']);
+    expect(mixed).toContain('attributionBlocked');
+    expect(mixed).toContain('无对应引文');
+    expect(mixed).not.toContain('[E2]');
+    expect(body).not.toContain('attributionBlocked');
+  });
+  it('disambiguates a supported percentage subtraction without changing unrelated percentages', async () => {
+    const goal = '两处准确率分别为 86.4% 和 79.2%，具体相差多少？';
+    const body = await answer(['86.4% − 79.', '2% = 7.2%。'], '', goal);
+    expect(body).toContain('相差 7.2 个百分点');
+    expect(await answer(['86.4% − 79.2% = 8.2%。'], '', goal)).not.toContain('个百分点');
+    expect(await answer(['86.4% − 79.2% = 7.2%。'], '', '准确率为 70%')).not.toContain('个百分点');
+    expect(await answer(['相对增幅为 7.2%。'], '', goal)).toContain('相对增幅为 7.2%');
+  });
   it('withholds invented causes even across fragments and keeps the numerical finding', async () => {
     const body = await answer([
       '差5个百分点。仍可能因四舍',

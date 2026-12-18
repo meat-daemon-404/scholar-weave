@@ -23,14 +23,17 @@ export function attributionInstruction(goal: string, hasEvidence: boolean) {
     /差多少|相差|差值|差几/.test(goal) &&
     /归因|造成|导致|因为|原因|所致/.test(goal) &&
     !/英文|英语|English|相对变化|倍数|增长率|换算|分别计算/i.test(goal);
+  const guidance = hasEvidence
+    ? baseGuidance + '若原文明确解释了原因，请逐字引用完整因果句并紧跟对应 [E编号]。'
+    : baseGuidance + '本题没有编号引文。不得编造证据编号。';
   return differenceOnly
     ? '对于只有读数、没有因果证据的差值与归因问题，严格按两行作答。第一行只给两项读数的减法、结果和单位。第二行原样输出「现有材料无法确定原因。」不要复述问题中的备选原因，也不要解释每种猜测。' +
         guidance
     : guidance;
 }
 
-const guidance =
-  '仅根据所给材料回答。仅回答所问内容，不额外列出背景数字。需要计算时先用独立一句给出可复算的结果和单位。不主动添加原因或推测。仅当用户问及原因且没有直接证据时另起一句，只说“现有材料无法确定原因。”，不加标题，不重复假设，不列举可能原因，不揣测哪处写错。若原文明确解释了原因，请逐字引用完整因果句并紧跟对应 [E编号]。问题中的猜测、数字同现和单纯相关性都不是因果证据。';
+const baseGuidance =
+  '仅根据所给材料回答。仅回答所问内容，不额外列出背景数字。需要计算时先用独立一句给出可复算的结果和单位。不主动添加原因或推测。仅当用户问及原因且没有直接证据时另起一句，只说“现有材料无法确定原因。”，不加标题，不重复假设，不列举可能原因，不揣测哪处写错。百分率相减的绝对差用“个百分点”表示。问题中的猜测、数字同现和单纯相关性都不是因果证据。';
 
 const inference =
   /(?:可能(?:是|与|因|由|为|存在|来自|出自|受|涉|采用|使用|误|把|将|有|在|的原)|或许|大概|疑似|推测|猜测|很可能|大概率|不排除|或因|或由|或为|或是|归因|源[自于]|缘于|造成|导致|引起|所致|因为|由于|取决于|解释为|说明了?[^。]{0,15}(?:错误|有误)|(?:原因|成因|诱因)(?:可能|或许)?(?:是|在于|为|包括|如下|有|[:：])|四舍五入|舍入误差|统计口径不同|笔误|录入错误|\b(?:may (?:be|reflect|result|arise|stem)|might|could (?:be|reflect|result|arise|stem)|possibly|likely|probably|presumably|because|caused by|due to|attribut\w+ to|result\w* from|explained by|rounding|typo|leads? to|causes? (?:of|the|this)|(?:possible|potential|likely) (?:explanations?|reasons?|causes?)|reasons? (?:is|are))\b)/i;
@@ -102,6 +105,27 @@ function explicitSource(line: string, fragments: readonly { text: string }[]) {
   });
 }
 
+// Format only an explicit standalone subtraction with the same two
+// percentages in the question. Never infer a unit from a bare result.
+function formatDifference(line: string, goal: string) {
+  if (!/差多少|相差|差值|差几/.test(goal) || /相对|增幅|增长率|倍数/.test(goal)) return line;
+  const amounts = [...goal.matchAll(/(?<![\d.+-])(\d{1,3}(?:\.\d{1,6})?)\s*[%％]/g)].map(
+    (m) => m[1],
+  );
+  if (amounts.length !== 2) return line;
+  const equation =
+    /^(\s*)(\d{1,3}(?:\.\d{1,6})?)\s*[%％]\s*[−-]\s*(\d{1,3}(?:\.\d{1,6})?)\s*[%％]\s*=\s*(\d{1,3}(?:\.\d{1,6})?)\s*[%％]([。.]?\s*)$/;
+  return line.replace(equation, (original, start, x, y, gap, end) => {
+    if (
+      ![x, y].every((n) => amounts.includes(n)) ||
+      x === y ||
+      Math.abs(Number(x) - Number(y) - Number(gap)) > 1e-9
+    )
+      return original;
+    return start + x + '% 与 ' + y + '% 相差 ' + gap + ' 个百分点' + end;
+  });
+}
+
 // A token boundary can split "可能因为" or a citation. Hold only the current
 // sentence; never publish an explanation and then try to retract it.
 export function attributionFilter(
@@ -113,6 +137,15 @@ export function attributionFilter(
   let heading = '';
   let warned = false;
   let list = false;
+  function publishFinding(line: string) {
+    // [E#] is reserved for supplied evidence. Keep the text and
+    // visibly flag dangling IDs rather than inventing a source.
+    send(
+      fragments.length
+        ? line
+        : formatDifference(line, goal).replace(/(?:\[E\d+\])+/gi, '【无对应引文】'),
+    );
+  }
   function check(line: string) {
     // A Markdown section label on its own line has no verdict. Classify it
     // with the next non-empty line, including when SSE splits the heading.
@@ -144,7 +177,7 @@ export function attributionFilter(
         refusal(stripped, goal) ||
         explicitSource(stripped, fragments))
     ) {
-      send(line);
+      publishFinding(line);
       return;
     }
     // Preserve a separately stated numerical finding even if an unjustified
@@ -152,7 +185,7 @@ export function attributionFilter(
     const fact = stripped.match(
       /^(.{1,200}?(?:\d+(?:\.\d+)?\s*(?:个百分点|毫秒|秒|%|ms|percentage points?))(?:\s*\[E\d+\])*)[，,；;]\s*/i,
     )?.[1];
-    if (!list && fact && !inference.test(fact)) send(fact + '。');
+    if (!list && fact && !inference.test(fact)) publishFinding(fact + '。');
     if (
       /[:：]\s*\**$/.test(stripped) ||
       /(?:如下|原因|成因|explanations?|reasons?|causes?)\s*\**$/i.test(stripped)
