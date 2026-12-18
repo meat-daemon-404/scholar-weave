@@ -1,4 +1,5 @@
 import { IncompleteStream, modelData, retrySeconds } from '../../../../shared/model-stream';
+import { needsAttributionCheck, attributionInstruction, attributionFilter } from './attribution';
 import { requestModel, modelDenied } from '../_model-access';
 /**
  * Cloudflare Pages Function: POST /api/research/agent/stream
@@ -486,6 +487,7 @@ async function pumpUpstreamSse(
   onActivity: () => void,
   signal: AbortSignal,
   reportModel: (name: string) => void,
+  guard?: { goal: string; sources: ReturnType<typeof prepareEvidence> },
 ): Promise<PumpResult> {
   const toolCallMap = new Map<number, ToolCallItem>();
   let fullContent = '';
@@ -500,10 +502,15 @@ async function pumpUpstreamSse(
     if (!enableThinking || !text) return;
     safeEnqueue(encoder.encode(`data: ${JSON.stringify({ reasoning: text })}\n\n`));
   };
+  const publish = (delta: string, attributionBlocked?: boolean) => {
+    safeEnqueue(encoder.encode('data: ' + JSON.stringify({ delta, attributionBlocked }) + '\n\n'));
+  };
+  const filter = guard && attributionFilter(guard.sources, guard.goal, publish);
   const emitDelta = (text: string) => {
     if (!text) return;
     fullContent += text;
-    safeEnqueue(encoder.encode(`data: ${JSON.stringify({ delta: text })}\n\n`));
+    if (filter) filter(text);
+    else publish(text);
   };
 
   const thinkParser = createThinkTagParser(emitReasoning, emitDelta);
@@ -593,6 +600,7 @@ async function pumpUpstreamSse(
     .map(([, item]) => item)
     .slice(0, 3);
 
+  filter?.('', true);
   return { content: fullContent, toolCalls };
 }
 
@@ -675,8 +683,13 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
         .filter(Boolean)
         .slice(0, 6)
     : [];
+  const fragments = prepareEvidence(body.evidence);
+  const guard = needsAttributionCheck(goal, fragments.length > 0)
+    ? { goal, sources: fragments }
+    : undefined;
   const effectiveSystemPrompt = [
     systemPrompt || '你是一个严谨的学术科研助手。',
+    guard ? attributionInstruction : '',
     extraObservations.length > 0
       ? `\n[Client Workspace Tool Observations]\n${extraObservations.join('\n')}`
       : '',
@@ -695,7 +708,6 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
     typeof body.maxKnownRef === 'number' && Number.isFinite(body.maxKnownRef)
       ? body.maxKnownRef
       : undefined;
-  const fragments = prepareEvidence(body.evidence);
 
   if (
     usingServerKey &&
@@ -871,6 +883,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
             resetIdleTimer,
             streamAbort.signal,
             reportModel,
+            guard,
           );
 
           const history = [...baseMessages];
@@ -978,6 +991,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                   resetIdleTimer,
                   streamAbort.signal,
                   reportModel,
+                  guard,
                 );
               }
             }

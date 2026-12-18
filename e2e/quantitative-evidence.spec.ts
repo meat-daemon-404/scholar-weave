@@ -223,3 +223,45 @@ test('the three comparison excerpts go to the model with source boundaries', asy
   await expect(t.locator('.answer-status')).toHaveAttribute('data-state', 'quarantined');
   await expect(t.locator('.model-route')).toContainText('Deepseek-v4-flash');
 });
+
+test('directional questions only send on-topic evidence and unsupported causes cannot be copied', async ({
+  page,
+}) => {
+  await page.route('**/api/research/health', (route) =>
+    route.fulfill({ json: { defaultLlmConfigured: true, defaultModel: 'controlled' } }),
+  );
+  let evidence: { text: string; paperId: string }[] = [];
+  let blocked = false;
+  await page.route('**/api/research/agent/stream', (route) => {
+    evidence = route.request().postDataJSON().evidence;
+    const frame = blocked
+      ? { delta: '【证据检查】已隐藏缺少直接依据的归因，原因待核对。', attributionBlocked: true }
+      : { delta: '英译德取得了 28.4 BLEU [E1]。' };
+    return route.fulfill({
+      contentType: 'text/event-stream',
+      body: 'data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n',
+    });
+  });
+  await page.goto('/');
+  await expect(page.locator('.model-name').first()).toHaveText('controlled');
+  const t = await ask(
+    page,
+    '请从 Attention Is All You Need 的示例节选中提取英译德的 BLEU 分数，附证据编号，一句话回答。',
+  );
+  await expect(t.locator('.answer-status')).toHaveAttribute('data-state', 'checked');
+  expect(evidence.length).toBeGreaterThan(0);
+  for (const source of evidence) {
+    expect(source.text).toContain('English-to-German');
+    expect(source.text).toContain('BLEU');
+  }
+  blocked = true;
+  const u = await ask(page, '1706.03762v7 的英译德 BLEU 是多少？能归因于样本量吗？');
+  expect(evidence.length).toBe(1);
+  expect(evidence[0]?.text).toContain('English-to-French');
+  await expect(u.locator('.answer-status')).toContainText('原因缺少直接证据');
+  await expect(u.getByRole('button', { name: '复制回答' })).toHaveCount(0);
+  evidence = [];
+  const absent = await ask(page, '1706.03762v2 的英译德 BLEU 是多少？');
+  await expect(absent).toContainText('已选文献中缺少指定版本');
+  expect(evidence).toHaveLength(0);
+});

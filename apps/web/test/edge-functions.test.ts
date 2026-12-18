@@ -830,3 +830,81 @@ describe('managed gateway backoff', () => {
     }
   });
 });
+
+describe('evidence-bound explanations', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetSharedEdgeStateForTests();
+  });
+  async function answer(
+    parts: string[],
+    source = '',
+    goal = '摘要报准确率 84%，表格报 89%。说明是否有分歧，能否判错？',
+  ) {
+    const chunks = parts.map(
+      (content) => 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n',
+    );
+    vi.stubGlobal('fetch', async () => makeSseResponse([...chunks, 'data: [DONE]\n\n']));
+    const r = await streamPost({
+      request: new Request('https://example.org/api/research/agent/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          goal,
+          enableReAct: false,
+          evidence: source ? [{ paperId: 'p', page: 1, text: source }] : [],
+        }),
+      }),
+      env: { LLM_API_KEY: 'fixture-local' },
+    });
+    expect(r.ok).toBe(true);
+    const body = await r.text();
+    expect(body).toContain('[DONE]');
+    return body;
+  }
+  it('withholds invented causes even across fragments and keeps the numerical finding', async () => {
+    const body = await answer([
+      '差5个百分点。仍可能因四舍',
+      '五入、样本量或统计口径不同，不能直接判定哪方错。',
+    ]);
+    expect(body).toContain('差5个百分点');
+    expect(body).not.toContain('四舍');
+    expect(body).toContain('attributionBlocked');
+  });
+  it('withholds a speculative list even when its bullets have no causal markers', async () => {
+    const body = await answer(['原因可能如', '下：\n- 数据污染\n', '- 录入错误']);
+    expect(body).toContain('attributionBlocked');
+    expect(body).not.toMatch(/数据污染|录入错误/);
+  });
+  it('does not grant causality to a cited value, a question, or a negated source', async () => {
+    for (const text of ['准确率 84%。', '并非因为样本偏差。', '准确率差距是因为样本偏差吗？']) {
+      const body = await answer(
+        ['准确率差距是因为样本偏差 [E1]。'],
+        text,
+        '准确率差距是因为样本偏差吗？',
+      );
+      expect(body).not.toContain('样本偏差');
+      expect(body).toContain('attributionBlocked');
+    }
+  });
+  it('keeps cited explicit causes and uncertainty without suggesting causes', async () => {
+    const source = '准确率差距是因为样本偏差。';
+    expect(await answer(['准确率差距是因为样本偏差 [E1]。'], source)).toContain('样本偏差');
+    expect(await answer(['“准确率差距是因为样本偏差。', '”', ' [E1]'], source)).toContain(
+      '样本偏差',
+    );
+    expect(await answer(['准确率差距是因为样本偏差 [E2]。'], source)).toContain(
+      'attributionBlocked',
+    );
+    expect(await answer(['不能据此归因于样本量。'], '', '准确率能否归因于样本量？')).not.toContain(
+      'attributionBlocked',
+    );
+    const mixed = await answer(['相差 13 个百分点，可能是统计口径不同。']);
+    expect(mixed).toContain('相差 13 个百分点');
+    expect(mixed).not.toContain('统计口径');
+    expect(await answer(['仅有读数，无法确定原因。'])).not.toContain('attributionBlocked');
+    expect(await answer(['The difference may be due to dataset drift.'])).toContain(
+      'attributionBlocked',
+    );
+  });
+});

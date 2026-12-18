@@ -62,6 +62,7 @@ export const issueLabels = {
   citation: '引文编号与来源未匹配',
   comparison: '缺少逐篇对应的引文',
   conditions: '需要分别核对实验条件',
+  cause: '原文未直接支持原因解释',
 } as const;
 export type ReviewIssue = Omit<VerificationIssue, 'reason'> & { reason: keyof typeof issueLabels };
 interface ReviewSource {
@@ -284,6 +285,7 @@ export function useResearchChat() {
     usedLlm: boolean;
     modelUsed: string;
     fallbackFrom?: string;
+    attributionBlocked?: boolean;
     fullText: string;
     reasoning: string;
     aborted: boolean;
@@ -313,6 +315,7 @@ export function useResearchChat() {
     }
     let issue: ServiceIssue | undefined;
     let acc = '';
+    let attributionBlocked = false;
     let reasoningAcc = '';
     let fallbackFrom: string | undefined;
     let mode: 'llm-grounded' | 'deterministic' = 'llm-grounded';
@@ -373,8 +376,10 @@ export function useResearchChat() {
         if (parsed.replace_draft) {
           acc = '';
           reasoningAcc = '';
+          attributionBlocked = false;
           callbacks.onReplace();
         }
+        if (parsed.attributionBlocked) attributionBlocked = true;
         if (parsed.meta?.mode) mode = parsed.meta.mode;
         if (parsed.meta?.model) {
           modelUsed = parsed.meta.model;
@@ -410,6 +415,7 @@ export function useResearchChat() {
           usedLlm: mode === 'llm-grounded',
           modelUsed,
           fallbackFrom,
+          attributionBlocked,
           fullText: acc,
           reasoning: reasoningAcc,
           aborted: false,
@@ -519,10 +525,33 @@ export function useResearchChat() {
       /(?:仅|只|限于)[^。！？\n]{0,18}(?:原文|原件|已选论文)|only (?:the )?(?:original|selected) papers/i.test(
         question,
       );
-    const selected = papers.filter((p) => selectedPaperIds.includes(p.id) && !p.archived);
+    const available = papers.filter((p) => selectedPaperIds.includes(p.id) && !p.archived);
+    // Honor a fully specified arXiv revision. A bare "v1" can instead be
+    // part of a model name; never infer a revision from that alone.
+    const revisions = new Set(
+      [...question.matchAll(/\b\d{4}\.\d{4,5}v\d+\b/gi)].map((m) => m[0].toLowerCase()),
+    );
+    const exactRevision =
+      !followUp &&
+      revisions.size > 0 &&
+      !(
+        revisions.size === 1 &&
+        /跨版本|比较版本|不同版本|两版|其他版本|对比版本|compare versions|\bv\d+\b/i.test(question)
+      );
+    const selected = exactRevision
+      ? available.filter((p) => p.arxivId && revisions.has(p.arxivId.toLowerCase()))
+      : available;
     const selectedIds = originalsOnly
       ? selected.filter((p) => p.hasBinary).map((p) => p.id)
-      : selectedPaperIds;
+      : exactRevision
+        ? selected.map((p) => p.id)
+        : selectedPaperIds;
+    const missingRevision =
+      exactRevision &&
+      [...revisions].some(
+        (rev) =>
+          !selected.some((p) => selectedIds.includes(p.id) && p.arxivId?.toLowerCase() === rev),
+      );
     const pinned = followUp?.pinned;
     const restricted = !!pinned || originalsOnly;
     const comparison =
@@ -586,7 +615,7 @@ export function useResearchChat() {
       }
     }
     const focus =
-      !pinned && !csvAnswer && !scope && !comparison && !offline
+      !pinned && !missingRevision && !csvAnswer && !scope && !comparison && !offline
         ? comparisonEvidence(
             selected.filter((p) => selectedIds.includes(p.id)),
             question,
@@ -594,36 +623,41 @@ export function useResearchChat() {
         : undefined;
     const retrieval: EvidenceRetrieval =
       focus ??
-      (csvAnswer
-        ? { hits: [], trace: '' }
-        : pinned
-          ? {
-              // Replay the exact authorized text, even when a page contains many
-              // other chunks. Never send a removed, deselected or replaced source.
-              hits: selected.some(
-                (p) =>
-                  p.id === pinned.source.paperId &&
-                  p.sha256 === pinned.digest &&
-                  p.hasBinary === pinned.source.original,
-              )
-                ? [pinned.hit]
-                : [],
-              trace: '限定单条原文复核，不读取其他片段、历史回答或外部资料。',
-            }
-          : scope
-            ? scopedEvidence(scope, question, selected)
-            : searchWithCoverage(question, selectedIds, (query, limit, id) =>
-                searchSelectedChunks(query, limit, id).filter((hit) =>
-                  selectedIds.includes(hit.chunk.paperId),
-                ),
-              ));
+      (missingRevision
+        ? { hits: [], trace: '未找到全部指定版本，未用其他版本替代。' }
+        : csvAnswer
+          ? { hits: [], trace: '' }
+          : pinned
+            ? {
+                // Replay the exact authorized text, even when a page contains many
+                // other chunks. Never send a removed, deselected or replaced source.
+                hits: selected.some(
+                  (p) =>
+                    p.id === pinned.source.paperId &&
+                    p.sha256 === pinned.digest &&
+                    p.hasBinary === pinned.source.original,
+                )
+                  ? [pinned.hit]
+                  : [],
+                trace: '限定单条原文复核，不读取其他片段、历史回答或外部资料。',
+              }
+            : scope
+              ? scopedEvidence(scope, question, selected)
+              : searchWithCoverage(question, selectedIds, (query, limit, id) =>
+                  searchSelectedChunks(
+                    query,
+                    limit,
+                    id ?? (exactRevision && selectedIds.length === 1 ? selectedIds[0] : undefined),
+                  ).filter((hit) => selectedIds.includes(hit.chunk.paperId)),
+                ));
     const { hits: candidates, trace: coverage, goals } = retrieval;
     const work = goals?.rows ?? [];
     // An explicit request for external discovery is different from a local
     // measurement check. Never fall through to a general model answer for the latter.
     const noCandidates =
-      work.length > 0 &&
-      work.every((w) => !w.refs.length) &&
+      (missingRevision ||
+        (retrieval.targeted && !candidates.length) ||
+        (work.length > 0 && work.every((w) => !w.refs.length))) &&
       (offline ||
         restricted ||
         !/联网|外部检索|搜索\s*arxiv|web search|search (?:online|arxiv)/i.test(question));
@@ -640,7 +674,11 @@ export function useResearchChat() {
           )
         : [];
     const evidenceChunks =
-      restricted || focus ? ragHits.map((h) => h.chunk) : selectEvidence(ragHits, candidates);
+      restricted || focus
+        ? ragHits.map((h) => h.chunk)
+        : retrieval.targeted
+          ? candidates.map((h) => h.chunk)
+          : selectEvidence(ragHits, candidates);
     const evidence = evidenceChunks.map((c) => ({
       paperId: c.paperId,
       page: c.pageStart,
@@ -700,6 +738,7 @@ export function useResearchChat() {
       csvAnswer ||
       pinned ||
       focus?.directions ||
+      missingRevision ||
       scope?.abstract ||
       comparison ||
       (scope && !ragHits.length)
@@ -892,8 +931,9 @@ export function useResearchChat() {
           return `| [E${idx + 1}] | ${quote(source?.label ?? '')} | ${position}${note} | ${quote(chunk.text)} |`;
         }),
       ].join('\n');
-    const gapNotice =
-      '没有找到能回答这些目标的候选片段，未请求模型。未命中不代表全文没有报告，请指定页码或补充原文。';
+    const gapNotice = missingRevision
+      ? '已选文献中缺少指定版本。请勾选或导入对应版本。未用其他版本替代，未请求模型。'
+      : '没有找到能回答这些目标的候选片段，未请求模型。未命中不代表全文没有报告，请指定页码或补充原文。';
     const fallbackBody =
       csvAnswer ||
       (noCandidates && !ragHits.length ? gapNotice : '') ||
@@ -966,6 +1006,7 @@ export function useResearchChat() {
     if (source === 'composer') setInput((draft) => (draft === rawGoal ? '' : draft));
 
     let finalFullText = fallbackText;
+    let attributionBlocked = false;
     let finalReasoning = '';
     let usedMode: 'llm-grounded' | 'deterministic' = 'deterministic';
     let fallbackFrom: string | undefined;
@@ -1045,6 +1086,7 @@ export function useResearchChat() {
       usedMode = llmRes.usedLlm ? 'llm-grounded' : 'deterministic';
       modelUsed = llmRes.modelUsed;
       fallbackFrom = llmRes.fallbackFrom;
+      attributionBlocked = !!llmRes.attributionBlocked;
       if (!controller.signal.aborted && !llmRes.aborted) {
         if (llmRes.usedLlm) setDelivery({ state: 'complete', model: llmRes.modelUsed });
         else {
@@ -1100,6 +1142,10 @@ export function useResearchChat() {
     const finalBlockedNumbers = postAudit?.unverifiedNumbers ?? [];
     const finalBlockedCitations = [...(postAudit?.unverifiedCitations ?? [])];
     const issues: ReviewIssue[] = [...(postAudit?.issues ?? [])];
+    if (postAudit && attributionBlocked) {
+      finalBlockedCitations.push('归因缺少直接证据');
+      issues.push({ sentence: 0, reason: 'cause', evidenceIds: [] });
+    }
     if (postAudit && checkedAnswer.wrongSubject) {
       finalBlockedCitations.push('回答对象与提问对象不符');
       issues.push({ sentence: 0, reason: 'assignment', evidenceIds: [] });
@@ -1173,7 +1219,9 @@ export function useResearchChat() {
               ? '实验条件待确认 · 草稿已隔离'
               : conflicts
                 ? '原文数值有分歧 · 草稿已隔离'
-                : '数值、归属或引用待核 · 草稿已隔离'
+                : attributionBlocked
+                  ? '原因缺少直接证据 · 草稿已隔离'
+                  : '数值、归属或引用待核 · 草稿已隔离'
             : postAudit
               ? '已比对数值和引用 · 语义待复核'
               : '原文摘录 · 未经模型归纳';
@@ -1181,11 +1229,14 @@ export function useResearchChat() {
       ? '已停止生成。'
       : isolated
         ? ragHits.length
-          ? '草稿未通过检查，仅展示原始证据。可在审计与配置中复查原稿。\n\n' + fallbackBody
+          ? attributionBlocked
+            ? '原因解释缺少直接引文，已隐藏。请核对原始证据。\n\n' + fallbackBody
+            : '草稿未通过检查，仅展示原始证据。可在审计与配置中复查原稿。\n\n' + fallbackBody
           : '未命中已勾选文献。通用回答保留在「审计与配置」的未核实草稿中，请补充来源后重试。'
         : finalFullText;
     if (
       memoryEnabled &&
+      !attributionBlocked &&
       isolated &&
       !conflicts &&
       !uncertain &&
@@ -1242,27 +1293,29 @@ export function useResearchChat() {
               notice: isolated
                 ? !ragHits.length
                   ? '所选文献中未找到依据，请补充文献后重试。'
-                  : pinned
-                    ? '这条疑点仍未解决。原文已保留，请核对所选片段。详细未通过项见下方。'
-                    : uncertain
-                      ? '请核对两处记录的实验条件。原文信息不全，暂不能判断是否矛盾。'
-                      : conflicts
-                        ? '同一指标在原文中有不同记录。请逐项打开上方数字，确认数据集、型号和统计口径。'
-                        : [
-                            finalBlockedNumbers.length
-                              ? '有 ' + finalBlockedNumbers.length + ' 项数值或归属未获支持'
-                              : '',
-                            finalBlockedCitations.length
-                              ? '有 ' + finalBlockedCitations.length + ' 处引用未匹配'
-                              : '',
-                          ]
-                            .filter(Boolean)
-                            .join('，') +
-                          '。' +
-                          (finalBlockedNumbers.length
-                            ? '请核对原句中的实验对象、数值与单位。'
-                            : '') +
-                          (finalBlockedCitations.length ? '请核对证据编号和原件页码。' : '')
+                  : attributionBlocked
+                    ? '原文没有直接支持这项原因解释。已隐藏该解释，请核对下面的证据。'
+                    : pinned
+                      ? '这条疑点仍未解决。原文已保留，请核对所选片段。详细未通过项见下方。'
+                      : uncertain
+                        ? '请核对两处记录的实验条件。原文信息不全，暂不能判断是否矛盾。'
+                        : conflicts
+                          ? '同一指标在原文中有不同记录。请逐项打开上方数字，确认数据集、型号和统计口径。'
+                          : [
+                              finalBlockedNumbers.length
+                                ? '有 ' + finalBlockedNumbers.length + ' 项数值或归属未获支持'
+                                : '',
+                              finalBlockedCitations.length
+                                ? '有 ' + finalBlockedCitations.length + ' 处引用未匹配'
+                                : '',
+                            ]
+                              .filter(Boolean)
+                              .join('，') +
+                            '。' +
+                            (finalBlockedNumbers.length
+                              ? '请核对原句中的实验对象、数值与单位。'
+                              : '') +
+                            (finalBlockedCitations.length ? '请核对证据编号和原件页码。' : '')
                 : usedMode === 'deterministic' && fallbackText !== fallbackBody
                   ? fallbackText.slice(fallbackBody.length).trim()
                   : undefined,

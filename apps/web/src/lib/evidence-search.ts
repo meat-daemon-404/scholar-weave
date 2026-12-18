@@ -129,16 +129,24 @@ const followUps = [
     matches: /\blatency\b|延迟/i,
   },
   {
+    label: '英译德',
+    ask: /英译德|英德|英语(?:翻)?译(?:成|为)?德语|English[-\s]to[-\s]German|EN[-→]DE\b/i,
+    query: 'English German BLEU EN-DE',
+    matches: /English[-\s](?:to[-\s])?German|EN[-→]DE\b|英译德|英语译为德语/i,
+  },
+  {
     label: '英译法',
-    ask: /英译法|英法|english-to-french/i,
+    ask: /英译法|英法|英语(?:翻)?译(?:成|为)?法语|English[-\s]to[-\s]French|EN[-→]FR\b/i,
     query: 'English French BLEU EN-FR',
-    matches: /English[-\s](?:to[-\s])?French|EN-FR|英译法/i,
+    matches: /English[-\s](?:to[-\s])?French|EN[-→]FR\b|英译法|英语译为法语/i,
   },
 ];
 
 export interface EvidenceRetrieval {
   hits: RagSearchHit[];
   trace: string;
+  // The same relevance boundary applies to tool inputs and visible citations.
+  targeted?: boolean;
   goals?: { rows: GoalEvidence[]; summary: string };
 }
 type Mention = { snippet: string; caveat: '' | '缺报线索' | '未达线索' };
@@ -200,12 +208,24 @@ function goalMention(text: string, pattern: RegExp): Mention | undefined {
 
 // A goal is a retrieval target, not a verified claim. Only count the excerpt
 // actually shown to the model, never a match in the omitted tail.
+function metricMention(text: string, rule: (typeof followUps)[number], bleu: boolean) {
+  if (!bleu || !isDirection(rule.label)) return goalMention(text, rule.matches);
+  // Direction and score must share a sentence or a table header, even
+  // when the question asks about several metrics at once.
+  const parts = text.split(/[。！？]|(?<=[.!?])\s+/).filter((s) => /\bBLEU\b/i.test(s));
+  return goalMention(parts.join('\n'), rule.matches);
+}
+function isDirection(label: string) {
+  return label === '英译德' || label === '英译法';
+}
+
 function planEvidence(
   initial: RagSearchHit[],
   ids: string[],
   goals: typeof followUps,
   search: Search,
   compare: boolean,
+  bleu: boolean,
 ) {
   const tasks = goals.slice(0, 5);
   // Initial hits can cover an entire paper without spending a probe.
@@ -218,7 +238,7 @@ function planEvidence(
     if (!ids.includes(hit.chunk.paperId) || (id !== undefined && id !== hit.chunk.paperId)) return;
     const key = chunkKey(hit);
     if (pool.has(key)) return;
-    const found = tasks.map((g) => goalMention(visible(hit), g.matches));
+    const found = tasks.map((g) => metricMention(visible(hit), g, bleu));
     if (requested !== undefined && !found[requested]) return;
     if (!found.some(Boolean)) return;
     mentions.set(hit, found);
@@ -312,7 +332,7 @@ function planEvidence(
     work.map((w) => w.description).join('；') +
     (goals.length > tasks.length ? '；其余目标请拆分提问' : '') +
     '。首批只统计关键词命中，不能代替原文核验。';
-  return { hits, trace, goals: { rows: work, summary } };
+  return { hits, trace, targeted: true, goals: { rows: work, summary } };
 }
 
 /** A second, local pass where the initial evidence is missing, or per
@@ -331,8 +351,53 @@ export function searchWithCoverage(
   const goals = followUps
     .filter((rule) => rule.ask.test(query))
     .sort((a, b) => query.search(a.ask) - query.search(b.ask));
-  if (goals.length > 1) return planEvidence(initial, ids, goals, search, compare);
+  const bleu = /\bBLEU\b/i.test(query);
+  if (bleu && !goals.some((g) => isDirection(g.label)))
+    goals.push({ label: 'BLEU', ask: /\bBLEU\b/i, query: 'BLEU score', matches: /\bBLEU\b/i });
+  if (goals.length > 1) return planEvidence(initial, ids, goals, search, compare, bleu);
   const intent = goals[0];
+  const metric =
+    intent &&
+    ['英译德', '英译法', 'BLEU', '准确率', '召回率', '精确率', 'F1', '延迟', '样本量'].includes(
+      intent.label,
+    );
+  // Match the words the model will actually receive. For a paired direction
+  // and metric, a training-only mention or a different task is not evidence.
+  function relevance(h: RagSearchHit) {
+    if (!intent) return 0;
+    const text = visible(h)
+      .replace(/-\s*\n/g, '')
+      .replace(/\s+/g, ' ');
+    const m = metricMention(text, intent, bleu);
+    if (!m) return 0;
+    if (m.caveat) return 1;
+    return /\d/.test(m.snippet.replace(/F1/gi, '')) ? 3 : 2;
+  }
+  if (intent && metric && !compare) {
+    const ranked = new Map<string, { hit: RagSearchHit; score: number }>();
+    function add(h: RagSearchHit) {
+      if (!selected.has(h.chunk.paperId)) return;
+      const score = relevance(h);
+      if (score && !ranked.has(chunkKey(h))) ranked.set(chunkKey(h), { hit: h, score });
+    }
+    initial.forEach(add);
+    const supplement = ![...ranked.values()].some((x) => x.score === 3);
+    if (supplement) search(intent.query, 16).forEach(add);
+    const hits = [...ranked.values()]
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 16)
+      .map((x) => x.hit);
+    return {
+      hits,
+      targeted: true,
+      trace:
+        (supplement ? '已补查 · ' : '') +
+        intent.label +
+        '相关片段 ' +
+        hits.length +
+        ' 条，仍需核对原文。',
+    };
+  }
   if (intent && (compare || intent.label === '训练目标')) {
     const groups = ids.slice(0, 12).map((id) => {
       const pool = new Map<string, RagSearchHit>();
@@ -341,9 +406,10 @@ export function searchWithCoverage(
         const text = visible(hit)
           .replace(/-\s*\n/g, '')
           .replace(/\s+/g, ' ');
-        if (intent.matches.test(text)) pool.set(hit.chunk.id, hit);
+        if (metric ? relevance(hit) > 0 : intent.matches.test(text)) pool.set(hit.chunk.id, hit);
       }
       const ranked = [...pool.values()];
+      if (metric) ranked.sort((a, b) => relevance(b) - relevance(a));
       if (intent.label === '模型名称') ranked.sort((a, b) => identityRank(b) - identityRank(a));
       if (intent.label === '训练目标') {
         ranked.sort(
@@ -366,6 +432,7 @@ export function searchWithCoverage(
     const n = new Set(hits.slice(0, 5).map((h) => h.chunk.paperId)).size;
     return {
       hits,
+      targeted: true,
       trace:
         '逐篇补查，首批相关片段覆盖 ' +
         n +

@@ -343,3 +343,33 @@ it('only discounts a rejected premise when the same named model has consistent d
   expect(comparisonEvidence([paper], 'Model X accuracy?')).toBeUndefined();
   expect(comparisonEvidence([paper], 'Model B and Model C accuracy?')).toBeUndefined();
 });
+
+it('requires the requested direction and metric in visible evidence, without filling empty slots', () => {
+  const pool = [
+    hit('p', '1', 'WMT English-to-German training took three days.'),
+    hit('p', '2', 'English-to-French BLEU 30.1.'),
+    hit('p', '3', 'Denoising score matching.'),
+    hit('p', '4', 'x'.repeat(1151) + ' EN-DE BLEU 23'),
+    hit('other', '5', 'EN-DE BLEU 50.'),
+  ];
+  const lookup = (q: string) =>
+    q.startsWith('English') ? [...pool, hit('p', '6', 'EN-DE BLEU 27.2')] : pool;
+  const r = searchWithCoverage('英译德的 BLEU 分数是多少？', ['p'], lookup);
+  expect(r.hits.map((h) => h.chunk.id)).toEqual(['6']);
+  expect(searchWithCoverage('英译德 BLEU', ['p'], () => pool).hits).toHaveLength(0);
+  expect(searchWithCoverage('英译法 BLEU', ['p'], () => pool).hits.map((h) => h.chunk.id)).toEqual([
+    '2',
+  ]);
+});
+it('only keeps relevant metric passages for a single task including missing reports', () => {
+  const pool = [
+    hit('p', '1', 'Introduction.'),
+    hit('p', '2', 'We did not report recall.'),
+    hit('p', '3', 'Recall 65%.'),
+    hit('p', '4', 'Precision 82%.'),
+  ];
+  expect(searchWithCoverage('查召回率', ['p'], () => pool).hits.map((h) => h.chunk.id)).toEqual([
+    '3',
+    '2',
+  ]);
+});

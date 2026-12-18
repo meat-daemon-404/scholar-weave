@@ -41,6 +41,7 @@ interface AgentFrame {
   delta?: string;
   reasoning?: string;
   replace_draft?: boolean;
+  attributionBlocked?: boolean;
   meta?: {
     mode: 'llm-grounded' | 'deterministic';
     model?: string;
@@ -69,6 +70,7 @@ function parseFrame(data: string): AgentFrame {
     (error !== undefined && (typeof error !== 'string' || !error)) ||
     (delta !== undefined && typeof delta !== 'string') ||
     (reasoning !== undefined && typeof reasoning !== 'string') ||
+    (event.attributionBlocked !== undefined && typeof event.attributionBlocked !== 'boolean') ||
     (replace !== undefined && typeof replace !== 'boolean') ||
     (meta !== undefined &&
       (!meta ||
