@@ -702,7 +702,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
     : undefined;
   const effectiveSystemPrompt = [
     systemPrompt || '你是一个严谨的学术科研助手。',
-    guard ? attributionInstruction : '',
+    guard ? attributionInstruction(goal, fragments.length > 0) : '',
     extraObservations.length > 0
       ? `\n[Client Workspace Tool Observations]\n${extraObservations.join('\n')}`
       : '',

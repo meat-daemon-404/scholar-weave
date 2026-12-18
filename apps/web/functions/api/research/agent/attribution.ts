@@ -4,13 +4,32 @@ export function needsAttributionCheck(goal: string, hasEvidence: boolean) {
   return (
     !/^\s*\[\s*\{/.test(goal) &&
     (hasEvidence ||
-      /分歧|差异|差距|矛盾|冲突|准确率|延迟|原因|归因|为何|说明|推断|据此|[\d.]\s*[%％]|accuracy|discrepanc|difference|caus(?:e|al)|why\b/i.test(
+      /分歧|差异|差距|矛盾|冲突|准确率|延迟|原因|归因|造成|导致|为何|说明|推断|据此|[\d.]\s*[%％]|accuracy|discrepanc|difference|caus(?:e|al)|why\b/i.test(
         goal,
       ))
   );
 }
 
-export const attributionInstruction =
+// For two comparable readings without a cited source, separate the
+// calculation from the evidence limit. Do not ask for a cause to be named.
+export function attributionInstruction(goal: string, hasEvidence: boolean) {
+  const readings = goal.match(/\d+(?:\.\d+)?/g);
+  const units = [...goal.matchAll(/\d\s*(%|％|毫秒|秒|分钟|小时|ms\b|s\b|BLEU\b)/gi)];
+  const differenceOnly =
+    !hasEvidence &&
+    readings?.length === 2 &&
+    units.length === 2 &&
+    units[0]![1] === units[1]![1] &&
+    /差多少|相差|差值|差几/.test(goal) &&
+    /归因|造成|导致|因为|原因|所致/.test(goal) &&
+    !/英文|英语|English|相对变化|倍数|增长率|换算|分别计算/i.test(goal);
+  return differenceOnly
+    ? '对于只有读数、没有因果证据的差值与归因问题，严格按两行作答。第一行只给两项读数的减法、结果和单位。第二行原样输出「现有材料无法确定原因。」不要复述问题中的备选原因，也不要解释每种猜测。' +
+        guidance
+    : guidance;
+}
+
+const guidance =
   '仅根据所给材料回答。仅回答所问内容，不额外列出背景数字。需要计算时先用独立一句给出可复算的结果和单位。不主动添加原因或推测。仅当用户问及原因且没有直接证据时另起一句，只说“现有材料无法确定原因。”，不加标题，不重复假设，不列举可能原因，不揣测哪处写错。若原文明确解释了原因，请逐字引用完整因果句并紧跟对应 [E编号]。问题中的猜测、数字同现和单纯相关性都不是因果证据。';
 
 const inference =
@@ -39,10 +58,12 @@ function refusal(line: string, goal: string) {
   )
     parts.shift();
   const clause = parts.join('，');
-  const normalized = clause.replace(
-    /^(?:仅凭|根据|依据|从)?(?:上述|当前|现有|所给|已有|这些|该|这两条|仅有)?(?:读数|引文|材料|数据|数字|证据|信息|原文|节选|片段)(?:中|来看|不足(?!以))?[，\s]*/,
-    '',
-  );
+  const normalized = clause
+    .replace(/^(?:现有材料)?(?:无法|不能)确定原因，\s*/, '')
+    .replace(
+      /^(?:仅凭|根据|依据|从)?(?:上述|当前|现有|所给|已有|这些|该|这两个|这两项|这两条|仅有)?(?:读数|引文|材料|数据|数字|证据|信息|原文|节选|片段)(?:中|来看|不足(?!以))?[，\s]*/,
+      '',
+    );
   if (
     /^(?:尚|仍|暂)?(?:无法|不能|尚不能|未能|难以|不足以)(?:据此|直接)?(?:进行归因|归因|(?:确定|解释|判断|推断|得出)(?:具体|差异的|差异|分歧的|造成差异的)?(?:原因|成因|归因|因果关系))$/.test(
       normalized,
@@ -52,7 +73,7 @@ function refusal(line: string, goal: string) {
   // Only allow an explicit refusal about a factor from this very question.
   // Reject continuations, extra hypotheses, double negatives and new factors.
   const zh = normalized.match(
-    /^(?:尚|仍|暂)?(?:无法|不能|未能|不足以|不支持|没有证据|无证据)(?:仅凭(?:这些|上述|现有)?(?:材料|读数|数据|数字)|据此|直接|仅据此)?(?:将|把)?(?:该|此|这一|上述|该项)?(?:差异|差距|分歧|结果|分数|得分|变化|差值)?(?:断定|判定|认定|确定|说明|证明|认为|推断|判断|归因于|归因给)(?:该|此|这一)?(?:差异|差距|分歧|结果|分数|得分|变化|差值)?(?:是否|是|为)?(?:由|因为|因|归因于)?([^，,。;；:：!！?？\n]{2,50}?)(?:造成|引起|导致|所致)?(?:的)?$/,
+    /^(?:尚|仍|暂)?(?:无法|不能|未能|不足以|不支持|没有证据|无证据)(?:仅凭(?:这些|上述|现有)?(?:材料|读数|数据|数字)|据此|直接|仅据此)?(?:将|把)?(?:该|此|这一|上述|该项)?(?:差异|差距|分歧|结果|分数|得分|变化|差值)?(?:断定|判定|认定|确定|说明|证明|认为|推断|判断|归因于|归因给)(?:该|此|这一)?(?:差异|差距|分歧|结果|分数|得分|变化|差值)?(?:一定是|是否|是|为)?(?:由|因为|因|归因于)?([^，,。;；:：!！?？\n]{2,50}?)(?:造成|引起|导致|所致)?(?:的)?$/,
   )?.[1];
   const en = clause.match(
     /^(?:the |this )?(?:gap|difference|discrepancy|score|result) (?:cannot|can not|can't) be (?:directly )?attributed to ([a-z0-9 -]{2,60})$/i,
@@ -137,7 +158,7 @@ export function attributionFilter(
       /(?:如下|原因|成因|explanations?|reasons?|causes?)\s*\**$/i.test(stripped)
     )
       list = true;
-    if (!warned) send('【证据检查】已隐藏缺少直接依据的归因，原因待核对。', true);
+    if (!warned) send('【证据检查】不能单凭读数确定原因。已隐藏缺少直接依据的归因。', true);
     warned = true;
   }
   return (part: string, flush = false) => {

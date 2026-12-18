@@ -952,7 +952,10 @@ describe('evidence-bound explanations', () => {
     const chunks = parts.map(
       (content) => 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n',
     );
-    vi.stubGlobal('fetch', async () => makeSseResponse([...chunks, 'data: [DONE]\n\n']));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => makeSseResponse([...chunks, 'data: [DONE]\n\n'])),
+    );
     const r = await streamPost({
       request: new Request('https://example.org/api/research/agent/stream', {
         method: 'POST',
@@ -970,6 +973,20 @@ describe('evidence-bound explanations', () => {
     expect(body).toContain('[DONE]');
     return body;
   }
+  it('asks for separate computation and uncertainty only on a numerical causal question without sources', async () => {
+    const goal = '实验用时 17 秒和 28 秒，差多少？能断定是设备过热造成的吗？';
+    const instruction = async (question: string, source = '') => {
+      await answer(['仅凭数字无法确定原因。'], source, question);
+      const request = vi.mocked(fetch).mock.calls[0]![1]!;
+      return JSON.parse(String(request.body)).messages[0].content as string;
+    };
+    expect(await instruction(goal)).toContain('第一行只给两项读数');
+    expect(await instruction(goal, '延迟是设备过热造成的。')).not.toContain('第一行只给两项读数');
+    expect(await instruction('准确率 60% 和 72%，差多少？')).not.toContain('第一行只给两项读数');
+    expect(await instruction('准确率 60% 和 72% 和 90%，差多少？能归因吗？')).not.toContain(
+      '第一行只给两项读数',
+    );
+  });
   it('withholds invented causes even across fragments and keeps the numerical finding', async () => {
     const body = await answer([
       '差5个百分点。仍可能因四舍',
@@ -977,6 +994,7 @@ describe('evidence-bound explanations', () => {
     ]);
     expect(body).toContain('差5个百分点');
     expect(body).not.toContain('四舍');
+    expect(body).toContain('不能单凭读数确定原因');
     expect(body).toContain('attributionBlocked');
   });
   it('withholds a speculative list even when its bullets have no causal markers', async () => {
@@ -996,6 +1014,9 @@ describe('evidence-bound explanations', () => {
     }
   });
   it.each([
+    ['仅凭这两个数字，无法判断是否由硬件故障造成。', '延迟是硬件故障造成的吗？'],
+    ['现有材料无法确定原因，不能判定是硬件故障造成的。', '延迟是硬件故障造成的吗？'],
+    ['不能认定一定是四舍五入或样本偏差造成的。', '一定因为四舍五入或样本偏差吗？'],
     ['**归因**：\n现有材料无法确定原因 [E1]。', '能归因于样本量吗？'],
     ['**原因**：现有材料无法确定原因 [E1]。', '能归因于样本量吗？'],
     ['**归因**：现有材料无法确定原因 [E1]。', '能归因于样本量吗？'],
@@ -1025,6 +1046,9 @@ describe('evidence-bound explanations', () => {
     '**原因**：\n标签污染。',
     '差 5 个百分点，可能是样本量导致的。',
     '不能归因于未提到的新病因。',
+    '现有材料无法确定原因，其实是样本量导致的。',
+    '无法确定原因，不能排除是样本量造成的。',
+    '仅凭这两个数字，不能断定是样本量导致的，但也可能是样本偏差。',
     'The gap cannot be attributed to sample size but is due to drift.',
   ])('keeps unsupported alternatives out: %s', async (line) => {
     expect(await answer([line], '准确率 84%。', '能归因于样本量吗？')).toContain(
