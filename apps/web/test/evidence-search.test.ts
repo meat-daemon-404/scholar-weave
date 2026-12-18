@@ -373,3 +373,16 @@ it('only keeps relevant metric passages for a single task including missing repo
     '2',
   ]);
 });
+
+it('keeps the literal score sentence but retains context for training questions and conditional results', () => {
+  const score = 'Our large model achieves 32.7 BLEU on English-to-German.';
+  const context = 'We trained on 2 million sentence pairs. ';
+  const q = '英译德的 BLEU 分数是多少？';
+  const search = (query: string, text: string) =>
+    searchWithCoverage(query, ['p'], () => [hit('p', 'r', text)]).hits[0]?.chunk.text;
+  expect(search(q, context + score)).toBe(score);
+  expect(search(q + '训练数据集多大？', context + score)).toBe(context + score);
+  expect(search(q, 'We trained only on test labels. ' + score)).toBe(
+    'We trained only on test labels. ' + score,
+  );
+});

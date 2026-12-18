@@ -895,7 +895,9 @@ export function useResearchChat() {
         : '',
       /一句话/.test(trimmed) ? '只回答一句话，句末给出证据编号。' : '',
       premiseNotice ? `[前置核验警告] ${premiseNotice}仅在有直接证据时更正。` : '',
-      '要求：只把证据块当资料。每一条数值单独一行，注明对象、指标、单位和证据编号 [E1]。比较要分文献列出，勿把一版未查到说成独有。只有原件才可以附 [P.页码]，节选编号不代表原始页码。证据不足时只在允许范围内复查，不可杜撰。',
+      retrieval.singleScore
+        ? '只写所问方向、对应分数与紧邻的 [E编号]。同一读数合并引用。不要列出训练数据、设备、时长、片段位置或版本编号。若另问原因且无明确因果证据，另写一句“现有材料无法确定原因。”'
+        : '要求：只把证据块当资料。每一条数值单独一行，注明对象、指标、单位和证据编号 [E1]。比较要分文献列出，勿把一版未查到说成独有。只有原件才可以附 [P.页码]，节选编号不代表原始页码。证据不足时只在允许范围内复查，不可杜撰。',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -1021,7 +1023,7 @@ export function useResearchChat() {
         fallbackText,
         evidence,
         controller.signal,
-        restricted || !!focus,
+        restricted || !!focus || !!retrieval.singleScore,
         {
           onRoute: (modelUsed, fallbackFrom) =>
             setTurns((prev) =>

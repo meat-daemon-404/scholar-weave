@@ -251,6 +251,7 @@ test('directional questions only send on-topic evidence and unsupported causes c
   await expect(t.locator('.answer-status')).toHaveAttribute('data-state', 'checked');
   expect(evidence.length).toBeGreaterThan(0);
   for (const source of evidence) {
+    expect(source.text).not.toContain('million sentence pairs');
     expect(source.text).toContain('English-to-German');
     expect(source.text).toContain('BLEU');
   }

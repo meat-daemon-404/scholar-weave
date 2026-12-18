@@ -147,6 +147,7 @@ export interface EvidenceRetrieval {
   trace: string;
   // The same relevance boundary applies to tool inputs and visible citations.
   targeted?: boolean;
+  singleScore?: boolean;
   goals?: { rows: GoalEvidence[]; summary: string };
 }
 type Mention = { snippet: string; caveat: '' | '缺报线索' | '未达线索' };
@@ -387,8 +388,36 @@ export function searchWithCoverage(
       .sort((a, b) => b.score - a.score)
       .slice(0, 16)
       .map((x) => x.hit);
+    // A standalone score sentence can be used verbatim without the preceding
+    // training-corpus description. Never clip a table, comparison or qualifier.
+    const singleScore =
+      bleu &&
+      isDirection(intent.label) &&
+      !/训练|条件|数据集|版本差异|对照|差别|局限|training|dataset|联网|arxiv|search online/i.test(
+        query,
+      );
+    const evidence = singleScore
+      ? hits.map((hit) => {
+          const text = visible(hit);
+          const lines = text.split(/(?<=[.!?])\s+/);
+          const score = lines.at(-1)!;
+          if (
+            lines.length !== 2 ||
+            !/\b(?:trained|training)\b/i.test(lines[0]!) ||
+            /\bBLEU\b|\b(?:except|without|not|only|unless|if|when)\b/i.test(lines[0]!) ||
+            !/^(?:Our |The )?[A-Za-z][\w -]{0,60}\b(?:model|transformer)\b.*\d+(?:\.\d+)?\s+BLEU\b/i.test(
+              score,
+            ) ||
+            !intent.matches.test(score) ||
+            !/[.!?]$/.test(score)
+          )
+            return hit;
+          return { ...hit, chunk: { ...hit.chunk, text: score } };
+        })
+      : hits;
     return {
-      hits,
+      hits: evidence,
+      singleScore,
       targeted: true,
       trace:
         (supplement ? '已补查 · ' : '') +
