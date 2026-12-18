@@ -361,3 +361,26 @@ it('fails closed if invalid UTF-8 would silently change the answer even with a f
   expect(result.current.turns[0]?.serviceMessage).toContain('模型输出中断');
   expect(state.audit.mock.calls[0]?.[0].delivery).toBe('failed');
 });
+
+it('keeps separate local deliverables for a multi-goal question with a gap', async () => {
+  state.papers = [
+    paper('a', [
+      'Our model achieves 28.4 BLEU on WMT 2014 English-to-German after training on 8 P100 GPUs.',
+    ]),
+    paper('b', ['The encoder uses attention.']),
+  ];
+  state.selected = ['a', 'b'];
+  vi.stubGlobal('fetch', async () => stream('英译德 28.4 BLEU [E1]。'));
+  const { result } = renderHook(() => useResearchChat());
+  await act(() =>
+    result.current.sendGoal('分别查证英译德 BLEU、训练所用 GPU 数量、总耗电量。', 'composer'),
+  );
+  const turn = result.current.turns[0]!;
+  expect(turn.comparison).toBeUndefined();
+  expect(turn.goals?.rows.map((r) => [r.name, r.refs])).toEqual([
+    ['英译德', ['E1']],
+    ['训练设备', ['E1']],
+    ['耗电量', []],
+  ]);
+  expect(turn.blockedCitations).not.toContain('缺少逐篇对应的引文');
+});

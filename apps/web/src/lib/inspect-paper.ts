@@ -375,7 +375,26 @@ export function pointTarget(id: string, r: Observation): CitationTarget {
       snippet: r.wrappedLines[0]!,
       referenceLines: r.wrappedLines,
     };
-  return { paperId: id, page: r.page, snippet: r.value, anchorLine: r.anchorLine };
+  const column = r.scope === '英译法' ? 'EN-FR' : r.scope === '英译德' ? 'EN-DE' : r.scope;
+  const context =
+    r.tablePosition ||
+    [
+      r.variant === 'big' ? '大模型 (big)' : r.variant === 'base' ? '基础模型 (base)' : r.variant,
+      column,
+      r.dataset,
+      r.metric,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  return {
+    paperId: id,
+    page: r.page,
+    snippet: r.value,
+    anchorLine: r.anchorLine,
+    ...(r.kind === 'table' && context
+      ? { tableReading: { location: r.location, context, value: r.value + ' ' + r.unit } }
+      : {}),
+  };
 }
 
 export function matchPoint(paper: WorkspacePaper, r: Observation) {

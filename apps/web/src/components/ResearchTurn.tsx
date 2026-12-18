@@ -1,3 +1,4 @@
+import { catalogueHit } from '../../shared/arxiv-receipt';
 import { memo, useEffect, useState } from 'react';
 import {
   ArrowUpRight,
@@ -197,16 +198,73 @@ function ReviewActions({
   );
 }
 
-function WaitHint({ ready }: { ready: boolean }) {
-  const [slow, setSlow] = useState(false);
+function EvidenceProgress({
+  turn,
+  open,
+}: {
+  turn: ChatTurn;
+  open: TurnCardProps['onOpenCitation'];
+}) {
+  const rows = turn.goals?.rows;
+  if (!rows?.length) return null;
+  const found = rows.filter((row) => row.refs.length).length;
+  return (
+    <section className="sw-findings" aria-label="逐项原文线索">
+      <header>
+        <strong>原文线索</strong>
+        <span>
+          {found} / {rows.length} 项有候选 · 仍需核对
+        </span>
+      </header>
+      {rows.map((row) => {
+        const match = row.matches.find((m) => !m.caveat);
+        const source = match && turn.evidenceSnippets.find((s) => s.evidenceId === match.id);
+        return (
+          <div key={row.name} data-gap={!source}>
+            <strong>{row.name}</strong>
+            {source && match ? (
+              <button
+                type="button"
+                title={match.snippet}
+                aria-label={'查看' + row.name + '原句 · E' + match.id}
+                onClick={() => open({ ...source, snippet: match.snippet })}
+              >
+                <span>{match.snippet}</span>
+                <b>E{match.id} ↗</b>
+              </button>
+            ) : (
+              <span>{row.matches.length ? '仅有条件或缺报线索' : '已选片段未命中'} · 需补证</span>
+            )}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function WaitHint({ ready, turn }: { ready: boolean; turn: ChatTurn }) {
+  const [seconds, setSeconds] = useState(0);
   useEffect(() => {
-    const id = window.setTimeout(() => setSlow(true), 6000);
-    return () => window.clearTimeout(id);
+    const start = Date.now();
+    const id = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(id);
   }, []);
-  if (!slow) return null;
+  if (seconds < 4) return null;
+  const tools = turn.steps.filter((s) => s.tool && s.phase === 'observation');
+  const active = turn.steps.at(-1)?.phase === 'tool_call';
+  const phase = active
+    ? '正在补查来源'
+    : turn.renderedAnswer
+      ? '正在接收答复'
+      : tools.length
+        ? '正在整理工具结果'
+        : '等待模型回复';
   return (
     <p role="status" className="turn-wait">
-      {ready ? '原文已就绪，可先核对出处。' : '已等待超过 6 秒。'}仍在等待模型回复，可在输入栏停止。
+      <span aria-hidden="true">{seconds} 秒 · </span>
+      {phase}
+      {tools.length > 0 ? ' · 工具返回 ' + tools.length + ' 次' : ''}。
+      {ready ? '原文已就绪，可先核对出处。' : ''}可在输入栏停止。
     </p>
   );
 }
@@ -237,6 +295,14 @@ export const ResearchTurn = memo(function ResearchTurn({
     (e) =>
       e.evidenceId === (turn.readout?.items[0]?.sourceIndex ?? turn.readout?.context?.sourceIndex),
   );
+  const lookup = turn.steps.filter(
+    (s) =>
+      s.tool === 'search_arxiv_live' &&
+      s.phase === 'observation' &&
+      !s.detail.startsWith('本轮相同查询'),
+  );
+  const matches = lookup.map((s) => catalogueHit(s.detail, turn.goal));
+  const hit = matches.find((m) => m?.exact) ?? matches.find(Boolean);
   async function copy() {
     try {
       await navigator.clipboard.writeText(turn.renderedAnswer);
@@ -257,8 +323,35 @@ export const ResearchTurn = memo(function ResearchTurn({
               : '本轮模型 · ' + turn.modelUsed}
           </div>
         )}
+      {!!lookup.length && (
+        <div className="sw-catalogue">
+          <strong>
+            arXiv ·{' '}
+            {hit
+              ? hit.exact
+                ? '题名命中'
+                : '候选题录'
+              : lookup.at(-1)?.passed
+                ? '未返回可识别的题录'
+                : '检索未完成'}
+          </strong>
+          {hit && (
+            <a href={'https://arxiv.org/abs/' + hit.id} target="_blank" rel="noreferrer">
+              {hit.title} · {hit.id} ↗
+            </a>
+          )}
+          <span>
+            {hit?.exact ? '仅核对题名，正文尚未核对。' : '请核对题名，或用完整 arXiv 编号重查。'}
+          </span>
+        </div>
+      )}
       {turn.streaming && (
-        <WaitHint ready={!!(turn.excerpts?.length || turn.readout || turn.check)} />
+        <WaitHint
+          turn={turn}
+          ready={
+            !!(turn.excerpts?.length || turn.readout || turn.check || turn.evidenceSnippets.length)
+          }
+        />
       )}
       {turn.isolated && turn.check && (turn.review || onReview) && (
         <button
@@ -294,6 +387,7 @@ export const ResearchTurn = memo(function ResearchTurn({
           {turn.scopeLabel && !turn.comparison && (
             <p className="excerpt-warn">检索范围 · {turn.scopeLabel}</p>
           )}
+          {turn.goals && <EvidenceProgress turn={turn} open={onOpenCitation} />}
           {turn.comparison && (
             <section className="paper-coverage" aria-label="逐篇原文">
               <p>
@@ -362,6 +456,17 @@ export const ResearchTurn = memo(function ResearchTurn({
                   {label}
                 </span>
                 {turn.notice && <p>{turn.notice}</p>}
+                {turn.review?.items[0] && (
+                  <p className="sw-reason">
+                    {turn.review.items[0].sentence
+                      ? '第 ' + turn.review.items[0].sentence + ' 句 · '
+                      : ''}
+                    {issueLabels[turn.review.items[0].reason]}
+                    {turn.review.items[0].evidenceIds.length
+                      ? ' · ' + turn.review.items[0].evidenceIds.map((i) => 'E' + i).join(' / ')
+                      : ''}
+                  </p>
+                )}
               </div>
               {onReview && (
                 <button type="button" className="turn-audit" onClick={() => onReview(turn.id)}>

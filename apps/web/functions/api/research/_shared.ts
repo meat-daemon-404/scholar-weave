@@ -352,3 +352,23 @@ export function resetSharedEdgeStateForTests(): void {
   rateLimitBuckets.clear();
   inFlightRequests.clear();
 }
+
+/** Explicit IDs use id_list. Give a likely full title a phrase match
+ * before attempting a topic search, without interpolating query syntax. */
+export function arxivQueries(raw: string, limit: number) {
+  const query = raw.trim().replace(/\s+/g, ' ');
+  const root = 'https://export.arxiv.org/api/query?';
+  const tail = '&start=0&max_results=' + limit + '&sortBy=relevance';
+  const id = query.match(
+    /^(?:arxiv\s*:\s*|https:\/\/arxiv\.org\/abs\/)?(\d{4}\.\d{4,5}(?:v\d+)?)$/i,
+  )?.[1];
+  if (id) return [root + 'id_list=' + encodeURIComponent(id) + tail];
+  const words = query.replace(/["“”]/g, '').trim();
+  const broad = root + 'search_query=all:' + encodeURIComponent(words) + tail;
+  const quoted = /^["“].+["”]$/.test(query);
+  const title =
+    quoted || (words.split(' ').length >= 4 && /^[A-Z]/.test(words) && !/[:()]/.test(words));
+  return title
+    ? [root + 'search_query=ti:' + encodeURIComponent('"' + words + '"') + tail, broad]
+    : [broad];
+}

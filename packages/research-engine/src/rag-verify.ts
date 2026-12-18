@@ -921,6 +921,15 @@ export function verificationSentences(text: string) {
     .filter((s) => s.trim());
 }
 
+// A bare decimal may be a measurement. Require an explicit arXiv prefix
+// or a revision suffix, and bind the identifier to the same E reference.
+const manuscriptId =
+  /(?<![\w.])(?:arxiv\s*[:-]?\s*(\d{4}\.\d{4,5}(?:v\d+)?)|(\d{4}\.\d{4,5}v\d+))(?![\w%％]|\.\d)/gi;
+function manuscriptMatches(chunk: HierarchicalChunk, id: string) {
+  const source = (chunk.arxivId || chunk.paperId.replace(/^arxiv[:-]/i, '')).toLowerCase();
+  return (/v\d+$/i.test(id) ? source : source.replace(/v\d+$/i, '')) === id.toLowerCase();
+}
+
 function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: number[]) {
   const unsupported = new Set<string>();
   const badRefs = new Set<string>();
@@ -1012,7 +1021,17 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
         }
       }
     }
-    const plain = withoutLocators(line, (key, label) => {
+    const mentions = [...line.matchAll(manuscriptId)];
+    for (const m of mentions) {
+      const id = (m[1] ?? m[2])!;
+      const matching = eligible.filter((i) => manuscriptMatches(hits[i]!.chunk, id));
+      if (!matching.length) {
+        badRefs.add(m[0]);
+        report('citation');
+      }
+      if (mentions.length === 1) eligible = matching;
+    }
+    const plain = withoutLocators(line.replace(manuscriptId, ' '), (key, label) => {
       if (!eligible.some((i) => locators[i]?.has(key))) {
         badRefs.add(label);
         report('locator');
@@ -1127,7 +1146,10 @@ export function verifyClaimAgainstSources(
     new Set([
       ...extractSignificantNumbers(
         normalizeThousands(
-          withoutLocators(facts).replace(/\[(?:E\d+|P\.)[^\]]*\]|^\s*\d+[.)]\s+/gim, ''),
+          withoutLocators(facts.replace(manuscriptId, ' ')).replace(
+            /\[(?:E\d+|P\.)[^\]]*\]|^\s*\d+[.)]\s+/gim,
+            '',
+          ),
         ),
       ),
       ...unsupported,

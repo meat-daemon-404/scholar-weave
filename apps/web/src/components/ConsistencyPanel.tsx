@@ -695,7 +695,9 @@ export function ConsistencyPanel({
     ? backed
       ? '已定位 ' + group?.records.length + ' 处 · 全文待查'
       : '示例摘录 · 非原件'
-    : '已检查 ' + check.scanned + ' / ' + check.total + ' 页' + (partial ? ' · 部分文本' : '');
+    : unreadable && (recognized || pendingPages)
+      ? 'OCR 候选 ' + recognized + ' / ' + check.total + ' 页'
+      : '已检查 ' + check.scanned + ' / ' + check.total + ' 页' + (partial ? ' · 部分文本' : '');
   return (
     <section
       className="consistency"
@@ -830,6 +832,26 @@ export function ConsistencyPanel({
         </div>
       )}
       <div className="cons-body">
+        {!check.demo && (recognized > 0 || pendingPages > 0) && (
+          <div className="sw-scan-progress" aria-label="页面处理状态">
+            <span>
+              原生比对 <b>{check.scanned}</b> 页
+            </span>
+            <span>
+              OCR 候选 <b>{recognized}</b> 页
+            </span>
+            {pendingPages > 0 && (
+              <span>
+                识别中 <b>{pendingPages}</b> 页
+              </span>
+            )}
+            {check.total > check.scanned + recognized + pendingPages && (
+              <span>
+                其余待查 <b>{check.total - check.scanned - recognized - pendingPages}</b> 页
+              </span>
+            )}
+          </div>
+        )}
         {!check.demo && pendingPages > 0 && (
           <p role="status" className="cons-coverage">
             后台识别中 · 还有 {pendingPages} 页等待结果。可先核对原件，OCR 不参与自动求差。
@@ -1046,6 +1068,25 @@ export function ConsistencyPanel({
             {group.attribution && !(group.reason && check.explicit) && (
               <p className="cons-basis">{group.attribution}</p>
             )}
+            {!method &&
+              !check.demo &&
+              (differences.length > 1 || (differences.length > 0 && group.records.length > 2)) && (
+                <div className="sw-align" aria-label="逐项对齐实验条件">
+                  {differences.map((k) => (
+                    <div key={k}>
+                      <b>{k}</b>
+                      {group.records.map((item, i) => (
+                        <span key={i}>
+                          <small>
+                            {item.location} · 第 {item.page} 页
+                          </small>
+                          {item.conditions?.[k] ?? '未注明'}
+                        </span>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
             {(group.reason || group.conversion) && (
               <p className="cons-basis cons-verdict">
                 {group.reason

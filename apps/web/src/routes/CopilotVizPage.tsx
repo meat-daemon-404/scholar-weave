@@ -206,7 +206,13 @@ export function CopilotVizPage({
   const [point, setPoint] = useState<{ svg: string; index: number }>();
   const [mode, setMode] = useState<'chart' | 'mermaid'>('chart');
   const [consumed, setConsumed] = useState<typeof note>();
-  const [writing, setWriting] = useState(false);
+  const [writing, setWriting] = useState(() => {
+    try {
+      return !attachedCsv && sessionStorage.getItem('sw-studio-view') === 'writing';
+    } catch {
+      return false;
+    }
+  });
   const [editing, setEditing] = useState(false);
   const [tableOpen, setTableOpen] = useState(false);
   const [showCode, setShowCode] = useState(false);
@@ -257,6 +263,48 @@ export function CopilotVizPage({
     if (jump && editor) showDraftBlock(editor, jump.block);
   }, [jump]);
   const { draft, setDraft, figures, setFigures, notes, setNotes, message } = useWritingDraft();
+  useEffect(() => {
+    try {
+      sessionStorage.setItem('sw-studio-view', writing && draft.trim() ? 'writing' : 'chart');
+    } catch {
+      /* Private windows can disable persistence. */
+    }
+  }, [writing, draft]);
+  useLayoutEffect(() => {
+    const editor = draftEditor.current;
+    if (!writing || !editor) return;
+    // Session-local offsets only. A new receipt's own anchor takes priority.
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('sw-studio-position') || 'null');
+      if (saved && saved.size === editor.value.length && !note && !jump) {
+        editor.setSelectionRange(saved.start, saved.end);
+        editor.scrollTop = saved.top;
+      }
+    } catch {
+      /* Unavailable storage leaves the default position. */
+    }
+    function remember() {
+      if (!editor) return;
+      try {
+        sessionStorage.setItem(
+          'sw-studio-position',
+          JSON.stringify({
+            size: editor.value.length,
+            start: editor.selectionStart,
+            end: editor.selectionEnd,
+            top: editor.scrollTop,
+          }),
+        );
+      } catch {
+        /* optional */
+      }
+    }
+    window.addEventListener('pagehide', remember);
+    return () => {
+      remember();
+      window.removeEventListener('pagehide', remember);
+    };
+  }, [writing, note, jump]);
   const [revision, setRevision] = useState<{
     key: string;
     before: string;

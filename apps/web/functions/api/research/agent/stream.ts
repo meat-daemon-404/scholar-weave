@@ -1,3 +1,5 @@
+import { catalogueHit } from '../../../../shared/arxiv-receipt';
+import { arxivQueries } from '../_shared';
 import { IncompleteStream, modelData, retrySeconds } from '../../../../shared/model-stream';
 import { needsAttributionCheck, attributionInstruction, attributionFilter } from './attribution';
 import { requestModel, modelDenied } from '../_model-access';
@@ -99,7 +101,8 @@ const REACT_TOOLS_SCHEMA = [
         properties: {
           query: {
             type: 'string',
-            description: 'Academic search query in English or concise technical keywords',
+            description:
+              'Use the exact title in double quotes for a named paper, an arXiv identifier alone if provided, otherwise concise English keywords. Do not append authors to a title.',
           },
           max_results: {
             type: 'number',
@@ -149,7 +152,7 @@ async function runArxivSearchTool(
 
   const cache = getDefaultEdgeCache();
   const cacheKey = new Request(
-    `https://cache.scholar-weave.internal/arxiv/tool-search?q=${encodeURIComponent(cleanQ.toLowerCase())}&max=${limit}`,
+    `https://cache.scholar-weave.internal/arxiv/v2/tool-search?q=${encodeURIComponent(cleanQ.toLowerCase())}&max=${limit}`,
     { method: 'GET' },
   );
 
@@ -161,42 +164,49 @@ async function runArxivSearchTool(
   }
 
   return coalesceInFlight(`arxiv-tool:${cleanQ.toLowerCase()}|${limit}`, async () => {
-    const arxivUrl = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(cleanQ)}&start=0&max_results=${limit}&sortBy=relevance`;
+    const queries = arxivQueries(cleanQ, limit);
+    const signal = AbortSignal.timeout(ARXIV_TOOL_TIMEOUT_MS);
     try {
-      const resp = await safeFetch(arxivUrl, {
-        signal: AbortSignal.timeout(ARXIV_TOOL_TIMEOUT_MS),
-        headers: { 'User-Agent': 'ScholarWeave-Research-Agent/2.0 (Academic Research Prototype)' },
-        cf: { cacheTtl: 600, cacheEverything: true },
-      });
-      if (!resp.ok) return `arXiv search returned HTTP ${resp.status}.`;
-      const xml = await resp.text();
-      const papers = parseArxivAtomXml(xml, limit);
-      if (papers.length === 0) return `No arXiv papers found for "${cleanQ}".`;
+      for (const arxivUrl of queries) {
+        const resp = await safeFetch(arxivUrl, {
+          signal,
+          headers: {
+            'User-Agent': 'ScholarWeave-Research-Agent/2.0 (Academic Research Prototype)',
+          },
+          cf: { cacheTtl: 600, cacheEverything: true },
+        });
+        if (!resp.ok) return `arXiv search returned HTTP ${resp.status}.`;
+        const xml = await resp.text();
+        const papers = parseArxivAtomXml(xml, limit);
+        if (!papers.length && arxivUrl !== queries.at(-1)) continue;
+        if (papers.length === 0) return `No arXiv papers found for "${cleanQ}".`;
 
-      const text = papers
-        .map(
-          (p, idx) =>
-            `${idx + 1}. [arXiv:${p.arxivId}] (${p.year}) ${p.title} — ${p.abstract.slice(0, 180)}`,
-        )
-        .join('\n');
-
-      if (cache) {
-        const putP = cache
-          .put(
-            cacheKey,
-            new Response(text, {
-              headers: {
-                'Content-Type': 'text/plain; charset=utf-8',
-                'Cache-Control': 'public, max-age=600',
-              },
-            }),
+        const text = papers
+          .map(
+            (p, idx) =>
+              `${idx + 1}. [arXiv:${p.arxivId}] (${p.year}) ${p.title} — ${p.abstract.slice(0, 180)}`,
           )
-          .catch(() => undefined);
-        if (waitUntil) waitUntil(putP);
-        else await putP;
-      }
+          .join('\n');
 
-      return text;
+        if (cache) {
+          const putP = cache
+            .put(
+              cacheKey,
+              new Response(text, {
+                headers: {
+                  'Content-Type': 'text/plain; charset=utf-8',
+                  'Cache-Control': 'public, max-age=600',
+                },
+              }),
+            )
+            .catch(() => undefined);
+          if (waitUntil) waitUntil(putP);
+          else await putP;
+        }
+
+        return text;
+      }
+      return 'No arXiv results.';
     } catch (err) {
       return `arXiv live search failed: ${err instanceof Error ? err.message : 'network error'}`;
     }
@@ -907,6 +917,7 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
           );
 
           const history = [...baseMessages];
+          const observations = new Map<string, Awaited<ReturnType<typeof executeReActTool>>>();
           for (
             let round = 0;
             round < 2 && current.toolCalls.length && !cancelled && !streamAbort.signal.aborted;
@@ -946,13 +957,22 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                 ),
               );
 
-              const { observation, ids } = await executeReActTool(
+              const key = JSON.stringify([
                 toolName,
-                call.function.arguments || '{}',
-                fragments,
-                defaultMaxKnownRef,
-                context.waitUntil,
-              );
+                Object.entries(parsedPreview ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+              ]);
+              const repeated = observations.has(key);
+              const outcome =
+                observations.get(key) ??
+                (await executeReActTool(
+                  toolName,
+                  call.function.arguments || '{}',
+                  fragments,
+                  defaultMaxKnownRef,
+                  context.waitUntil,
+                ));
+              const { observation, ids } = outcome;
+              observations.set(key, outcome);
               resetIdleTimer();
 
               if (!cancelled && !streamAbort.signal.aborted) {
@@ -962,9 +982,17 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                       tool_event: {
                         name: toolName,
                         args: parsedPreview,
-                        status: 'done',
+                        status:
+                          toolName === 'search_arxiv_live' &&
+                          /^(?:arXiv (?:live search failed|search returned HTTP)|No search query)/i.test(
+                            observation,
+                          )
+                            ? 'error'
+                            : 'done',
                         ids,
-                        observation: observation.slice(0, 420),
+                        observation:
+                          (repeated ? '本轮相同查询，复用已有结果。' : '') +
+                          observation.slice(0, 420),
                       },
                     })}\n\n`,
                   ),
@@ -980,6 +1008,15 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
             }
 
             if (!cancelled && !streamAbort.signal.aborted) {
+              // Bound optional replanning for interactive requests. Always give
+              // the model a synthesis turn using all the observations collected.
+              const exactTitle = [...observations.values()].some(
+                (o) => catalogueHit(o.observation, goal)?.exact,
+              );
+              const planningBudgetUsed =
+                managedDeepSeek &&
+                !enableThinking &&
+                (Date.now() - startedAt >= 10_000 || current.toolCalls.length >= 3);
               const turn2Resp = await fetchStreamWithFallback(
                 endpoint,
                 baseUrl,
@@ -992,7 +1029,11 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                   max_tokens: MAX_TOKENS_STREAM,
                   messages: history,
                 },
-                { enableThinking, includeTools: round === 0 && enableReAct, managedDeepSeek },
+                {
+                  enableThinking,
+                  includeTools: round === 0 && enableReAct && !exactTitle && !planningBudgetUsed,
+                  managedDeepSeek,
+                },
                 streamAbort.signal,
               );
 

@@ -1590,6 +1590,15 @@ function PaperReader({ activePaper, onScan }: { activePaper: WorkspacePaper } & 
                     )}
                     {showLocation && fullScan}
                   </div>
+                  {highlightedLine &&
+                    evidence?.target.tableReading &&
+                    highlightedLine.page === currentPage && (
+                      <div className="sw-table-anchor" aria-label="当前表格读数">
+                        <span>{evidence.target.tableReading.location}</span>
+                        <strong>{evidence.target.tableReading.context}</strong>
+                        <b>{evidence.target.tableReading.value}</b>
+                      </div>
+                    )}
                   {pdfProblem && (
                     <PdfRecovery paper={activePaper} problem={pdfProblem} retry={retryOriginal} />
                   )}

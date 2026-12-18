@@ -1646,6 +1646,36 @@ export function DiscoveryGraphPage() {
                   全网入度 {selectedNode.inDegree} · 出度 {selectedNode.outDegree} · PageRank{' '}
                   <strong>{selectedNode.pageRank}</strong>
                 </p>
+                {!showDemo &&
+                  graph.futureWorkBridges.some((fw) =>
+                    (fw.sources ?? (fw.evidence ? [fw.evidence] : [])).some(
+                      (source) => source.paperId === selectedNode.id,
+                    ),
+                  ) && (
+                    <details className="sw-linked-work" key={selectedNode.id}>
+                      <summary>从本篇追踪后续研究 · 查看原句</summary>
+                      {graph.futureWorkBridges
+                        .flatMap((fw) => fw.sources ?? (fw.evidence ? [fw.evidence] : []))
+                        .filter((source) => source.paperId === selectedNode.id)
+                        .filter(
+                          (source, i, all) =>
+                            all.findIndex(
+                              (s) => s.page === source.page && s.snippet === source.snippet,
+                            ) === i,
+                        )
+                        .map((source, i) => (
+                          <button
+                            type="button"
+                            data-reader-return="引用图谱"
+                            key={i}
+                            onClick={() => openCitationInReader(source)}
+                          >
+                            <span>{source.snippet}</span>
+                            <b>第 {source.page} 页 ↗</b>
+                          </button>
+                        ))}
+                    </details>
+                  )}
                 {(inspected || selectedSource) && (
                   <div className="sw-net-retrace">
                     {selectedSource && (

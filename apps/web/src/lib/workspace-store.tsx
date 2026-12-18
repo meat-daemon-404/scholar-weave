@@ -95,6 +95,7 @@ export interface ServerLlmStatus {
 }
 
 export interface CitationTarget {
+  tableReading?: { location: string; context: string; value: string };
   /** Consecutive original lines supplied by the bibliography parser. */
   referenceLines?: string[];
   /** Optional same-line context disambiguates a repeated value on one page. */

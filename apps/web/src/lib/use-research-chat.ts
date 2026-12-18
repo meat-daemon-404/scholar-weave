@@ -61,6 +61,7 @@ export const issueLabels = {
   page: '页码超出引用范围',
   citation: '引文编号与来源未匹配',
   comparison: '缺少逐篇对应的引文',
+  coverage: '部分文献未命中，请补充来源或缩小范围',
   conditions: '需要分别核对实验条件',
   cause: '原文未直接支持原因解释',
 } as const;
@@ -688,6 +689,7 @@ export function useResearchChat() {
           : selectEvidence(ragHits, candidates);
     const evidence = evidenceChunks.map((c) => ({
       paperId: c.paperId,
+      arxivId: papers.find((p) => p.id === c.paperId)?.arxivId,
       page: c.pageStart,
       section: c.section.slice(0, 120),
       text: c.text.slice(0, 1150),
@@ -874,13 +876,16 @@ export function useResearchChat() {
       /归因|能否据此|原因|导致|caused by|attributed to/i.test(question) &&
       !/联网|外部|检索|搜索|工具|arxiv|web search|search online/i.test(question);
     const exactSystemPrompt = [
+      /arxiv/i.test(question) && /检索|查询|search|查找/i.test(question)
+        ? '按原题名检索 arXiv 时只用双引号包裹题名，不附加作者。以工具回执为准，不把相似题名当作命中，不引用无关编号。'
+        : '',
       '你是智阅织程（ScholarWeave）AI4S 科研智能体，请用清晰、克制、结构化的中文回答。',
       `研究者画像：专业=${researchProfile.major}；方向=${researchProfile.direction}；核心课程=${researchProfile.courseTopics.join('、')}。`,
       immuneBlock,
       work.length
         ? '分项检索记录：' +
           coverage +
-          ' 逐项回答。未命中时只说明证据缺口，不得跨文献替代。缺报线索和未达线索不能用作实测结果。'
+          ' 逐项回答，每项一行，只写原句或读数和紧邻的证据号。未命中时只说明证据缺口，不重复汇总。不得跨文献替代。缺报线索和未达线索不能用作实测结果。已完成本地补查，不重复搜索同一目标。'
         : '',
       conflicts
         ? '本地原文对照发现有分歧的数值。分别保留每一项来源和数值，任何一处都不能代替全文结论。'
@@ -1043,7 +1048,10 @@ export function useResearchChat() {
           !!retrieval.singleScore ||
           // An attribution question with one complete, already supplied
           // passage has nothing else to search in the selected corpus.
-          directAttribution,
+          directAttribution ||
+          (!!goals &&
+            !comparison &&
+            !/联网|搜索|检索|查找|工具|外部|arxiv|search|tool/i.test(question)),
         {
           onRoute: (modelUsed, fallbackFrom) =>
             setTurns((prev) =>
@@ -1145,6 +1153,7 @@ export function useResearchChat() {
             {
               chunk: {
                 ...chunk,
+                arxivId: evidence[i]?.arxivId,
                 text: evidence[i]?.text ?? '',
                 pageStart: evidence[i]?.original ? chunk.pageStart : 0,
               },
@@ -1182,11 +1191,14 @@ export function useResearchChat() {
         finalBlockedCitations.push('缺少本轮 [E1] 引用');
         issues.push({ sentence: 0, reason: 'citation', evidenceIds: [1] });
       }
-      if (comparison && citedPapers.size < selectedIds.length) {
-        finalBlockedCitations.push('缺少逐篇对应的引文');
+      if (comparison && selectedIds.some((id) => !citedPapers.has(id))) {
+        const missingSource = selectedIds.some((id) => !delivered.some((ev) => ev.paperId === id));
+        finalBlockedCitations.push(
+          missingSource ? '部分文献未命中，无法完成逐篇比较' : '缺少逐篇对应的引文',
+        );
         issues.push({
           sentence: 0,
-          reason: 'comparison',
+          reason: missingSource ? 'coverage' : 'comparison',
           evidenceIds: delivered
             .filter((ev) => !citedPapers.has(ev.paperId))
             .map((ev) => ev.evidenceId),

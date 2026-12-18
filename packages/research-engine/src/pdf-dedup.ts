@@ -104,6 +104,7 @@ export interface TableChange {
 }
 
 export interface HierarchicalChunk {
+  arxivId?: string;
   id: string;
   paperId: string;
   chapter: string;

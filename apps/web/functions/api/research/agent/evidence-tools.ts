@@ -5,6 +5,7 @@ import {
 } from '@scholarweave/research-engine';
 
 interface FragmentInput {
+  arxivId?: string;
   paperId: string;
   page: number;
   text: string;
@@ -51,6 +52,7 @@ export function prepareEvidence(raw: unknown) {
     )
       continue;
     fragments.push({
+      arxivId: typeof item.arxivId === 'string' ? item.arxivId.slice(0, 32) : undefined,
       paperId: item.paperId.slice(0, 180),
       page: item.page,
       section: String(item.section ?? '').slice(0, 120),
@@ -74,6 +76,7 @@ export function runEvidenceTool(
       matchedTerms: [],
       chunk: {
         id: 'E' + (i + 1),
+        arxivId: f.arxivId,
         paperId: f.paperId,
         pageStart: f.original ? f.page : 0,
         pageEnd: f.page,

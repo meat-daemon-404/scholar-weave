@@ -2,6 +2,7 @@
 @import './tokens.css';
 @import './workspace.css';
 @import './conversation.css';
+@import './evidence-work.css';
 
 @theme {
   --color-bg: var(--bg);

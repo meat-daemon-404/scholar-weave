@@ -114,6 +114,16 @@ const cohortFacets: Record<string, Record<string, RegExp>> = {
     干预前: /\b(?:before |pre[- ])(?:the )?(?:intervention|treatment)\b|干预前|治疗前/i,
     干预后: /\b(?:after |post[- ])(?:the )?(?:intervention|treatment)\b|干预后|治疗后/i,
   },
+  // Keep the measured operation separate from training data, model names
+  // and "before/after fine-tuning". One unspecified operation stays unknown.
+  计时阶段: {
+    预训练:
+      /\bpre[- ]?training(?= (?:\w+ ){0,2}(?:latency|time|throughput|speed)\b)|预训练(?=.{0,6}(?:时延|延迟|耗时|吞吐量|速度))/i,
+    微调: /\bfine[- ]?tuning(?= (?:\w+ ){0,2}(?:latency|time|throughput|speed)\b)|微调(?=.{0,6}(?:时延|延迟|耗时|吞吐量|速度))/i,
+    训练: /(?<!pre[- ])\btraining(?= (?:mean |median |step |average |p\d+ )?(?:latency|time|throughput|speed)\b)|\bduring training\b|(?<!预)训练(?=.{0,6}(?:时延|延迟|耗时|吞吐量|速度))/i,
+    推理: /\b(?:inference|prediction)(?= (?:mean |median |step |average |p\d+ )?(?:latency|time|throughput|speed)\b)|\b(?:during|at) inference\b|推理(?=.{0,6}(?:时延|延迟|耗时|吞吐量|速度))/i,
+    部署: /\b(?:serving|deployment|online) (?:latency|time|throughput|speed)\b|(?:服务端|部署|线上)(?=.{0,6}(?:时延|延迟|耗时|吞吐量|速度))/i,
+  },
   样本阶段: {
     筛查: /\bscreened\b|筛查(?=了|人数|共|\s*\d)|初筛/i,
     入组: /\b(?:(?:enrolled|recruited|(?<!final sample )included)\s+[\d,]+\s+(?:patients|participants|subjects))\b|纳入(?!分析)|入组|招募/i,
@@ -443,6 +453,7 @@ export function claimContext(
     '人群',
     '性别亚组',
     '实验阶段',
+    '计时阶段',
     '样本阶段',
     '数据划分',
     '评测集',

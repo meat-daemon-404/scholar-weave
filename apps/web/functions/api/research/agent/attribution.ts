@@ -182,9 +182,16 @@ export function attributionFilter(
     }
     // Preserve a separately stated numerical finding even if an unjustified
     // explanation follows on the same line. Never reuse a citation after it.
-    const fact = stripped.match(
-      /^(.{1,200}?(?:\d+(?:\.\d+)?\s*(?:个百分点|毫秒|秒|%|ms|percentage points?))(?:\s*\[E\d+\])*)[，,；;]\s*/i,
+    // A score may follow its metric ("BLEU 为 28.4") or precede it.
+    // Keep a separate, cited clause only. Never borrow the cause's [E].
+    const score = stripped.match(
+      /^([^，,；;]{0,180}?(?:BLEU\s*(?:分数|得分|score)?\s*(?:为|是|达到|of|is|[=:：])?\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?\s*BLEU)(?:\s*\[E\d+\])+)\s*[，,；;]/i,
     )?.[1];
+    const fact =
+      score ??
+      stripped.match(
+        /^(.{1,200}?(?:\d+(?:\.\d+)?\s*(?:个百分点|毫秒|秒|%|ms|percentage points?))(?:\s*\[E\d+\])*)[，,；;]\s*/i,
+      )?.[1];
     if (!list && fact && !inference.test(fact)) publishFinding(fact + '。');
     if (
       /[:：]\s*\**$/.test(stripped) ||

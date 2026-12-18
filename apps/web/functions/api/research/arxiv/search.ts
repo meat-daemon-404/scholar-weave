@@ -1,3 +1,4 @@
+import { arxivQueries } from '../_shared';
 /**
  * Cloudflare Pages Function: GET /api/research/arxiv/search?q=...&max=12
  * 服务端代理 arXiv Official Atom API，接入 Cloudflare Edge Cache (`caches.default`)、
@@ -30,26 +31,30 @@ type SearchOutcome =
   { ok: true; papers: ArxivPaperResult[] } | { ok: false; status: number; error: string };
 
 async function fetchArxivSearchOrigin(q: string, max: number): Promise<SearchOutcome> {
-  const arxivUrl = `https://export.arxiv.org/api/query?search_query=all:${encodeURIComponent(q)}&start=0&max_results=${max}&sortBy=relevance`;
+  const queries = arxivQueries(q, max);
+  const signal = AbortSignal.timeout(ARXIV_TIMEOUT_MS);
   try {
-    const upstream = await fetch(arxivUrl, {
-      signal: AbortSignal.timeout(ARXIV_TIMEOUT_MS),
-      headers: {
-        'User-Agent': 'ScholarWeave-Research-Agent/2.0 (Academic Research Prototype)',
-      },
-      cf: {
-        cacheTtl: SEARCH_FRESH_SEC,
-        cacheEverything: true,
-      },
-    } as RequestInit);
+    for (const arxivUrl of queries) {
+      const upstream = await fetch(arxivUrl, {
+        signal,
+        headers: {
+          'User-Agent': 'ScholarWeave-Research-Agent/2.0 (Academic Research Prototype)',
+        },
+        cf: {
+          cacheTtl: SEARCH_FRESH_SEC,
+          cacheEverything: true,
+        },
+      } as RequestInit);
 
-    if (!upstream.ok) {
-      return { ok: false, status: 502, error: `arXiv upstream HTTP ${upstream.status}` };
+      if (!upstream.ok) {
+        return { ok: false, status: 502, error: `arXiv upstream HTTP ${upstream.status}` };
+      }
+
+      const xml = await upstream.text();
+      const papers = parseArxivAtomXml(xml, max);
+      if (papers.length || arxivUrl === queries.at(-1)) return { ok: true, papers };
     }
-
-    const xml = await upstream.text();
-    const papers = parseArxivAtomXml(xml, max);
-    return { ok: true, papers };
+    return { ok: true, papers: [] };
   } catch (err) {
     const isTimeout =
       err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
@@ -102,7 +107,7 @@ export async function onRequestGet(context: EdgeFunctionContext): Promise<Respon
   const normalizedKey = `${q.toLowerCase()}|${max}`;
   const cache = getDefaultEdgeCache();
   const cacheKey = new Request(
-    `https://cache.scholar-weave.internal/arxiv/search?q=${encodeURIComponent(q.toLowerCase())}&max=${max}`,
+    `https://cache.scholar-weave.internal/arxiv/v2/search?q=${encodeURIComponent(q.toLowerCase())}&max=${max}`,
     { method: 'GET' },
   );
 

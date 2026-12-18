@@ -38,7 +38,10 @@ export function objectiveAnchor(query: string, text: string) {
 export function isPaperComparison(query: string, ids: string[]) {
   return (
     ids.length > 1 &&
-    /比较|有何不同|不同论文|各篇|逐篇|分别|对比|差异|跨文献|compare|contrast/i.test(query)
+    (/比较|有何不同|不同论文|各篇|逐篇|对比|跨文献|compare|contrast|(?:两|三|多|各|每|\d+)\s*(?:篇|版)|对照.*(?:版本|v\d)|版本差异/i.test(
+      query,
+    ) ||
+      (/分别|差异/i.test(query) && followUps.filter((rule) => rule.ask.test(query)).length < 2))
   );
 }
 
@@ -84,6 +87,13 @@ const followUps = [
     ask: /硬件|显卡|训练设备|\b(?:TPUs?|GPUs?)\b/i,
     query: 'hardware training GPU GPUs TPU TPUs',
     matches: /\b(?:GPUs?|TPUs?)\b|显卡|加速卡/i,
+  },
+  {
+    label: '耗电量',
+    ask: /耗电|电量|能耗|energy consumption|electricity usage|kwh/i,
+    query: 'electricity energy consumption kWh MWh 耗电量 能耗',
+    matches:
+      /\b(?:kWh|MWh|electricity (?:consumption|usage)|energy (?:consumption|usage|consumed))\b|耗电量?|能耗|千瓦时/i,
   },
   {
     label: '训练耗时',

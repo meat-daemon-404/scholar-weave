@@ -1006,6 +1006,20 @@ describe('evidence-bound explanations', () => {
     expect(await answer(['86.4% − 79.2% = 7.2%。'], '', '准确率为 70%')).not.toContain('个百分点');
     expect(await answer(['相对增幅为 7.2%。'], '', goal)).toContain('相对增幅为 7.2%');
   });
+  it.each(['英译德 BLEU 为 28.4 [E1]', '英译德为 28.4 BLEU [E1]'])(
+    'keeps a cited BLEU score before an unsupported explanation: %s',
+    async (finding) => {
+      const body = await answer(
+        [...finding, '；原因是', '样本量增大 [E2]。'],
+        'English-to-German 28.4 BLEU.',
+        '能归因于样本量吗？',
+      );
+      expect(body).toContain(finding);
+      expect(body).toContain('attributionBlocked');
+      expect(body).not.toContain('样本量增大');
+      expect(body).not.toContain('[E2]');
+    },
+  );
   it('withholds invented causes even across fragments and keeps the numerical finding', async () => {
     const body = await answer([
       '差5个百分点。仍可能因四舍',
