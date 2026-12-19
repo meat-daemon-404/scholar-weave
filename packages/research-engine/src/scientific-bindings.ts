@@ -31,7 +31,7 @@ function normalizeLabels(text: string) {
     '$2 $1',
   );
 }
-function hardware(text: string): Binding[] {
+function hardware(text: string, phase?: 'training' | 'pretraining'): Binding[] {
   const out: Binding[] = [];
   const compact = normalizeLabels(text).replace(/\s+/g, ' ');
   for (const clause of compact.split(/(?<=[。.；;])\s*|[，,]\s*(?=BERT)/i)) {
@@ -39,6 +39,19 @@ function hardware(text: string): Binding[] {
       /\bBERT\s*[-_]?\s*(BASE|LARGE)\b|\bBERT was performed (LARGE|BASE)\b/i,
     );
     const role = (variant?.[1] ?? variant?.[2] ?? '').toLowerCase();
+    // Qualifiers must be supported by the device statement for this variant.
+    // Some PDFs move LARGE after "was performed" and break "pre-training"
+    // over a line. The following "Each pre-training ..." applies to both.
+    if (phase) {
+      const statement = clause.match(/\b(pre[- ]?)?training of BERT\b/i);
+      if (!statement || !role || /\b(?:not|never|no)\b/i.test(clause)) continue;
+      if (
+        phase === 'pretraining' &&
+        !statement[1] &&
+        !/\bEach pre-?\s*training took\b/i.test(compact)
+      )
+        continue;
+    }
     for (const m of clause.matchAll(
       /(?<![\w.-])(\d+)\s*(?:台|个|块|颗|张)?\s*(?:Pod 配置的\s*)?(Cloud\s+)?TPUs?\b(\s+chips?\b|芯片)?/gi,
     )) {
@@ -55,7 +68,12 @@ export function checkScientificBinding(line: string, sources: string[]) {
   const requested = [...optimizerFields, ...devices];
   if (!requested.length) return;
   const match = sources.some((s) => {
-    const facts = [...optimizer(s, true), ...hardware(s)];
+    const phase = /预训练(?:使用|采用)|进行预训练/.test(line)
+      ? 'pretraining'
+      : /进行训练/.test(line)
+        ? 'training'
+        : undefined;
+    const facts = [...optimizer(s, true), ...hardware(s, phase)];
     if (optimizerFields.length && /\bAdam\b/i.test(line) && !/\bAdam\b/i.test(s)) return false;
     return requested.every((b) =>
       facts.some(
@@ -92,7 +110,7 @@ export function checkScientificBinding(line: string, sources: string[]) {
             '',
           )
           .replace(
-            /\bin Pod configuration\b|\btotal\b|Pod 配置|训练设备|训练使用|使用|采用|总计|共|为|[｜|（）()，,。.“”":：\s]/gi,
+            /\bin Pod configuration\b|\btotal\b|Pod 配置|训练设备|预?训练(?:使用|采用)|进行预?训练|使用|采用|总计|共|为|[｜|（）()，,。.“”":：\s]/gi,
             '',
           ),
     );

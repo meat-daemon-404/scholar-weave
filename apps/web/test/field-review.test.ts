@@ -472,3 +472,22 @@ it('reads written GPU counts in the cited passage without inventing a model or a
   expect(check(original, '8 块 P100 GPU').unverifiedNumbers).toContain('8');
   expect(check(original, '4 块 GPU').unverifiedNumbers).toContain('4');
 });
+
+it('binds training qualifiers to the cited BERT configuration, including split PDF lines', () => {
+  const hardware =
+    'Training of BERT BASE was performed on 4 Cloud TPUs in Pod configuration (16 TPU chips total). 13 Training of BERT was performed\nLARGE\non 16 Cloud TPUs (64 TPU chips total). Each pre-\ntraining took 4 days to complete.';
+  const check = (line: string, source = hardware) =>
+    verifyClaimAgainstSources(line, [transformer, hit('bert', source)], { evidenceIds: [1, 2] })
+      .unverifiedNumbers;
+  const large = 'BERT LARGE 预训练使用 16 台 Cloud TPUs（共 64 个 TPU chips）[E2]。';
+  const base = 'BERT BASE 使用 4 台 Cloud TPUs（共 16 个 TPU chips）进行训练 [E2]。';
+  expect(check(large)).toEqual([]);
+  expect(check(base)).toEqual([]);
+  expect(check(large.replace('LARGE', 'BASE')).length).toBeGreaterThan(0);
+  expect(check(base.replace('16 个', '64 个')).length).toBeGreaterThan(0);
+  expect(check(large.replace('E2', 'E1')).length).toBeGreaterThan(0);
+  expect(check(large, hardware.split('Each')[0]!).length).toBeGreaterThan(0);
+  expect(
+    check(base, hardware.replace('Training of BERT BASE', 'Inference of BERT BASE')).length,
+  ).toBeGreaterThan(0);
+});
