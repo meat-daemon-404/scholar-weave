@@ -63,6 +63,12 @@ function hardware(text: string, phase?: 'training' | 'pretraining'): Binding[] {
 }
 export function checkScientificBinding(line: string, sources: string[]) {
   line = expandFamily(line);
+  // A translated reading and its trailing verbatim quote are two checks.
+  // Do not let a correct literal mask a swapped chip count in the reading.
+  const attached = line.match(
+    /^\s*(BERT\s*[-_]?\s*(?:BASE|LARGE)\b[^“”"\[\]]+?)[,，；;]\s*(?:原文|原句|引文)\s*[:：]?\s*[“"]([^“”"\[\]]{12,})[”"]\s*\[E\d+\]\s*[。.]?\s*$/i,
+  );
+  if (attached) line = attached[1]!;
   const optimizerFields = optimizer(line, false);
   const devices = hardware(line);
   const requested = [...optimizerFields, ...devices];
@@ -73,6 +79,21 @@ export function checkScientificBinding(line: string, sources: string[]) {
       : /进行训练/.test(line)
         ? 'training'
         : undefined;
+    if (attached) {
+      const original = s
+        .replace(/\s+/g, ' ')
+        .replace(/\bBERT was performed (BASE|LARGE) on\b/g, 'BERT $1 was performed on');
+      const quote = attached[2]!.trim().replace(/\s+/g, ' ');
+      const quoted = hardware(quote);
+      if (
+        !original.includes(quote) ||
+        !devices.length ||
+        !devices.every((d) => quoted.some((q) => q.key === d.key && q.value === d.value))
+      )
+        return false;
+      if (/\bPod configuration\b/i.test(line) && !/\bPod configuration\b/i.test(quote))
+        return false;
+    }
     const facts = [...optimizer(s, true), ...hardware(s, phase)];
     if (optimizerFields.length && /\bAdam\b/i.test(line) && !/\bAdam\b/i.test(s)) return false;
     return requested.every((b) =>
@@ -86,6 +107,7 @@ export function checkScientificBinding(line: string, sources: string[]) {
   // Only fully parsed atomic fields may bypass free-form anchor proximity.
   // Any extra qualifier/number must also pass the normal verifier.
   const clean = normalizeLabels(line)
+    .replace(/\bPod configuration\b/gi, (m) => (attached ? '' : m))
     .replace(/\[E\d+\]/gi, '')
     .replace(/\*\*/g, '')
     // Remove only a dimensionless field annotation. Adam still has to

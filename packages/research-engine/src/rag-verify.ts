@@ -1207,6 +1207,15 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
       // An exact parenthesized bibliographic title identifies the cited
       // paper; its words need not reappear next to every measurement.
       const anchorText = rest
+        // A shorthand title in front of a hardware reading can identify the
+        // cited paper even if a second paper also mentions that word.
+        .replace(/^\s*([A-Z][a-z]{4,})\s*模型(?=使用|采用)/, (label, stem: string) =>
+          scope.length === 1 &&
+          /(?:GPU|TPU|CPU)s?\b/i.test(rest) &&
+          hits[scope[0]!]!.sourceTitle?.startsWith(stem + ' ')
+            ? '模型'
+            : label,
+        )
         .replace(/[（(]未提及\s*(?:Cloud )?[GT]PUs?[）)]/gi, '')
         .replace(/[（(]([^（）()]{5,180})[）)]/g, (label, title: string) =>
           scope.length === 1 &&

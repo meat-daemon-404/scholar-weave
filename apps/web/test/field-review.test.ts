@@ -491,3 +491,39 @@ it('binds training qualifiers to the cited BERT configuration, including split P
     check(base, hardware.replace('Training of BERT BASE', 'Inference of BERT BASE')).length,
   ).toBeGreaterThan(0);
 });
+
+it('checks an inline Chinese reading and its English quote against the same device record', () => {
+  const eq =
+    'BERT Base：使用 4 台 Cloud TPUs（Pod configuration，共 16 个 TPU chips），原文“Training of BERT BASE was performed on 4 Cloud TPUs in Pod configuration (16 TPU chips total).” [E2]';
+  const line =
+    'BERT Large 使用 16 台 Cloud TPUs（共 64 个 TPU chips），原文：“Training of BERT LARGE was performed on 16 Cloud TPUs (64 TPU chips total).” [E2]';
+  const check = (v: string) =>
+    verifyClaimAgainstSources(v, [transformer, bert], { evidenceIds: [1, 2] }).unverifiedNumbers;
+  expect(check(eq)).toEqual([]);
+  expect(check(line)).toEqual([]);
+  for (const v of [
+    eq.replace('4 台', '16 台'),
+    eq.replace('16 个', '64 个'),
+    line.replace('16 Cloud', '64 Cloud'),
+    line.replace('E2', 'E1'),
+    eq.replace('Base', 'Large'),
+    line.replace('was performed', 'was not performed'),
+    eq.replace(/“.*”/, '“' + line.split('“')[1]!.split('”')[0] + '”'),
+  ])
+    expect(check(v).length).toBeGreaterThan(0);
+});
+it('resolves a cited title stem separately from a machine count and GPU model', () => {
+  const paper = { ...transformer, sourceTitle: 'Attention Is All You Need' };
+  const other = hit('different', 'Attention was used for 42 hours.');
+  const check = (v: string) =>
+    verifyClaimAgainstSources(v, [paper, other], { evidenceIds: [1, 2] }).unverifiedNumbers;
+  const text = 'Attention 模型使用 1 台机器、8 张 NVIDIA P100 GPU 训练 [E1]。';
+  expect(check(text)).toEqual([]);
+  for (const s of [
+    text.replace('1 台', '8 台'),
+    text.replace('8 张', '4 张'),
+    text.replace('P100', 'H100'),
+    text.replace('E1', 'E2'),
+  ])
+    expect(check(s).length).toBeGreaterThan(0);
+});
