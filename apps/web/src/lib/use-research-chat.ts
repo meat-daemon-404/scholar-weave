@@ -272,6 +272,7 @@ export function useResearchChat() {
     }>,
     signal: AbortSignal,
     restricted: boolean,
+    lookupSelected: boolean,
     callbacks: {
       onAttempt: () => void;
       onRoute: (model: string, from?: string) => void;
@@ -333,6 +334,7 @@ export function useResearchChat() {
       signal,
       enableThinking,
       hasCloud && serverLlm.model === 'Deepseek-v4-flash',
+      evidence.length > 0,
     );
     try {
       callbacks.onAttempt();
@@ -345,6 +347,7 @@ export function useResearchChat() {
           systemPrompt,
           fallbackText,
           evidence,
+          lookupSelected: lookupSelected && !restricted,
           enableReAct: restricted ? false : (llmConfig.enableReAct ?? true),
           enableThinking,
           llmConfig: hasByok ? llmConfig : undefined,
@@ -383,8 +386,10 @@ export function useResearchChat() {
           reasoningAcc = '';
           break;
         }
-        if (parsed.delta || parsed.reasoning || parsed.tool_event?.name) {
-          network.progress();
+        if (parsed.delta || parsed.reasoning || parsed.tool_event?.name || parsed.replace_draft) {
+          network.progress(
+            parsed.tool_event?.status === 'done' || parsed.tool_event?.status === 'error',
+          );
         }
         if (parsed.replace_draft) {
           acc = '';
@@ -1076,8 +1081,19 @@ export function useResearchChat() {
           // passage has nothing else to search in the selected corpus.
           directAttribution ||
           (!!goals &&
-            !comparison &&
+            (!comparison ||
+              (hasCloud &&
+                serverLlm.model === 'Deepseek-v4-flash' &&
+                !enableThinking &&
+                work.length > 0 &&
+                !gaps.length &&
+                evidence.length === ragHits.length)) &&
             !/联网|搜索|检索|查找|工具|外部|arxiv|search|tool/i.test(question)),
+        work.length > 0 &&
+          !comparison &&
+          evidence.length === ragHits.length &&
+          /文献检索工具|检索(?:所选|已选|选中)文献|search_selected_papers/i.test(question) &&
+          !/联网|外部|arxiv|读原页|读取|核对引用|校验|web search|online/i.test(question),
         {
           onRoute: (modelUsed, fallbackFrom) =>
             setTurns((prev) =>

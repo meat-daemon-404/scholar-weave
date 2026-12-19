@@ -1,6 +1,12 @@
 import { catalogueHit } from '../../../../shared/arxiv-receipt';
 import { arxivQueries } from '../_shared';
-import { IncompleteStream, modelData, retrySeconds } from '../../../../shared/model-stream';
+import {
+  IncompleteStream,
+  modelData,
+  retrySeconds,
+  EVIDENCE_OPEN_MS,
+  SYNTHESIS_OPEN_MS,
+} from '../../../../shared/model-stream';
 import { needsAttributionCheck, attributionInstruction, attributionFilter } from './attribution';
 import { requestModel, modelDenied } from '../_model-access';
 /**
@@ -33,6 +39,7 @@ interface StreamBody {
   fallbackText?: string;
   enableReAct?: boolean;
   enableTools?: boolean;
+  lookupSelected?: boolean;
   enableThinking?: boolean;
   temperature?: number;
   toolObservations?: string[];
@@ -710,8 +717,38 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
   const guard = needsAttributionCheck(goal, fragments.length > 0)
     ? { goal, sources: fragments }
     : undefined;
+  const enableReAct = body.enableReAct !== false && body.enableTools !== false;
+  const enableThinking = body.enableThinking !== false;
+  const managedDeepSeek =
+    usingServerKey &&
+    configuredModel === 'Deepseek-v4-flash' &&
+    baseUrl === 'https://chatapi.weixin.qq.com/openai/v1';
+  const managedEvidence = managedDeepSeek && fragments.length > 0;
+  // A local extraction can request the selected-paper tool directly. Skip
+  // the planning round only when the tool really found every authorized
+  // passage and the model already has each one. Never infer goal coverage
+  // from passage coverage, or silently skip discovery or deeper reasoning.
+  const lookup =
+    managedEvidence &&
+    !enableThinking &&
+    enableReAct &&
+    body.lookupSelected === true &&
+    fragments.every(
+      (f, i) =>
+        f.text.trim() &&
+        systemPrompt.includes('[E' + (i + 1) + ' ·') &&
+        systemPrompt.includes(f.text),
+    )
+      ? runEvidenceTool('search_selected_papers', { query: goal }, fragments)
+      : undefined;
+  const selected = lookup && lookup.ids.length === fragments.length ? lookup : undefined;
   const effectiveSystemPrompt = [
     systemPrompt || '你是一个严谨的学术科研助手。',
+    selected
+      ? 'search_selected_papers 已检索本轮授权片段，命中顺序：' +
+        selected.ids.map((id) => '[E' + id + ']').join('、') +
+        '。仅表示片段相关，逐项检查是否有对应原句。没有读数写未找到。同一论文的不同版本不算独立研究。'
+      : '',
     guard ? attributionInstruction(goal, fragments.length > 0) : '',
     extraObservations.length > 0
       ? `\n[Client Workspace Tool Observations]\n${extraObservations.join('\n')}`
@@ -725,8 +762,6 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
     { role: 'user', content: goal },
   ];
 
-  const enableReAct = body.enableReAct !== false && body.enableTools !== false;
-  const enableThinking = body.enableThinking !== false;
   const defaultMaxKnownRef =
     typeof body.maxKnownRef === 'number' && Number.isFinite(body.maxKnownRef)
       ? body.maxKnownRef
@@ -763,11 +798,9 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
 
   try {
     const startedAt = Date.now();
-    const managedDeepSeek =
-      usingServerKey &&
-      configuredModel === 'Deepseek-v4-flash' &&
-      baseUrl === 'https://chatapi.weixin.qq.com/openai/v1';
-    const connectBy = managedDeepSeek ? startedAt + MANAGED_CONNECT_MS : undefined;
+    const connectBy = managedDeepSeek
+      ? startedAt + (managedEvidence ? EVIDENCE_OPEN_MS : MANAGED_CONNECT_MS)
+      : undefined;
     let firstAttempt = usingServerKey;
     const result = await requestModel(
       baseUrl,
@@ -789,7 +822,13 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
             max_tokens: MAX_TOKENS_STREAM,
             messages: baseMessages,
           },
-          { enableThinking, includeTools: enableReAct, retryGateway, managedDeepSeek, connectBy },
+          {
+            enableThinking,
+            includeTools: enableReAct && !selected,
+            retryGateway,
+            managedDeepSeek,
+            connectBy,
+          },
           streamAbort.signal,
         );
       },
@@ -882,6 +921,23 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
               `data: ${JSON.stringify({ meta: { mode: 'llm-grounded', model, fallbackFrom, reactUsed: false, thinkingEnabled: enableThinking } })}\n\n`,
             ),
           );
+
+          if (selected) {
+            controller.enqueue(
+              encoder.encode(
+                'data: ' +
+                  JSON.stringify({
+                    tool_event: {
+                      name: 'search_selected_papers',
+                      status: 'done',
+                      ids: selected.ids,
+                      observation: '生成前已检索本轮所选片段，命中不代表每项都有答案。',
+                    },
+                  }) +
+                  '\n\n',
+              ),
+            );
+          }
 
           // Report only public model identifiers on the built-in gateway.
           // Never forward arbitrary provider metadata or alter the tool target.
@@ -1017,6 +1073,15 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                 managedDeepSeek &&
                 !enableThinking &&
                 (Date.now() - startedAt >= 10_000 || current.toolCalls.length >= 3);
+              // While a new POST is opening there is no body to monitor.
+              // Bound all synthesis handshakes against the same wall clock.
+              const synthesisBy = managedEvidence
+                ? Math.min(startedAt + 60_000, Date.now() + SYNTHESIS_OPEN_MS)
+                : undefined;
+              if (synthesisBy !== undefined) {
+                clearTimeout(idleTimer);
+                idleTimer = undefined;
+              }
               const turn2Resp = await fetchStreamWithFallback(
                 endpoint,
                 baseUrl,
@@ -1033,10 +1098,12 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
                   enableThinking,
                   includeTools: round === 0 && enableReAct && !exactTitle && !planningBudgetUsed,
                   managedDeepSeek,
+                  connectBy: synthesisBy,
                 },
                 streamAbort.signal,
               );
 
+              resetIdleTimer();
               if (!turn2Resp.ok || !turn2Resp.body) {
                 failure = (await modelDenied(turn2Resp))
                   ? { error: 'model_access', retryAfter: 0 }
@@ -1059,8 +1126,14 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
           }
           completed =
             !current.toolCalls.length && !!current.content.trim() && !streamAbort.signal.aborted;
-        } catch {
-          if (streamAbort.signal.reason === 'idle_timeout')
+        } catch (err) {
+          if (
+            streamAbort.signal.reason === 'idle_timeout' ||
+            (typeof err === 'object' &&
+              err !== null &&
+              'name' in err &&
+              err.name === 'TimeoutError')
+          )
             failure = { error: 'timeout', retryAfter: 0 };
           // The client treats an incomplete response as a failed draft, never as answer text.
           completed = false;

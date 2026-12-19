@@ -1,3 +1,4 @@
+import { modelDeadline } from '../src/lib/model-service';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetSharedEdgeStateForTests } from '../functions/api/research/_shared';
 import { onRequestPost as streamPost } from '../functions/api/research/agent/stream';
@@ -525,6 +526,123 @@ describe('managed DeepSeek latency', () => {
     });
   const success = () =>
     makeSseResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n']);
+
+  const evidenceRequest = (extra = {}) =>
+    streamPost({
+      request: new Request('https://example.test/api/research/agent/stream', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          goal: '查询 Alpine 准确率和推理延迟',
+          enableThinking: false,
+          systemPrompt: '[E1 · report] Alpine accuracy 76%',
+          evidence: [
+            { paperId: 'report', text: 'Alpine accuracy 76%', page: 1, section: 'Results' },
+          ],
+          ...extra,
+        }),
+      }),
+      env: {
+        LLM_API_KEY: 'fixture',
+        LLM_MODEL: 'Deepseek-v4-flash',
+        LLM_BASE_URL: 'https://chatapi.weixin.qq.com/openai/v1',
+      },
+    });
+  const askTool = () =>
+    makeSseResponse([
+      'data: ' +
+        JSON.stringify({
+          choices: [
+            {
+              delta: {
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'find',
+                    type: 'function',
+                    function: { name: 'search_selected_papers', arguments: '{"query":"Alpine"}' },
+                  },
+                ],
+              },
+            },
+          ],
+        }) +
+        '\n\ndata: [DONE]\n\n',
+    ]);
+  it('allows a slow first evidence connection without replay or switching models', async () => {
+    vi.useFakeTimers();
+    const fake = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          setTimeout(() => resolve(success()), 39000);
+          init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+        }),
+    );
+    vi.stubGlobal('fetch', fake);
+    const res = evidenceRequest();
+    await vi.advanceTimersByTimeAsync(39500);
+    expect(await (await res).text()).toContain('[DONE]');
+    expect(fake).toHaveBeenCalledTimes(1);
+  });
+  it.each([32000, 43000])('keeps synthesis separate from stream inactivity (%i ms)', async (ms) => {
+    vi.useFakeTimers();
+    let calls = 0;
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+      if (++calls === 1) return Promise.resolve(askTool());
+      return new Promise<Response>((resolve, reject) => {
+        setTimeout(() => resolve(success()), ms);
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+      });
+    });
+    const res = evidenceRequest().then((r) => r.text());
+    await vi.advanceTimersByTimeAsync(44000);
+    const body = await res;
+    expect(body).toContain('"status":"done"');
+    expect(body.includes('[DONE]')).toBe(ms === 32000);
+    expect(body.includes('"error":"timeout"')).toBe(ms === 43000);
+    expect(calls).toBe(2);
+  });
+  it('runs a requested local lookup once when all its evidence is already supplied', async () => {
+    const fake = vi.fn(async (_url: string, _init: RequestInit) => success());
+    vi.stubGlobal('fetch', fake);
+    const body = await (await evidenceRequest({ lookupSelected: true })).text();
+    expect(body).toContain('"name":"search_selected_papers"');
+    expect(body).toContain('"ids":[1]');
+    expect(body).toContain('[DONE]');
+    expect(fake).toHaveBeenCalledTimes(1);
+    const request = JSON.parse(String(fake.mock.calls[0]![1].body));
+    expect(request.tools).toBeUndefined();
+    expect(request.messages[0].content).toContain('search_selected_papers');
+    expect(request.messages[0].content.match(/Alpine accuracy/g)).toHaveLength(1);
+  });
+  it('keeps planning available for a lookup with evidence outside the prompt', async () => {
+    const fake = vi.fn(async (_url: string, _init: RequestInit) => success());
+    vi.stubGlobal('fetch', fake);
+    const body = await (
+      await evidenceRequest({ lookupSelected: true, systemPrompt: 'Alpine' })
+    ).text();
+    expect(body).not.toContain('"tool_event"');
+    expect(JSON.parse(String(fake.mock.calls[0]![1].body)).tools).toHaveLength(5);
+  });
+  it('keeps a managed evidence browser open across tool synthesis and reinstates idle protection', () => {
+    vi.useFakeTimers();
+    const clock = modelDeadline(undefined, false, true, true);
+    vi.advanceTimersByTime(39000);
+    expect(clock.signal.aborted).toBe(false);
+    clock.progress(true);
+    vi.advanceTimersByTime(41000);
+    expect(clock.signal.aborted).toBe(false);
+    clock.progress();
+    vi.advanceTimersByTime(31000);
+    expect(clock.signal.aborted).toBe(true);
+    clock.dispose();
+    const parent = new AbortController();
+    const other = modelDeadline(parent.signal, false, true, true);
+    other.progress(true);
+    parent.abort();
+    expect(other.signal.aborted).toBe(true);
+    other.dispose();
+  });
   it('honors both explicit modes on the shared channel without changing custom requests', async () => {
     const bodies: Record<string, unknown>[] = [];
     vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {

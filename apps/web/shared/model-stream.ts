@@ -1,3 +1,9 @@
+// Shared channel only. The browser allows a small margin for the edge to
+// report a timeout and discard an incomplete draft before closing the pipe.
+export const EVIDENCE_OPEN_MS = 48_000;
+export const SYNTHESIS_OPEN_MS = 40_000;
+export const CLIENT_GRACE_MS = 5_000;
+
 // The provider and our agent both use one JSON object per data line. A bad
 // frame could be a dropped negation or decimal point, not a keepalive.
 export class IncompleteStream extends Error {

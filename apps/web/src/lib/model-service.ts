@@ -1,4 +1,11 @@
-import { IncompleteStream, modelData, retrySeconds } from '../../shared/model-stream';
+import {
+  IncompleteStream,
+  modelData,
+  retrySeconds,
+  EVIDENCE_OPEN_MS,
+  SYNTHESIS_OPEN_MS,
+  CLIENT_GRACE_MS,
+} from '../../shared/model-stream';
 
 export interface ServiceIssue {
   label: string;
@@ -103,18 +110,42 @@ export async function* agentFrames(body: ReadableStream<Uint8Array>, signal?: Ab
 
 // A new deadline for each request, restarted only by a substantive event.
 // The caller's controller remains reusable for subsequent translation batches.
-export function modelDeadline(parent?: AbortSignal, thinking = false, managedDeepSeek = false) {
+export function modelDeadline(
+  parent?: AbortSignal,
+  thinking = false,
+  managedDeepSeek = false,
+  evidence = false,
+) {
   const controller = new AbortController();
   const cancel = () => controller.abort(parent?.reason);
   parent?.addEventListener('abort', cancel, { once: true });
   if (parent?.aborted) cancel();
   const timeout = () => controller.abort(new Error('模型响应超时，请稍后重试。'));
-  let timer = setTimeout(timeout, thinking ? 45000 : managedDeepSeek ? 38000 : 30000);
+  const managedEvidence = managedDeepSeek && evidence;
+  let timer = setTimeout(
+    timeout,
+    managedEvidence
+      ? EVIDENCE_OPEN_MS + CLIENT_GRACE_MS
+      : thinking
+        ? 45000
+        : managedDeepSeek
+          ? 38000
+          : 30000,
+  );
   return {
     signal: controller.signal,
-    progress() {
+    progress(awaitingSynthesis = false) {
       clearTimeout(timer);
-      timer = setTimeout(timeout, thinking ? 45000 : 25000);
+      timer = setTimeout(
+        timeout,
+        managedEvidence && awaitingSynthesis
+          ? SYNTHESIS_OPEN_MS + CLIENT_GRACE_MS
+          : thinking
+            ? 45000
+            : managedEvidence
+              ? 25_000 + CLIENT_GRACE_MS
+              : 25000,
+      );
     },
     dispose() {
       clearTimeout(timer);
