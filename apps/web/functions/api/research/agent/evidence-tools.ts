@@ -105,7 +105,9 @@ export function runEvidenceTool(
   const seen = new Set<string>();
   const rows = fragments
     .map((f, i) => {
-      const lower = (f.section + ' ' + f.text).toLowerCase();
+      const lower = (f.section + ' ' + f.text)
+        .replace(/([a-z])-\s*\n(?=[a-z])/gi, '$1')
+        .toLowerCase();
       return { ...f, id: i + 1, score: terms.filter((t) => lower.includes(t)).length };
     })
     .filter((r) =>
@@ -134,4 +136,55 @@ export function runEvidenceTool(
       })),
     }),
   };
+}
+
+// An explicit request to search each selected paper needs no remote planning
+// when the authorized fragments already cover the concepts. Preserve the full
+// planner if a paper, shared subject or requested qualifier is missing.
+export function planPaperLookups(goal: string, papers: unknown, fragments: FragmentInput[]) {
+  if (
+    !Array.isArray(papers) ||
+    papers.length < 2 ||
+    papers.length > 5 ||
+    new Set(papers).size !== papers.length ||
+    !papers.every((id) => typeof id === 'string' && id.trim()) ||
+    goal.length > 300 ||
+    /联网|外部|arxiv|读取|原页|核对引用|校验|web search|online|read_source_page|check_citation_claim/i.test(
+      goal,
+    )
+  )
+    return;
+  const concepts: [RegExp, RegExp][] = [
+    [/编码器|\bencoder\b/i, /编码器|\bencoders?\b/i],
+    [/解码器|\bdecoder\b/i, /解码器|\bdecoders?\b/i],
+    [/双向|\bbidirectional\b/i, /双向|\bbidirectional\b/i],
+    [/单向|\bunidirectional\b/i, /单向|\bunidirectional\b/i],
+    [/自注意力|self.attention/i, /自注意力|self.attention/i],
+    [/多头|multi.head/i, /多头|multi.head/i],
+    [/位置编码|positional encoding/i, /位置编码|positional encoding/i],
+  ];
+  const topics = concepts.filter(([ask]) => ask.test(goal)).map(([, match]) => match);
+  if (!topics.length) return;
+  const searches = papers.map((paperId: string) => {
+    const result = runEvidenceTool('search_selected_papers', { query: goal, paperId }, fragments);
+    const ranked = result.ids
+      .map((id) => {
+        const text = fragments[id - 1]!.text.replace(/([a-z])-\s*\n(?=[a-z])/gi, '$1');
+        return { id, matches: topics.filter((topic) => topic.test(text)) };
+      })
+      .filter((row) => row.matches.length)
+      .sort((a, b) => b.matches.length - a.matches.length)
+      .slice(0, 3);
+    return {
+      paperId,
+      ids: ranked.map((row) => row.id),
+      matches: new Set(ranked.flatMap((row) => row.matches)),
+    };
+  });
+  if (
+    !topics.some((t) => searches.every((s) => s.matches.has(t))) ||
+    !topics.every((t) => searches.some((s) => s.matches.has(t)))
+  )
+    return;
+  return searches;
 }

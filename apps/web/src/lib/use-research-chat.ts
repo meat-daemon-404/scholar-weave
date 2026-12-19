@@ -273,6 +273,7 @@ export function useResearchChat() {
     signal: AbortSignal,
     restricted: boolean,
     lookupSelected: boolean,
+    lookupPapers: string[] | undefined,
     callbacks: {
       onAttempt: () => void;
       onRoute: (model: string, from?: string) => void;
@@ -348,6 +349,7 @@ export function useResearchChat() {
           fallbackText,
           evidence,
           lookupSelected: lookupSelected && !restricted,
+          lookupPapers: restricted ? undefined : lookupPapers,
           enableReAct: restricted ? false : (llmConfig.enableReAct ?? true),
           enableThinking,
           llmConfig: hasByok ? llmConfig : undefined,
@@ -1094,6 +1096,15 @@ export function useResearchChat() {
           evidence.length === ragHits.length &&
           /文献检索工具|检索(?:所选|已选|选中)文献|search_selected_papers/i.test(question) &&
           !/联网|外部|arxiv|读原页|读取|核对引用|校验|web search|online/i.test(question),
+        comparison &&
+          !work.length &&
+          selectedIds.length >= 2 &&
+          selectedIds.length <= 5 &&
+          /文献检索工具|检索(?:所选|已选|选中)文献|search_selected_papers|compare_papers/i.test(
+            question,
+          )
+          ? selectedIds
+          : undefined,
         {
           onRoute: (modelUsed, fallbackFrom) =>
             setTurns((prev) =>

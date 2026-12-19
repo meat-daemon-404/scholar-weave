@@ -643,6 +643,50 @@ describe('managed DeepSeek latency', () => {
     expect(other.signal.aborted).toBe(true);
     other.dispose();
   });
+
+  it('executes requested per-paper lookups before one synthesis, including a non-leading passage', async () => {
+    const fake = vi.fn(async (_url: string, _init: RequestInit) => success());
+    vi.stubGlobal('fetch', fake);
+    const fragment = (paperId: string, text: string) => ({
+      paperId,
+      text,
+      page: 3,
+      original: true,
+      section: 'Methods',
+    });
+    const inputs = {
+      goal: '请调用文献检索工具，查证两篇的编码器，如何描述双向性？',
+      systemPrompt: '[E1 · a] Baseline evaluation.\n[E2 · b] We use stacked encoder layers.',
+      lookupPapers: ['a', 'b'],
+      evidence: [
+        fragment('a', 'Baseline evaluation.'),
+        fragment('b', 'We use stacked encoder layers.'),
+        fragment('a', 'A bidirectional Transformer en-\ncoder was used.'),
+        fragment('x', 'Hidden encoder content.'),
+      ],
+    };
+    const answer = await (await evidenceRequest(inputs)).text();
+    const prompt = JSON.parse(String(fake.mock.calls[0]![1].body));
+    expect(fake).toHaveBeenCalledTimes(1);
+    expect(prompt.tools).toBeUndefined();
+    expect(prompt.messages[0].content).toContain('bidirectional Transformer');
+    expect(prompt.messages[0].content).not.toContain('Hidden encoder');
+    expect(prompt.messages[0].content.match(/stacked encoder/g)).toHaveLength(1);
+    expect(answer).toContain('"ids":[3]');
+    expect(answer).toContain('"ids":[2]');
+    expect(answer.match(/"tool_event"/g)).toHaveLength(2);
+    expect(answer).toContain('[DONE]');
+    for (const options of [
+      { lookupPapers: ['a', 'missing'] },
+      { enableThinking: true },
+      { goal: '请联网检索两篇论文的编码器' },
+      { goal: '请调用文献检索工具，查证两篇的编码器和解码器' },
+    ]) {
+      const text = await (await evidenceRequest({ ...inputs, ...options })).text();
+      expect(text).not.toContain('"tool_event"');
+      expect(JSON.parse(String(fake.mock.calls.at(-1)![1].body)).tools).toHaveLength(5);
+    }
+  });
   it('honors both explicit modes on the shared channel without changing custom requests', async () => {
     const bodies: Record<string, unknown>[] = [];
     vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {

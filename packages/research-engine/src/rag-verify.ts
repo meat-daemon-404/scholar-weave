@@ -213,6 +213,10 @@ const RESEARCH_TERMS: [RegExp, string][] = [
   [/大模型|大型|大号|大版本|大规模模型/, 'big models'],
   [/多少天|几天|多久|耗时|时长|用时|训练时间|多长时间/, 'training days hours schedule'],
   [/图卷积/, 'graph convolutional networks'],
+  [/编码器/, 'encoder'],
+  [/解码器/, 'decoder'],
+  [/双向/, 'bidirectional'],
+  [/单向/, 'unidirectional'],
   [/自注意力/, 'self-attention'],
   [/多头/, 'multi-head heads'],
   [/位置编码/, 'positional encoding'],
@@ -961,13 +965,21 @@ export function verificationSentences(text: string) {
     .flatMap((line) =>
       /^\s*(?:原句|原文|引文)[:：][^\n]+\[E\d+\]\s*[.。]?\s*$/i.test(line)
         ? [line]
-        : line.split(/(?<=[。！？])|(?<=[.!?])\s+(?!\s*…)/),
+        : line.split(/(?<=[。！？])|(?<=[.!?])(?!(?<=\bet al\.)\s+[(（]?\d{4}\b)\s+(?!\s*…)/i),
     )
     .filter((s) => s.trim());
 }
 
-// A bare decimal may be a measurement. Require an explicit arXiv prefix
-// or a revision suffix, and bind the identifier to the same E reference.
+// Canonicalize a bare identifier only inside an explicit paper label. Do this
+// before both numeric ledgers, then let the usual manuscript check bind it
+// to this sentence's E reference. Plain decimal measurements stay numeric.
+function normalizePaperLabels(text: string) {
+  return text.replace(
+    /((?:论文|文献|\bpaper\b)\s*[（(]\s*)(\d{4}\.\d{4,5})(?=\s*[）)])/gi,
+    '$1arXiv:$2',
+  );
+}
+
 const manuscriptId =
   /(?<![\w.])(?:arxiv\s*[:-]?\s*(\d{4}\.\d{4,5}(?:v\d+)?)|(\d{4}\.\d{4,5}v\d+))(?![\w%％]|\.\d)/gi;
 function manuscriptMatches(chunk: HierarchicalChunk, id: string) {
@@ -1347,11 +1359,13 @@ export function verifyClaimAgainstSources(
         },
       )
     : trimmedAnswer;
-  const facts = opts?.evidenceIds
-    ? prose
-        .replace(/\[证据\s+(\d+)\s*·\s*P\.(\d+)[^\]]*\]/gi, '[E$1] [P.$2]')
-        .replace(/\[P\.(\d+)\s*·[^\]]*\]/gi, '[P.$1]')
-    : prose.replace(/\[证据\s+\d+\s*·[^\]]*\]|\[P\.\d+\s*·[^\]]*\]/g, '');
+  const facts = normalizePaperLabels(
+    opts?.evidenceIds
+      ? prose
+          .replace(/\[证据\s+(\d+)\s*·\s*P\.(\d+)[^\]]*\]/gi, '[E$1] [P.$2]')
+          .replace(/\[P\.(\d+)\s*·[^\]]*\]/gi, '[P.$1]')
+      : prose.replace(/\[证据\s+\d+\s*·[^\]]*\]|\[P\.\d+\s*·[^\]]*\]/g, ''),
+  );
   const { unsupported, badRefs, issues, boundValues } = checkBoundFacts(
     facts,
     hits,

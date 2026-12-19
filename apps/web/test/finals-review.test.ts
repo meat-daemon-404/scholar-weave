@@ -86,3 +86,37 @@ it('separates a catalogue hit from related papers and malformed references', () 
   expect(catalogueHit(row.replace('1706.03762v7', 'unknown'), 'query')).toBeUndefined();
   expect(catalogueHit('No arXiv papers found.\n' + row, 'query')).toBeUndefined();
 });
+
+it('binds an unversioned paper label to its own non-contiguous evidence number without hiding measurements', () => {
+  const sources = [
+    {
+      ...hits[0]!,
+      chunk: { ...hits[0]!.chunk, arxivId: '1706.03762v7', text: 'Our results show 28.4 BLEU.' },
+    },
+    {
+      ...hits[0]!,
+      chunk: {
+        ...hits[0]!.chunk,
+        paperId: 'upload-other',
+        arxivId: '1810.04805v2',
+        text: 'We use an encoder based on Vaswani et al. (2017).',
+      },
+    },
+  ];
+  const audit = (text: string) =>
+    verifyClaimAgainstSources(text, sources, { evidenceIds: [2, 10] });
+  const ok =
+    '**BERT 论文（1810.04805）**：基于 Vaswani et al. (2017) 的编码器 [E10]。\nTransformer 原论文（1706.03762）报告 28.4 BLEU [E2]。';
+  expect(audit(ok).unverifiedNumbers).toEqual([]);
+  expect(audit(ok).unverifiedCitations).toEqual([]);
+  for (const wrong of [
+    ok.replace('[E10]', '[E2]'),
+    ok.replace('1810.04805', '1810.04806'),
+    ok.replace('1810.04805', '1810.04805v3'),
+  ])
+    expect(audit(wrong).unverifiedCitations.length).toBeGreaterThan(0);
+  expect(audit(ok.replace('28.4', '30.7')).unverifiedNumbers).toContain('30.7');
+  expect(audit(ok.replace('2017', '2024')).unverifiedNumbers).toContain('2024');
+  expect(audit('论文的准确率（1810.04805）[E10]').unverifiedNumbers).toContain('1810.04805');
+  expect(audit('BLEU 为 1706.03762 [E2]').unverifiedNumbers).toContain('1706.03762');
+});
