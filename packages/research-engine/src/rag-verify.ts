@@ -620,8 +620,9 @@ function withoutLocators(
       .replace(PAGE_REFERENCE, ' ')
       // A section label still has to resolve in the cited passage. Never
       // consume a decimal followed by its measurement unit.
-      .replace(/正文\s*(\d{1,2}(?:\.\d{1,2}){1,3})(?=\s*[（(：:])/g, (label, id: string) =>
-        replace('section', id, label),
+      .replace(
+        /正文\s*(\d{1,2}(?:\.\d{1,2}){1,3})(?=\s*(?:[（(：:]|[，,][^。；;\n]{0,100}[:：=]\s*\d))/g,
+        (label, id: string) => replace('section', id, label),
       )
       .replace(
         /[「《](\d{1,2}(?:\.\d{1,2}){1,3})[ \t]+(?=[A-Z][a-z]+(?:[ \t]+[A-Za-z-]+){0,8}[」》])/g,

@@ -168,3 +168,22 @@ it('audits a WMT reading with both a section name and a translation direction', 
   expect(review(line).issues).toEqual([]);
   expect(review(line.replace('41.0', '41.9')).issues?.length).toBeGreaterThan(0);
 });
+
+it('separates a comma-delimited section locator from the reading that follows it', () => {
+  const source = [
+    paper(
+      8,
+      '6.1 Machine Translation\nOn the WMT 2014 English-to-French translation task, our big model achieves a BLEU score of 41.0,',
+    ),
+  ];
+  const review = (s: string) =>
+    verifyClaimAgainstSources(s + ' [E1]', source, { evidenceIds: [1] });
+  const original = '- 英译法 BLEU，正文 6.1，our big model：41.0';
+  expect(review(original).issues).toEqual([]);
+  expect(
+    review('- 正文 6.1，WMT 2014 English-to-French，our big model，BLEU，单位 BLEU：41.0').issues,
+  ).toEqual([]);
+  expect(review(original.replace('6.1', '6.2')).unverifiedCitations).not.toEqual([]);
+  expect(review(original.replace('41.0', '41.8')).unverifiedNumbers).toContain('41.8');
+  expect(review('正文 6.1，表格没有给出分数').unverifiedNumbers).toContain('6.1');
+});
