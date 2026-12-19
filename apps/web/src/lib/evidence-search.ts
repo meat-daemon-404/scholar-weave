@@ -105,7 +105,7 @@ function identityRank(hit: RagSearchHit) {
 const followUps = [
   {
     label: '编码器层数',
-    ask: /编码器(?:的)?(?:层数|深度|有几层|有多少层)|层数|encoder (?:layers?|depth)|how many (?:encoder )?layers/i,
+    ask: /编码器(?:的|各|分别)?(?:层数|深度|(?:有|含有|包含|使用|采用|堆叠了?)?(?:几|多少)层)|层数|encoder (?:layers?|depth)|how many (?:encoder )?layers/i,
     query: 'encoder stack identical layers depth Transformer blocks 编码器 层数',
     matches: /\blayers?\b|编码器/i,
   },

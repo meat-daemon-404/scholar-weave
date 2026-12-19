@@ -411,6 +411,14 @@ it('fills architecture gaps by paper and field, without using decoder counts for
     ['注意力头数', 0],
   ]);
   expect(plan.hits.map((h) => h.chunk.id).sort()).toEqual(['A', 'h', 'l']);
+  for (const question of [
+    '两篇的编码器各有几层，用几个注意力头？',
+    '这两篇编码器分别包含多少层，各有几个注意力头？',
+  ]) {
+    expect(searchWithCoverage(question, ['a', 'b'], search).goals?.rows.map((r) => r.name)).toEqual(
+      ['编码器层数', '注意力头数'],
+    );
+  }
   const missing = searchWithCoverage('两篇论文各有多少个注意力头？', ['a', 'b'], () => [model]);
   expect(missing.goals?.rows[0]?.missingIds).toEqual(['b']);
 });
