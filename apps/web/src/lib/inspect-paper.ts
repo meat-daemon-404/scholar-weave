@@ -259,6 +259,23 @@ export function comparisonEvidence(papers: WorkspacePaper[], question: string) {
       if (block.length > 1150) return [];
       return [readingHit(paper.id, r.page, r.location, block, i)];
     }
+    // A PDF line can contain just the score while the translation
+    // direction appears one line earlier in the very same sentence.
+    // Only use an exact, unique span on this page; never splice in a label.
+    let passage = text;
+    if (r.metric === 'BLEU' && !f && !/English[- ]|EN-(?:DE|FR)|英译/i.test(text)) {
+      const start = page.text.indexOf(text);
+      if (start > 0 && page.text.lastIndexOf(text) === start) {
+        const prefix = page.text.slice(Math.max(0, start - 320), start);
+        const prior = prefix.split(/(?<=[.!?。！？])\s+|\r?\n\s*\r?\n/).at(-1) ?? '';
+        if (
+          /\bEnglish(?:-to-|[- ]| to )(?:French|German)\b|英译[法德]/i.test(prior) &&
+          !/\bBLEU\b|\d+\.\d+/.test(prior) &&
+          prior.length + text.length <= 1150
+        )
+          passage = (prior + text).trim();
+      }
+    }
     const heading = page.text
       .split(text)[0]
       ?.split(/\r?\n/)
@@ -273,7 +290,7 @@ export function comparisonEvidence(papers: WorkspacePaper[], question: string) {
         paper.id,
         r.page,
         heading?.trim() || (r.kind === 'abstract' ? '摘要' : '正文'),
-        text,
+        passage,
         i,
       ),
     ];

@@ -466,3 +466,30 @@ it('recovers only adjacent rows on the same original page and validates their bi
     verify('35.7', hit('p', 'p2', table.replace('EN-FR EN-DE', 'EN-DE EN-FR'))).issues?.length,
   ).toBeGreaterThan(0);
 });
+
+it('includes the exact preceding translation direction in a wrapped score with a separate table and body', () => {
+  const passage =
+    'On the WMT 2014 English-to-French translation task,\nour model establishes a new single-model state-of-the-art BLEU score of 41.8 after';
+  const pdf = {
+    id: 'wrapped',
+    hasBinary: true,
+    pageCount: 2,
+    pages: [
+      {
+        num: 1,
+        text: 'Abstract\nA different sentence. ' + passage + '\ntraining for several days.',
+      },
+      {
+        num: 2,
+        text: 'Table 2: newstest2014\nBLEU\nModel EN-DE EN-FR\nTransformer (base) 27.3 38.1\nTransformer (big) 28.4 41.8\n6.1 Machine Translation\nOn the WMT 2014 English-to-French translation task, our big model achieves a BLEU score of 41.0.',
+      },
+    ],
+  } as WorkspacePaper;
+  const result = comparisonEvidence([pdf], '英译法 BLEU 摘要、表 2 和正文各是多少？')!;
+  expect(result.hits[0]!.chunk.text).toBe(passage);
+  expect(result.group!.differs).toBe(true);
+  const check = (s: string) =>
+    verifyClaimAgainstSources(s + ' BLEU = 41.8 [E1]', result.hits, { evidenceIds: [1, 2, 3] });
+  expect(check('摘要中的英译法').issues).toEqual([]);
+  expect(check('摘要中的英译德').issues?.length).toBeGreaterThan(0);
+});

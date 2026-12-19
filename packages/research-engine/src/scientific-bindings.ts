@@ -105,7 +105,7 @@ export function checkScientificBinding(line: string, sources: string[]) {
   // A translated reading and its trailing verbatim quote are two checks.
   // Do not let a correct literal mask a swapped chip count in the reading.
   const attached = line.match(
-    /^\s*(BERT\s*[-_]?\s*(?:BASE|LARGE)\b[^“”"[\]]+?)[,，；;]\s*(?:原文|原句|引文)\s*[:：]?\s*[“"]([^“”"[\]]{12,})[”"]\s*\[E\d+\]\s*[。.]?\s*$/i,
+    /^\s*(BERT\s*[-_]?\s*(?:BASE|LARGE)\b[^“”"[\]]+?)(?:[,，；;]\s*(?:原文|原句|引文)\s*[:：]?|(?<=训练)[:：])\s*[“"]([^“”"[\]]{12,})[”"]\s*\[E\d+\]\s*[。.]?\s*$/i,
   );
   if (attached) line = attached[1]!;
   const optimizerFields = optimizer(line, false);

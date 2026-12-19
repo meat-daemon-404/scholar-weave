@@ -447,6 +447,9 @@ it('separates lack of evidence from the assertion that hardware was not used', (
   );
   expect(result.unverifiedNumbers).toEqual([]);
   expect(result.verifiedNumbers).not.toContain('512');
+  expect(audit('未提及使用 512 块 TPU；所给材料不能证实该配置。').unverifiedNumbers).toEqual([]);
+  expect(audit('未提及使用 512 块 GPU。').unverifiedNumbers).toContain('512');
+  expect(audit('未提及使用 512 块 TPU 的时间。').unverifiedNumbers).toContain('512');
   expect(audit('未使用 512 块 TPU。').unverifiedNumbers).toContain('512');
   expect(audit('无法确认 256 块 TPU 的说法。').unverifiedNumbers).toContain('256');
 });
@@ -501,7 +504,13 @@ it('checks an inline Chinese reading and its English quote against the same devi
     verifyClaimAgainstSources(v, [transformer, bert], { evidenceIds: [1, 2] }).unverifiedNumbers;
   expect(check(eq)).toEqual([]);
   expect(check(line)).toEqual([]);
+  const attached = line.replace('，原文：', '进行训练：');
+  expect(check(attached)).toEqual([]);
+  expect(check(eq.replace('，原文', '进行训练：'))).toEqual([]);
   for (const v of [
+    attached.replace('64 个', '16 个'),
+    attached.replace('16 Cloud', '4 Cloud'),
+    attached.replace('E2', 'E1'),
     eq.replace('4 台', '16 台'),
     eq.replace('16 个', '64 个'),
     line.replace('16 Cloud', '64 Cloud'),
