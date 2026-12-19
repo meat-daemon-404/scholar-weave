@@ -271,7 +271,7 @@ export function Welcome({
                       aria-label="论文矛盾检测 · 核对三处原文"
                       onClick={() => runScan(demo)}
                     >
-                      核对三处原文 <ArrowRight size={17} />
+                      核对 v7 三处原文 <ArrowRight size={17} />
                     </button>
                   ) : (
                     <button

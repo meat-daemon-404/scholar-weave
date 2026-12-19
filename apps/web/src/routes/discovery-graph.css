@@ -1504,3 +1504,30 @@
     }
   }
 }
+
+.sw-net-overview {
+  float: right;
+  width: clamp(102px, 26%, 158px);
+  margin: 0 0 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-1);
+  color: var(--ink-2);
+  font-size: 12px;
+  padding: 5px;
+}
+.sw-net-overview svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.sw-net-overview span {
+  color: var(--accent);
+}
+.sw-net-overview:hover,
+.sw-net-overview:focus-visible {
+  border-color: var(--accent);
+}
+.sw-net-selection .sw-linked-work {
+  clear: both;
+}

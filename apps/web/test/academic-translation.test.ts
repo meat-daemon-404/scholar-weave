@@ -8,7 +8,7 @@ import {
 const config = { mode: 'auto' as const, apiKey: '', baseUrl: '', model: '' };
 const serverLlm = { ready: true, model: 'cloud-test' };
 
-function stream(mode: string, values: string[]) {
+function stream(mode: string, values: unknown[]) {
   const encoder = new TextEncoder();
   return new Response(
     new ReadableStream({
@@ -182,4 +182,31 @@ it('ends an idle translation even if the stream keeps sending comments, without 
     stop.abort();
     vi.useRealTimers();
   }
+});
+
+it('maps translated objects by original index, preserving skipped formulas', async () => {
+  vi.stubGlobal('fetch', async () =>
+    stream('llm-grounded', [
+      { index: 2, text: '结果' },
+      { index: 0, text: '参见 ⟦SW0⟧', language: 'Simplified Chinese' },
+    ]),
+  );
+  await expect(
+    translateAcademicBlocks(['See [9]', '$a=b$', 'Results'], { llmConfig: config, serverLlm }),
+  ).resolves.toEqual(['参见 [9]', '$a=b$', '结果']);
+});
+it.each([
+  [0, 0],
+  [0, 3],
+  [0, -1],
+])('rejects incomplete or duplicate translation indices %i, %i', async (i, j) => {
+  vi.stubGlobal('fetch', async () =>
+    stream('llm-grounded', [
+      { index: i, text: '甲' },
+      { index: j, text: '乙' },
+    ]),
+  );
+  await expect(
+    translateAcademicBlocks(['First', 'Second'], { llmConfig: config, serverLlm }),
+  ).rejects.toThrow();
 });

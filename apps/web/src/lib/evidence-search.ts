@@ -35,6 +35,29 @@ export function objectiveAnchor(query: string, text: string) {
     ?.trim();
 }
 
+// "分别列出" can describe two variants in one appendix. Only narrow an
+// explicit page request when the named title stem identifies one original.
+export function namedPagePaper<T extends { title: string; hasBinary?: boolean }>(
+  query: string,
+  papers: T[],
+) {
+  if (
+    /跨文献|对照|两篇|逐篇|各篇|其他论文|compare|contrast|(?:和|与|及)\s*[A-Za-z]+\s*(?:附录|论文)/i.test(
+      query,
+    )
+  )
+    return;
+  const names = Array.from(
+    query.matchAll(/\b([A-Za-z][\w-]{2,40})\s*(?:论文的?)?(?:附录|文中|原文)?\s*第\s*\d+\s*页/g),
+    (m) => m[1]!.toLowerCase(),
+  );
+  if (names.length !== 1) return;
+  const matches = papers.filter(
+    (p) => p.hasBinary && p.title.split(/[:：]/)[0]!.trim().toLowerCase() === names[0],
+  );
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function isPaperComparison(query: string, ids: string[]) {
   return (
     ids.length > 1 &&
@@ -84,8 +107,8 @@ const followUps = [
   { ...objective, label: '训练目标' },
   {
     label: '训练设备',
-    ask: /硬件|显卡|训练设备|\b(?:TPUs?|GPUs?)\b/i,
-    query: 'hardware training GPU GPUs TPU TPUs',
+    ask: /硬件|显卡|设备|算力配置|加速卡|hardware|accelerators?|\b(?:TPUs?|GPUs?)\b/i,
+    query: 'hardware GPU GPUs TPU TPUs Cloud NVIDIA chips accelerators',
     matches: /\b(?:GPUs?|TPUs?)\b|显卡|加速卡/i,
   },
   {
@@ -160,11 +183,18 @@ export interface EvidenceRetrieval {
   singleScore?: boolean;
   goals?: { rows: GoalEvidence[]; summary: string };
 }
-type Mention = { snippet: string; caveat: '' | '缺报线索' | '未达线索' };
+type Mention = {
+  equipment?: { name: string; devices: string; chips: string; snippet: string }[];
+  snippet: string;
+  caveat: '' | '缺报线索' | '未达线索';
+};
 export interface GoalEvidence {
   refs: string[];
   name: string;
   missing: number;
+  missingIds?: string[];
+  missingTitles?: string[];
+  added?: number[];
   matches: (Mention & { id: number })[];
 }
 
@@ -219,7 +249,42 @@ function goalMention(text: string, pattern: RegExp): Mention | undefined {
 
 // A goal is a retrieval target, not a verified claim. Only count the excerpt
 // actually shown to the model, never a match in the omitted tail.
+function equipmentLineScore(s: string) {
+  return (
+    Number(/\b(?:BASE|LARGE)\b/i.test(s)) * 40 +
+    Number(/\d/.test(s)) * 100 +
+    Number(/Cloud TPUs?/i.test(s)) * 20 +
+    Math.min(18, s.length)
+  );
+}
 function metricMention(text: string, rule: (typeof followUps)[number], bleu: boolean) {
+  if (rule.label === '训练设备') {
+    const compact = text.replace(/\s*\n\s*/g, ' ');
+    const lines = compact.split(/(?<=[。!?])|(?<=\.)\s+(?=[A-Z\d])/);
+    const measured = lines
+      .filter((line) => hardwareStrength(line) > 0)
+      .sort((a, b) => hardwareStrength(b) - hardwareStrength(a));
+    const mention =
+      goalMention(measured.join('\n'), rule.matches) ?? goalMention(compact, rule.matches);
+    if (!mention || mention.caveat) return mention;
+    const equipment = Array.from(
+      text.matchAll(
+        /\bTraining of ([A-Za-z][\w-]*)\s+(?:(BASE|LARGE)\s+was performed|was performed\s+(BASE|LARGE))\s+on\s+(\d+\s+Cloud\s+TPUs?)(?:\s+in\s+Pod\s+configuration)?\s*\((\d+\s+TPU\s+chips?)\s+total\)/gi,
+      ),
+      (m) => ({
+        name: m[1] + ' ' + (m[2] ?? m[3]),
+        devices: m[4]!.replace(/\s+/g, ' '),
+        chips: m[5]!.replace(/\s+/g, ' '),
+        // Use an actual PDF line for navigation. The reader only marks
+        // contiguous spans; a reconstructed multi-line sentence cannot match.
+        snippet: m[0]
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .sort((a, b) => equipmentLineScore(b) - equipmentLineScore(a))[0]!,
+      }),
+    ).slice(0, 4);
+    return equipment.length ? { ...mention, equipment } : mention;
+  }
   if (!bleu || !isDirection(rule.label)) return goalMention(text, rule.matches);
   // Direction and score must share a sentence or a table header, even
   // when the question asks about several metrics at once.
@@ -230,6 +295,16 @@ function isDirection(label: string) {
   return label === '英译德' || label === '英译法';
 }
 
+function hardwareStrength(text: string) {
+  const quoted = text.replace(/\s+/g, ' ');
+  if (
+    !/\d+\s*(?:(?:台|块|张|个)\s*)?(?:(?:nvidia|cloud|[a-z]\d{2,4})\s+){0,2}(?:gpu|tpu)s?\b/i.test(
+      quoted,
+    )
+  )
+    return 0;
+  return /chips? total|trained our models|training of|training took/i.test(quoted) ? 2 : 1;
+}
 function planEvidence(
   initial: RagSearchHit[],
   ids: string[],
@@ -256,6 +331,7 @@ function planEvidence(
     pool.set(key, hit);
   };
   for (const hit of initial) take(hit);
+  const initialKeys = new Set(pool.keys());
   const covers = (hit: RagSearchHit, goal: (typeof tasks)[number], id?: string) =>
     (id === undefined || hit.chunk.paperId === id) &&
     mentions.get(hit)?.[tasks.indexOf(goal)]?.caveat === '';
@@ -268,13 +344,23 @@ function planEvidence(
   while (calls < budget && pending.length) {
     pending.sort((a, b) => byGoal[a.g]! - byGoal[b.g]! || byPaper[a.p]! - byPaper[b.p]!);
     const { goal, g, id, p } = pending.shift()!;
-    if ([...pool.values()].some((h) => covers(h, goal, id))) continue;
+    if (
+      [...pool.values()].some(
+        (h) =>
+          covers(h, goal, id) && (goal.label !== '训练设备' || hardwareStrength(visible(h)) > 0),
+      )
+    )
+      continue;
     calls++;
     byGoal[g]!++;
     byPaper[p]!++;
-    for (const h of search(goal.query, 8, id)) take(h, id, g);
+    for (const h of search(goal.query, goal.label === '训练设备' ? 32 : 8, id)) take(h, id, g);
   }
   const remaining = [...pool.values()];
+  if (tasks.some((g) => g.label === '训练设备')) {
+    const strength = (h: RagSearchHit) => hardwareStrength(visible(h));
+    remaining.sort((a, b) => strength(b) - strength(a));
+  }
   const hits: RagSearchHit[] = [];
   // A new goal must outrank even a new paper with every already-seen
   // goal (paper bonus 3, plus at most one point per task). Otherwise a
@@ -317,9 +403,15 @@ function planEvidence(
       .sort((a, b) => Number(!!a.caveat) - Number(!!b.caveat));
     const refs = matches.filter((m) => !m.caveat).map((m) => 'E' + m.id);
     const negative = matches.filter((m) => m.caveat).map((m) => m.caveat + ' E' + m.id);
-    const missing = compare ? ids.filter((id) => !top.some((h) => covers(h, g, id))).length : 0;
+    const missingIds = compare ? ids.filter((id) => !top.some((h) => covers(h, g, id))) : [];
+    const missing = missingIds.length;
+    const added = matches
+      .filter((m) => !m.caveat && !initialKeys.has(chunkKey(top[m.id - 1]!)))
+      .map((m) => m.id);
     return {
       name: g.label,
+      missingIds,
+      added,
       matches,
       refs,
       missing,
@@ -365,7 +457,8 @@ export function searchWithCoverage(
   const bleu = /\bBLEU\b/i.test(query);
   if (bleu && !goals.some((g) => isDirection(g.label)))
     goals.push({ label: 'BLEU', ask: /\bBLEU\b/i, query: 'BLEU score', matches: /\bBLEU\b/i });
-  if (goals.length > 1) return planEvidence(initial, ids, goals, search, compare, bleu);
+  if (goals.length > 1 || goals[0]?.label === '训练设备')
+    return planEvidence(initial, ids, goals, search, compare, bleu);
   const intent = goals[0];
   const metric =
     intent &&

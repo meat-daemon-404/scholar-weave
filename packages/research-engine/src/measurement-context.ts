@@ -27,7 +27,7 @@ export function tableAxis(label: string) {
 }
 
 const splitRule =
-  /\b(?:train(?:ing)?|validation|dev|test(?:ing)?)\b(?=[ -]+(?:set|data|split|accuracy|precision|recall|macro|micro|F1|AUC|sample|queries|cohort))|训练集|测试集|验证集/i;
+  /\b(?:train(?:ing)?|validation|dev|test(?:ing)?)\b(?=[ -]+(?:set|data|split|accuracy|precision|recall|macro|micro|F1|AUC|sample|queries|cohort))|训练集|测试集|验证集|(?:测试|训练|验证)(?=准确率|精确率|召回率|F1|误差率)/i;
 // Papers often omit "set" after a benchmark name. Require a proper name
 // and a split at the end of a phrase, not just any occurrence of "test".
 const shortSplit =
@@ -114,6 +114,23 @@ const cohortFacets: Record<string, Record<string, RegExp>> = {
     干预前: /\b(?:before |pre[- ])(?:the )?(?:intervention|treatment)\b|干预前|治疗前/i,
     干预后: /\b(?:after |post[- ])(?:the )?(?:intervention|treatment)\b|干预后|治疗后/i,
   },
+  模型角色: {
+    教师: /\bteacher(?: model| network| classifier)?\b(?![- ]student)|教师(?:模型|网络)/i,
+    学生: /\bstudent(?: model| network| classifier)\b|学生(?:模型|网络)/i,
+  },
+  预热: {
+    预热前: /\b(?:before|prior to|without|pre[- ])\s*(?:a |the )?warm[- ]?up\b|预热前|未预热/i,
+    预热后: /\b(?:after|following|post[- ])\s*(?:a |the )?warm[- ]?up\b|预热后|完成预热/i,
+  },
+  校准: {
+    校准前:
+      /\b(?:before|prior to|without|pre[- ])\s*(?:the )?calibration\b|\buncalibrated\b|校准前|未校准/i,
+    校准后: /\b(?:after|following|post[- ])\s*(?:the )?calibration\b|校准后|完成校准/i,
+  },
+  样本扰动: {
+    干净: /\b(?:clean|unperturbed) (?:test )?(?:examples?|data|images?|inputs?|samples?|set)\b|干净样本|未扰动/i,
+    对抗: /\b(?:adversarial|perturbed) (?:test )?(?:examples?|data|images?|inputs?|samples?|set)\b|对抗(?:样本|输入|图像)/i,
+  },
   // Keep the measured operation separate from training data, model names
   // and "before/after fine-tuning". One unspecified operation stays unknown.
   计时阶段: {
@@ -131,7 +148,21 @@ const cohortFacets: Record<string, Record<string, RegExp>> = {
     分析: /\b(?:analytic(?:al)? sample|final sample|included in (?:the )?(?:final )?analysis)\b|纳入分析|最终分析/i,
   },
 };
+// Prepositional modifiers can precede the subject or follow the value.
+// Require a timed quantity and an end boundary so "for training data"
+// cannot assign the training phase to an inference benchmark.
+function timedContext(text: string) {
+  if (!/\b(?:latency|throughput|speed|time|ms|seconds?)\b|时延|延迟|耗时|吞吐量|速度/i.test(text))
+    return text;
+  return text
+    .replace(
+      /\b(?:for|in|during|at)\s+(?:the\s+)?(pre[- ]?training|training|fine[- ]?tuning|inference|prediction|deployment|serving)(?:\s+(?:stage|phase))?(?=\s*(?:[,;:.，。)]|$))/gi,
+      '$1 latency',
+    )
+    .replace(/(微调|预训练|训练|推理|部署)(?:时|阶段|期间)(?=[，。；、）)\s]|$)/g, '$1延迟');
+}
 function facetValues(text: string, key: string) {
+  if (key === '计时阶段') text = timedContext(text);
   return Object.entries(cohortFacets[key]!)
     .filter(([, rule]) => rule.test(text))
     .map(([value]) => value);
@@ -292,7 +323,7 @@ export function conditions(text: string) {
     fields['输入长度'] ??
     text
       .match(
-        /\b(?:inputs?|sequences?)(?:\s+lengths?)?(?:\s+(?:of|is|was)|\s*[:=])?\s*(\d+(?:\.\d+)?\s*tokens?)\b|\b(\d+)[- ]token (?:inputs?|sequences?)\b/i,
+        /\b(?:inputs?|sequences?)(?:\s+lengths?)?(?:\s+(?:of|is|was)|\s*[:=])?\s*(\d+(?:\.\d+)?\s*tokens?)\b|\b(\d+)[- ]token (?:inputs?|sequences?)\b|\b(?:at|with|for)\s+(\d+)\s+tokens?\b(?!\s*(?:\/|per\b))/i,
       )
       ?.slice(1)
       .find(Boolean);
@@ -454,6 +485,10 @@ export function claimContext(
     '性别亚组',
     '实验阶段',
     '计时阶段',
+    '模型角色',
+    '预热',
+    '校准',
+    '样本扰动',
     '样本阶段',
     '数据划分',
     '评测集',

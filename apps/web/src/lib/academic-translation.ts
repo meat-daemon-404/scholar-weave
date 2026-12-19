@@ -125,8 +125,26 @@ export async function translateAcademicBlocks(
       translated.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/g, ''),
     );
     if (!Array.isArray(decoded) || decoded.length !== input.length) throw new Error();
+    const indexed = new Map<number, string>();
+    if (!decoded.every((v) => typeof v === 'string')) {
+      for (const entry of decoded) {
+        if (
+          !entry ||
+          !Number.isInteger(entry.index) ||
+          typeof entry.text !== 'string' ||
+          indexed.has(entry.index) ||
+          !input.some(
+            (item) =>
+              item.index === entry.index &&
+              (entry.language === undefined || item.language === entry.language),
+          )
+        )
+          throw new Error();
+        indexed.set(entry.index, entry.text);
+      }
+    }
     for (const [position, item] of input.entries()) {
-      const value: unknown = decoded[position];
+      const value: unknown = indexed.size ? indexed.get(item.index) : decoded[position];
       if (typeof value !== 'string' || !value.trim()) throw new Error();
       output[item.index] = prepared[item.index]!.restore(value.trim());
     }

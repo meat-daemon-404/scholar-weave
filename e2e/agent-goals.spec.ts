@@ -107,3 +107,32 @@ test('an offline request never posts the question or PDF to a configured service
   await expect(turn.locator('.goal-coverage button')).toHaveCount(2);
   expect(posts).toEqual([]);
 });
+
+test('a shared evidence number opens the right device sentence for each model', async ({
+  page,
+}) => {
+  const calls = await setup(page, [
+    'Training of BERT BASE was performed on 4 Cloud TPUs (16 TPU chips total).',
+    'Training of BERT LARGE was performed on 16 Cloud TPUs (64 TPU chips total).',
+  ]);
+  const box = page.getByLabel('输入科研目标或问题');
+  await box.fill('BERT 训练设备数量和芯片数是多少？');
+  await box.press('Enter');
+  const card = page.getByLabel('逐项原文线索');
+  for (const [model, count, chips] of [
+    ['BASE', 4, 16],
+    ['LARGE', 16, 64],
+  ] as const) {
+    const button = card.getByRole('button', { name: new RegExp('BERT ' + model) });
+    await expect(button).toContainText(count + ' Cloud TPUs');
+    await expect(button).toContainText(chips + ' TPU chips');
+    await button.press('Enter');
+    await expect(page.locator('[aria-current=location] mark').first()).toContainText(
+      'BERT ' + model,
+    );
+    await page.getByRole('button', { name: '返回问答', exact: true }).click();
+    await expect(button).toBeFocused();
+  }
+  expect(calls).toHaveLength(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});

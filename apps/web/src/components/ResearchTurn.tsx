@@ -198,12 +198,28 @@ function ReviewActions({
   );
 }
 
+function DeviceExcerpt({ text }: { text: string }) {
+  const token = text.match(/\b(?:\d+\s+)?(?:(?:NVIDIA|Cloud|[A-Z]\d+)\s+){0,2}(?:GPU|TPU)s?\b/i);
+  if (!token) return text;
+  const at = token.index ?? 0;
+  const start = at > 55 ? text.lastIndexOf(' ', at - 12) + 1 : 0;
+  return (
+    <>
+      {start > 0 ? '…' : ''}
+      {text.slice(start, at)}
+      <strong>{token[0]}</strong>
+      {text.slice(at + token[0].length)}
+    </>
+  );
+}
 function EvidenceProgress({
+  onSources,
   turn,
   open,
 }: {
   turn: ChatTurn;
   open: TurnCardProps['onOpenCitation'];
+  onSources?: TurnCardProps['onSources'];
 }) {
   const rows = turn.goals?.rows;
   if (!rows?.length) return null;
@@ -216,22 +232,80 @@ function EvidenceProgress({
           {found} / {rows.length} 项有候选 · 仍需核对
         </span>
       </header>
+      <p>
+        {turn.goals?.summary}
+        {onSources && rows.some((row) => !row.refs.length || row.missing > 0) && (
+          <button type="button" onClick={onSources}>
+            补充文献 <ArrowUpRight size={14} aria-hidden />
+          </button>
+        )}
+      </p>
       {rows.map((row) => {
-        const match = row.matches.find((m) => !m.caveat);
-        const source = match && turn.evidenceSnippets.find((s) => s.evidenceId === match.id);
+        const seen = new Set<string>();
+        const matches = row.matches.flatMap((match) => {
+          const source = turn.evidenceSnippets.find((s) => s.evidenceId === match.id);
+          if (
+            !source ||
+            match.caveat ||
+            (!turn.comparison && seen.size) ||
+            seen.has(source.paperId)
+          )
+            return [];
+          seen.add(source.paperId);
+          const fields = match.equipment?.length ? match.equipment : [undefined];
+          return fields.map((item) => ({
+            match: item ? { ...match, snippet: item.snippet } : match,
+            source,
+            item,
+          }));
+        });
         return (
-          <div key={row.name} data-gap={!source}>
+          <div key={row.name} data-gap={!matches.length || !!row.missing}>
             <strong>{row.name}</strong>
-            {source && match ? (
-              <button
-                type="button"
-                title={match.snippet}
-                aria-label={'查看' + row.name + '原句 · E' + match.id}
-                onClick={() => open({ ...source, snippet: match.snippet })}
-              >
-                <span>{match.snippet}</span>
-                <b>E{match.id} ↗</b>
-              </button>
+            {matches.length ? (
+              <section>
+                {matches.map(({ match, source, item }) => (
+                  <button
+                    key={match.id + '-' + match.snippet}
+                    type="button"
+                    title={match.snippet}
+                    aria-label={'查看' + (item?.name ?? '') + row.name + '原句 · E' + match.id}
+                    onClick={() => open({ ...source, snippet: match.snippet })}
+                  >
+                    <span>
+                      {turn.comparison && !item && (
+                        <small>
+                          {
+                            turn.comparison.passages.find(
+                              (p) => p.source.paperId === source.paperId,
+                            )?.title
+                          }
+                        </small>
+                      )}
+                      {item ? (
+                        <>
+                          <small>
+                            {item.name} · {sourcePosition(source)}
+                          </small>
+                          <strong>{item.devices}</strong> · {item.chips}
+                        </>
+                      ) : row.name === '训练设备' ? (
+                        <DeviceExcerpt text={match.snippet} />
+                      ) : (
+                        match.snippet
+                      )}
+                    </span>
+                    <b>
+                      {row.added?.includes(match.id) && <small>补查</small>}E{match.id} ↗
+                    </b>
+                  </button>
+                ))}
+                {!!row.missing && (
+                  <small>
+                    {row.missing} 篇待补证 · {row.missingTitles?.join('、')}
+                  </small>
+                )}
+              </section>
             ) : (
               <span>{row.matches.length ? '仅有条件或缺报线索' : '已选片段未命中'} · 需补证</span>
             )}
@@ -301,7 +375,7 @@ export const ResearchTurn = memo(function ResearchTurn({
       s.phase === 'observation' &&
       !s.detail.startsWith('本轮相同查询'),
   );
-  const matches = lookup.map((s) => catalogueHit(s.detail, turn.goal));
+  const matches = lookup.filter((s) => s.passed).map((s) => catalogueHit(s.detail, turn.goal));
   const hit = matches.find((m) => m?.exact) ?? matches.find(Boolean);
   async function copy() {
     try {
@@ -387,7 +461,9 @@ export const ResearchTurn = memo(function ResearchTurn({
           {turn.scopeLabel && !turn.comparison && (
             <p className="excerpt-warn">检索范围 · {turn.scopeLabel}</p>
           )}
-          {turn.goals && <EvidenceProgress turn={turn} open={onOpenCitation} />}
+          {turn.goals && (
+            <EvidenceProgress onSources={onSources} turn={turn} open={onOpenCitation} />
+          )}
           {turn.comparison && (
             <section className="paper-coverage" aria-label="逐篇原文">
               <p>
@@ -395,7 +471,7 @@ export const ResearchTurn = memo(function ResearchTurn({
                 首批原文覆盖 {turn.comparison.count} / {turn.comparison.total} 篇
                 {turn.comparison.count < turn.comparison.total && ' · 其余文献尚缺直接证据'}
               </p>
-              {turn.comparison.passages.length <= 2 && (
+              {!turn.goals && turn.comparison.passages.length <= 2 && (
                 <div>
                   {turn.comparison.passages.map(({ source, title, text }) => (
                     <button
@@ -468,6 +544,21 @@ export const ResearchTurn = memo(function ResearchTurn({
                   </p>
                 )}
               </div>
+              {!!turn.originalValues?.length && (
+                <section className="sw-original-values" aria-label="原文数字索引">
+                  <span>原文中也出现的数字 · 点击核对含义</span>
+                  {turn.originalValues.map(({ id, values }) => {
+                    const source = turn.evidenceSnippets.find((s) => s.evidenceId === id);
+                    return (
+                      source && (
+                        <button type="button" key={id} onClick={() => onOpenCitation(source)}>
+                          E{id} · {values.join(' / ')} ↗
+                        </button>
+                      )
+                    );
+                  })}
+                </section>
+              )}
               {onReview && (
                 <button type="button" className="turn-audit" onClick={() => onReview(turn.id)}>
                   查看本轮审计 <ArrowUpRight size={14} />
@@ -513,6 +604,11 @@ export const ResearchTurn = memo(function ResearchTurn({
               </div>
             )}
 
+          {turn.lookupFailed && turn.restorable && (
+            <button className="turn-audit" type="button" onClick={onRestore} disabled={!onRestore}>
+              填回问题
+            </button>
+          )}
           {turn.modelUsed === 'deterministic-fallback' && !turn.stopped && (
             <div className="excerpt-warn turn-recover" role="status">
               <span>
@@ -634,14 +730,15 @@ export const ResearchTurn = memo(function ResearchTurn({
             </div>
           ) : (
             <>
-              {!turn.streaming && (
-                <AnswerView
-                  text={turn.renderedAnswer}
-                  streaming={turn.streaming}
-                  evidence={turn.evidenceSnippets}
-                  openEvidence={onOpenCitation}
-                />
-              )}
+              {!turn.streaming &&
+                !(hit?.exact && turn.renderedAnswer === hit.title + '\narXiv:' + hit.id) && (
+                  <AnswerView
+                    text={turn.renderedAnswer}
+                    streaming={turn.streaming}
+                    evidence={turn.evidenceSnippets}
+                    openEvidence={onOpenCitation}
+                  />
+                )}
               {turn.evidenceSnippets.length > 0 && (
                 <div className="answer-refs">
                   <span>来源</span>

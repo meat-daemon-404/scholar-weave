@@ -1,3 +1,4 @@
+import { checkScientificBinding } from './scientific-bindings';
 /**
  * 抗幻觉 RAG 检索与源头行级溯源引擎（纯函数，零 IO）
  * 融合 ScholarMatrix (locate.js / ragIndex.js / citationVerify.js) 与 zhicheng-next「内核校验」原则：
@@ -9,6 +10,7 @@
 import type { HierarchicalChunk, PdfPage } from './pdf-dedup';
 
 export interface RagSearchHit {
+  sourceTitle?: string;
   chunk: HierarchicalChunk;
   score: number;
   matchedTerms: string[];
@@ -587,6 +589,14 @@ function withoutLocators(
   return text
     .replace(PAGE_REFERENCE, ' ')
     .replace(
+      /[「《](\d{1,2}(?:\.\d{1,2}){1,3})[ \t]+(?=[A-Z][a-z]+(?:[ \t]+[A-Za-z-]+){0,8}[」》])/g,
+      (label, id: string) => replace('section', id, label),
+    )
+    .replace(
+      /(?:原文|正文|中的|见|出处[：:])\s*(\d{1,2}(?:\.\d{1,2}){1,3})\s+(?=[A-Z][a-z]+(?:[ \t]+[A-Za-z-]+){0,6}[ \t]*(?:一节|小节|节|[（(]))/g,
+      (label, id: string) => replace('section', id, label),
+    )
+    .replace(
       /(?:\b(table|tab\.?|figure|fig\.?|section|sec\.?|chapter|ch\.?)|(表格?|图|§))\s*(\d+(?:\.\d+)*)(?!\d|\.\d|\s*(?:[%％]|块|张|台|天|小时|秒|[gt]pus?\b|ms\b|bleu\b))/gi,
       (label, en: string, zh: string, id: string) => {
         const name = en ?? zh;
@@ -600,8 +610,10 @@ function withoutLocators(
         return replace(kind, id, label);
       },
     )
-    .replace(/第\s*(\d+(?:\.\d+)*)\s*([章节])/g, (label, id: string, kind: string) =>
-      replace(kind === '章' ? 'chapter' : 'section', id, label),
+    .replace(
+      /(?:第\s*|(?:正文|出处[：:]?)\s*)(\d+(?:\.\d+)*)\s*([章节])/g,
+      (label, id: string, kind: string) =>
+        replace(kind === '章' ? 'chapter' : 'section', id, label),
     )
     .replace(
       /\b(SQuAD|ImageNet|COCO|MNIST|GLUE|CIFAR-\d+)\s*(?:v(?:ersion)?\.?\s*)?(\d\.\d+)(?!\d|\.\d|\s*(?:[%％]|分(?!别|析|组|数|类|布)|块|张|台|天|小时|秒|[gt]pus?\b|ms\b|bleu\b|points?\b))/gi,
@@ -609,7 +621,7 @@ function withoutLocators(
     );
 }
 
-function extractSignificantNumbers(text: string): string[] {
+export function extractSignificantNumbers(text: string): string[] {
   const matches =
     text.match(
       /(?<![A-Za-z0-9.+-])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?%?(?![0-9])(?!\.[0-9])/gi,
@@ -758,7 +770,16 @@ function factClauses(text: string, fromSource = false) {
           )
           .replace(/(BLEU)\s*[和与]\s*(?=[英德法]译[英德法])/gi, '$1，')
           .replace(/(BLEU)\s*[：:]\s*(?=[“"])/gi, '$1；');
-  return normalizeThousands(aligned)
+  const scoped = fromSource
+    ? aligned.replace(
+        /(^|\n)(On the (?:WMT \d{4} )?(English-to-(?:German|French)) translation task,)([^\n]*(?:\n(?!\n|On the |[A-Z][a-z]+ \d)[^\n]*){0,6})/gi,
+        (whole: string, _start: string, _lead: string, task: string, body: string) => {
+          if (translationTasks(body).pairs.size) return whole;
+          return whole.replace(/\bTraining took (?=\d)/g, task + ' training took ');
+        },
+      )
+    : aligned;
+  return normalizeThousands(scoped)
     .split(/[;；。!?！？]|\.(?=\s)|\n+/)
     .flatMap((sentence) => {
       // “For English-to-French, ...” constrains a score. Only an explicit
@@ -787,6 +808,8 @@ function factClauses(text: string, fromSource = false) {
 const SINGLE_DIGIT = /(?<![a-z0-9.[-])\d(?![\d\]]|\.\d)/gi;
 
 const UNIT_NAMES: Record<string, string> = {
+  台机器: 'machine',
+  machines: 'machine',
   毫秒: 'ms',
   秒: 's',
   分钟: 'min',
@@ -845,11 +868,28 @@ function boundUnits(text: string, num: string): string[] {
     const after = text.slice(match.index + num.length);
     const before = text.slice(Math.max(0, match.index - 55), match.index);
     const prefix = before.match(prefixMetric);
-    const label = prefix?.[1] ?? after.match(suffixMetric)?.[1];
+    const label =
+      prefix?.[1] ??
+      after.match(suffixMetric)?.[1] ??
+      before.match(
+        /\b(latency|accuracy|throughput|precision|recall) of (?:model|group) [\w-]+ (?:was|is|of)\s*$/i,
+      )?.[1];
     const lead = prefix ? before.slice(0, prefix.index) : before;
+    if (label && measurementKey(label) === 'latency') {
+      const stage =
+        before.match(
+          /(训练|推理|training|inference)\s*(?:延迟|latency)\s*(?:为|是|=|:|：|was|is)?\s*$/i,
+        )?.[1] ??
+        after.match(
+          /^\s*(?:ms|milliseconds?|毫秒)\s+(?:for|during)\s+(training|inference)\b/i,
+        )?.[1];
+      if (stage) units.push(/training|训练/i.test(stage) ? 'phase:train' : 'phase:infer');
+    }
     if (label && !deniedReading.test(lead)) units.push('metric:' + measurementKey(label));
     // A hidden dimension of 512 cannot support 512 TPUs. Normalize the
     // classifier and number separately from the device and optional model.
+    const field = before.match(/\b(GPU|TPU|CPU)s?\s*数量\s*[=：:为]\s*$/i);
+    if (field) units.push(field[1]!.toLowerCase());
     const device = after.match(
       /^\s*(?:块|张|台|个|颗|枚|片)?\s*(?:NVIDIA\s+)?(?:([A-Z]+\d+[A-Z0-9-]*)\s*)?(GPU|TPU|CPU)s?\b/i,
     );
@@ -861,7 +901,7 @@ function boundUnits(text: string, num: string): string[] {
     }
     const unit = after
       .match(
-        /^\s*(毫秒|秒|分钟|小时|天|千克|公斤|个果实|枚果实|(?:milliseconds|seconds|ms|min|s|kg|mg|km|cm|mm|g|m|gb|mb|days?|hours?|fruits?|gpu[s]?|tpu[s]?|bleu|f1|em)\b|%)/i,
+        /^\s*(台机器|毫秒|秒|分钟|小时|天|千克|公斤|个果实|枚果实|(?:machines?|milliseconds|seconds|ms|min|s|kg|mg|km|cm|mm|g|m|gb|mb|days?|hours?|fruits?|gpu[s]?|tpu[s]?|bleu|f1|em)\b|%)/i,
       )?.[1]
       ?.toLowerCase();
     if (unit) units.push(UNIT_NAMES[unit] ?? unit);
@@ -917,7 +957,12 @@ function includesLiteral(source: string, literal: string) {
 export function verificationSentences(text: string) {
   return text
     .replace(/\b(fig|tab|sec|ch|pp?)\.\s+(?=\d)/gi, '$1.')
-    .split(/\n+|(?<=[。！？])|(?<=[.!?])\s+/)
+    .split(/\n+/)
+    .flatMap((line) =>
+      /^\s*(?:原句|原文|引文)[:：][^\n]+\[E\d+\]\s*[.。]?\s*$/i.test(line)
+        ? [line]
+        : line.split(/(?<=[。！？])|(?<=[.!?])\s+(?!\s*…)/),
+    )
     .filter((s) => s.trim());
 }
 
@@ -948,17 +993,41 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
   const locators = hits.map(() => new Set<string>());
   const spans = hits.map(({ chunk }, i) =>
     [chunk.section, chunk.text].map((s) =>
-      normalizeThousands(withoutLocators(s, (key) => locators[i]!.add(key), true)),
+      normalizeThousands(withoutLocators(s, (key) => locators[i]!.add(key), true)).replace(
+        /\bone machine\b/gi,
+        '1 machine',
+      ),
     ),
   );
   const sources = spans.map((parts) => parts.join(' ').toLowerCase());
   const clauses = spans.map((parts) =>
     parts.flatMap((s) =>
       factClauses(
-        s.replace(
-          /(\b(?:in |of )?(?:group|arm|cohort|class)|[a-z]+[,]?)\s*\n+\s*(?=[A-Za-z]+[.,]|[a-z])/g,
-          '$1 ',
-        ),
+        s
+          .replace(
+            /^BLEU[ \t]*\nModel[ \t]+(EN-(?:DE|FR))[ \t]+(EN-(?:DE|FR))[ \t]*\n([^\d\n]+?)[ \t]+(\d+\.\d+)[ \t]+(\d+\.\d+)[ \t]*$/gim,
+            (row, first: string, second: string, name: string, a: string, b: string) =>
+              first === second
+                ? row
+                : row +
+                  '\n' +
+                  name +
+                  ' ' +
+                  first +
+                  ' ' +
+                  a +
+                  ' BLEU\n' +
+                  name +
+                  ' ' +
+                  second +
+                  ' ' +
+                  b +
+                  ' BLEU',
+          )
+          .replace(
+            /(\b(?:in |of )?(?:group|arm|cohort|class)|[a-z]+[,]?)\s*\n+\s*(?=[A-Za-z]+[.,]|[a-z])/g,
+            '$1 ',
+          ),
         true,
       ),
     ),
@@ -966,6 +1035,7 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
   const literals = spans.map((parts) => parts.map((s) => s.toLowerCase().replace(/\s+/g, ' ')));
   const hitIndex = (id: number) => (evidenceIds ? evidenceIds.indexOf(id) : id - 1);
   const evidence = sources.join(' ');
+  const boundValues = new Set<string>();
   const issues: VerificationIssue[] = [];
   for (const { lineIndex, line } of lines) {
     let eligible = hits.map((_, i) => i);
@@ -1038,7 +1108,61 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
       }
     })
       .replace(/\[E(\d+)\b[^\]]*\]/gi, '[E$1]')
-      .replace(/\[P\.[^\]]*\]|第\s*\d+\s*页|^\s*\d+[.)]\s+/gi, '');
+      .replace(/\[P\.[^\]]*\]|第\s*\d+\s*页|^\s*\d+[.)]\s+/gi, '')
+      .replace(/\[\s*\]/g, '');
+    const citedQuote = plain
+      .replace(/^\s*([A-Z][\w-]{2,40})\s+(原文|原句|引文)(?=[：:])/i, '$2（$1）')
+      .match(
+        /^\s*(?:(?:原句|原文|引文)(?:[（(](BERT(?:\s+(?:BASE|LARGE))?|Transformer)[）)])?[:：]\s*|(?=[“"]))[“"]?([^“”"[\]]{12,}?)[”"]?\s*\[E\d+\]\s*[。.]?\s*$/i,
+      );
+    const quotedSource = citedQuote?.[1];
+    if (
+      citedQuote?.[2] &&
+      eligible.length === 1 &&
+      (!quotedSource ||
+        citedQuote[2].toLowerCase().includes(quotedSource.toLowerCase()) ||
+        (quotedSource === 'Transformer' &&
+          hits[eligible[0]!]!.chunk.arxivId?.split('v')[0] === '1706.03762'))
+    ) {
+      // Compare ordered sentences, tolerating intervening PDF footnote markers
+      // and displaced subscript labels. Never change the stored source.
+      let remainder = hits[eligible[0]!]!.chunk.text.replace(/\s+/g, ' ').replace(
+        /\bBERT was performed (BASE|LARGE) on\b/g,
+        'BERT $1 was performed on',
+      );
+      if (
+        citedQuote[2]
+          .trim()
+          .replace(/\s+/g, ' ')
+          .split(/(?<=\.)\s+(?=[A-Z])/)
+          .every((piece) => {
+            if (piece.length < 12 || !includesLiteral(remainder, piece)) return false;
+            remainder = remainder.slice(remainder.indexOf(piece) + piece.length);
+            return true;
+          })
+      )
+        continue;
+    }
+    const binding = checkScientificBinding(
+      plain.replace(/[（(]E(\d+)[）)]/gi, (label, id: string) =>
+        ids.length === 1 && id === ids[0]![1] ? '' : label,
+      ),
+      eligible.map((i) => hits[i]!.chunk.text),
+    );
+    if (binding && !binding.match) {
+      for (const n of binding.values) unsupported.add(n);
+      report('assignment');
+    }
+    if (
+      binding?.match &&
+      binding.atomic &&
+      ids.length === 1 &&
+      eligible.length === 1 &&
+      !mentions.length
+    ) {
+      for (const n of extractSignificantNumbers(plain)) boundValues.add(n);
+      continue;
+    }
     for (const { part, rest, pairs, inherited } of factClauses(plain)) {
       // Multiple assertions on one line can each point to a different paper.
       const local = Array.from(part.matchAll(/\[E(\d+)\]/gi), (m) => hitIndex(Number(m[1])));
@@ -1057,9 +1181,19 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
       )
         continue;
       const version = clause.match(/\bv(\d+)\b/i)?.[1];
+      // An exact parenthesized bibliographic title identifies the cited
+      // paper; its words need not reappear next to every measurement.
+      const anchorText = rest
+        .replace(/[（(]未提及\s*(?:Cloud )?[GT]PUs?[）)]/gi, '')
+        .replace(/[（(]([^（）()]{5,180})[）)]/g, (label, title: string) =>
+          scope.length === 1 &&
+          hits[scope[0]!]!.sourceTitle?.trim().toLowerCase() === title.trim().toLowerCase()
+            ? ' '
+            : label,
+        );
       const anchors = [
         ...new Set(
-          rest.match(
+          anchorText.match(
             /\b[A-Z][a-zA-Z_-]{2,}\b|[甲乙丙丁ABCD]组|(?:精确率|召回率|准确率|延迟|吞吐量)|\b(?:precision|recall|latency|accuracy|throughput)\b/g,
           ) ?? [],
         ),
@@ -1080,6 +1214,24 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
         const matched = scope.some((i) => {
           const src = sources[i] ?? '';
           const id = hits[i]?.chunk.paperId ?? '';
+          if (
+            /^(?:19|20)\d\d$/.test(num) &&
+            scopedRefs.length === 1 &&
+            !units.length &&
+            /\b(?:iclr|neurips|icml|acl|emnlp|cvpr)\b/i.test(line)
+          ) {
+            const entry = hits[i]!.chunk.text.split(/(?=^\[\d{1,3}\]\s)/m).find((row) =>
+              row.startsWith('[' + scopedRefs[0] + '] '),
+            );
+            const venue = line.match(/\b(?:iclr|neurips|icml|acl|emnlp|cvpr)\b/i)?.[0];
+            if (
+              entry &&
+              venue &&
+              new RegExp('\\b' + venue + '[, ]+?\\s*' + num + '\\b', 'i').test(entry) &&
+              anchors.every((a) => entry.toLowerCase().includes(a.toLowerCase()))
+            )
+              return true;
+          }
           if (version && /v\d+\b/i.test(id) && !new RegExp('v' + version + '\\b', 'i').test(id))
             return false;
           if (!hasNumericToken(src, src, num)) return false;
@@ -1116,13 +1268,13 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
       }
     }
   }
-  return { unsupported, badRefs, issues };
+  return { unsupported, badRefs, issues, boundValues };
 }
 
 export function verifyClaimAgainstSources(
   answerText: string,
   hits: RagSearchHit[],
-  opts?: { maxKnownRef?: number; evidenceIds?: number[] },
+  opts?: { maxKnownRef?: number; evidenceIds?: number[]; question?: string },
 ): HallucinationCheckResult {
   const trimmedAnswer = String(answerText ?? '').replace(/[−﹣－]/g, '-');
 
@@ -1136,12 +1288,40 @@ export function verifyClaimAgainstSources(
   // Legacy local answers use decorated page labels as display metadata.
   // The live path supplies issued evidence IDs and must check the page even
   // when the model adds a section name to the bracket.
+  // A rejected premise is neither an observed nor a verified value. Only
+  // omit an exact question echo in a closed denial, never a free-form claim.
+  const prose = opts?.question
+    ? trimmedAnswer.replace(
+        /(?:无法核实|不能确认)\s*(\d+)\s*(?:这一|这个|该)数值(?=\s*(?:[。！；\n]|$))|(?:没有证据显示使用了?|无证据表明使用了?|(?:无法|不能|未能)(?:确认|核实|证实)(?:使用了?)?|没有出现(?=[^。；\n]{1,30}的说法)|未提及(?=[^。；\n]{1,30}的说法))\s*(\d+)\s*(?:块|台|个|张)?\s*([GT]PUs?)\s*(?:的说法)?(?=\s*(?:[。，；\n]|$))/gi,
+        (
+          phrase,
+          number: string | undefined,
+          count: string | undefined,
+          kind: string | undefined,
+        ) => {
+          const n = number ?? count!;
+          const question = opts.question!;
+          const match = question.match(
+            new RegExp(
+              '(?<![\\d.+-])' + n + '(?![\\d.%])\\s*(?:块|台|个|张)?\\s*([GT]PUs?)\\b',
+              'i',
+            ),
+          );
+          if (!match || (kind && match[1]!.toLowerCase() !== kind.toLowerCase())) return phrase;
+          return phrase.replace(n, '提问中的');
+        },
+      )
+    : trimmedAnswer;
   const facts = opts?.evidenceIds
-    ? trimmedAnswer
+    ? prose
         .replace(/\[证据\s+(\d+)\s*·\s*P\.(\d+)[^\]]*\]/gi, '[E$1] [P.$2]')
         .replace(/\[P\.(\d+)\s*·[^\]]*\]/gi, '[P.$1]')
-    : trimmedAnswer.replace(/\[证据\s+\d+\s*·[^\]]*\]|\[P\.\d+\s*·[^\]]*\]/g, '');
-  const { unsupported, badRefs, issues } = checkBoundFacts(facts, hits, opts?.evidenceIds);
+    : prose.replace(/\[证据\s+\d+\s*·[^\]]*\]|\[P\.\d+\s*·[^\]]*\]/g, '');
+  const { unsupported, badRefs, issues, boundValues } = checkBoundFacts(
+    facts,
+    hits,
+    opts?.evidenceIds,
+  );
   const answerNums = Array.from(
     new Set([
       ...extractSignificantNumbers(
@@ -1159,7 +1339,10 @@ export function verifyClaimAgainstSources(
   const unverifiedNumbers: string[] = [];
 
   for (const num of answerNums) {
-    if (!unsupported.has(num) && hasNumericToken(normalizedSourceLower, sourceLower, num))
+    if (
+      !unsupported.has(num) &&
+      (boundValues.has(num) || hasNumericToken(normalizedSourceLower, sourceLower, num))
+    )
       verifiedNumbers.push(num);
     else unverifiedNumbers.push(num);
   }

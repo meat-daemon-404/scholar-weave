@@ -476,7 +476,7 @@ function ShelfContents({ upload, inspectImport }: ImportProps) {
         <div className="selection-row">
           <span>
             {query ? '匹配 ' + visible.length + ' 篇 · ' : showScope ? '单篇检测 · ' : ''}
-            {demo ? '问答范围' : '已选'} {selectedPaperIds.length} 篇
+            问答范围 {selectedPaperIds.length} 篇
           </span>
           {visible.length > 0 && (
             <button

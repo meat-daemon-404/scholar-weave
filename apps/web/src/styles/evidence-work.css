@@ -204,3 +204,66 @@
     display: none;
   }
 }
+
+.sw-findings > p,
+.sw-linked-work > p {
+  margin: 8px 14px;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.sw-findings small {
+  display: block;
+  color: var(--ink-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sw-findings button span,
+.sw-findings section {
+  min-width: 0;
+}
+.sw-findings section > small {
+  padding: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sw-findings button + button {
+  border-top: 1px solid var(--line);
+}
+.sw-original-values {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: 13px;
+  color: var(--ink-2);
+  grid-column: 1/-1;
+}
+.sw-original-values span {
+  width: 100%;
+}
+.sw-original-values button {
+  background: var(--accent-soft);
+  color: var(--accent);
+  padding: 6px 10px;
+  min-height: 40px;
+  border-radius: 8px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.sw-findings > p {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+}
+.sw-findings > p button {
+  width: auto;
+  color: var(--accent);
+  font-weight: 600;
+  gap: 4px;
+}

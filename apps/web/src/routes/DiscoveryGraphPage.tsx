@@ -1103,6 +1103,15 @@ export function DiscoveryGraphPage() {
   const selectedId = selectedNode?.id;
   const selectedSource = !showDemo && realPapers.find((p) => p.id === selectedId);
   const inspected = selectedNodeId === selectedId ? selectedNode : undefined;
+  // Reuse the network layout for the detail jump. Keep the preview bounded
+  // to the same node budget as the main orbital view.
+  const overview = useMemo(
+    () =>
+      graph.nodes.length > 1 && graph.nodes.length <= ORBIT_LIMIT
+        ? placeNetwork(graph.nodes, graph.edges, { width: 720, height: 350 }).grid
+        : undefined,
+    [graph],
+  );
   const pending = graph.pending.filter((item) => item.source === selectedId);
   const unmatched = selectedId ? (graph.unmatched.get(selectedId) ?? []) : [];
   const pathTargetId =
@@ -1620,6 +1629,52 @@ export function DiscoveryGraphPage() {
             )}
             <div className="sw-net-selection">
               <div aria-live="polite">
+                {inspected && overview && (
+                  <button
+                    type="button"
+                    className="sw-net-overview"
+                    aria-label="在全图中定位选中文献"
+                    onClick={returnToNode}
+                  >
+                    <svg viewBox="0 0 720 350" aria-hidden="true">
+                      {graph.edges.map(({ source, target }) => {
+                        const a = overview.get(source),
+                          b = overview.get(target);
+                        if (!a || !b) return null;
+                        const active = source === selectedId || target === selectedId;
+                        return (
+                          <line
+                            key={source + '-' + target}
+                            x1={a.x}
+                            y1={a.y}
+                            x2={b.x}
+                            y2={b.y}
+                            stroke={active ? 'var(--accent)' : 'currentColor'}
+                            strokeWidth={active ? 7 : 4}
+                            opacity={active ? 0.9 : 0.3}
+                          />
+                        );
+                      })}
+                      {graph.nodes.map((n) => {
+                        const point = overview.get(n.id);
+                        if (!point) return null;
+                        const active = n.id === selectedId;
+                        return (
+                          <circle
+                            key={n.id}
+                            cx={point.x}
+                            cy={point.y}
+                            r={active ? 22 : 12}
+                            fill={active ? 'var(--accent)' : 'currentColor'}
+                            stroke="var(--bg)"
+                            strokeWidth={active ? 5 : 2}
+                          />
+                        );
+                      })}
+                    </svg>
+                    <span>返回图中位置 ↑</span>
+                  </button>
+                )}
                 <span className="sw-net-meta">
                   <i style={{ backgroundColor: COMMUNITY_COLORS[selectedNode.community] }} />
                   {selectedNode.communityLabel} · {selectedNode.year || '年份未知'}
@@ -1643,7 +1698,7 @@ export function DiscoveryGraphPage() {
                     <p>文内题名 · {selectedNode.bibliographicTitle}</p>
                   )}
                 <p>
-                  全网入度 {selectedNode.inDegree} · 出度 {selectedNode.outDegree} · PageRank{' '}
+                  库内被引 {selectedNode.inDegree} · 引用 {selectedNode.outDegree} · PageRank{' '}
                   <strong>{selectedNode.pageRank}</strong>
                 </p>
                 {!showDemo &&
@@ -1654,6 +1709,16 @@ export function DiscoveryGraphPage() {
                   ) && (
                     <details className="sw-linked-work" key={selectedNode.id}>
                       <summary>从本篇追踪后续研究 · 查看原句</summary>
+                      <p>仅比对库内论文。未命中不代表问题尚未解决。</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          arxivInput.current?.focus();
+                          arxivInput.current?.scrollIntoView?.({ block: 'center' });
+                        }}
+                      >
+                        输入关键词查找新论文 <Search size={15} aria-hidden />
+                      </button>
                       {graph.futureWorkBridges
                         .flatMap((fw) => fw.sources ?? (fw.evidence ? [fw.evidence] : []))
                         .filter((source) => source.paperId === selectedNode.id)

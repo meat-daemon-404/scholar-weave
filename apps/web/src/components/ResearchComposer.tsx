@@ -111,7 +111,9 @@ function SourcePicker({ chooseSources }: { chooseSources: () => void }) {
         }}
       >
         <Library size={16} />
-        <span className="scope-long">{label}</span>
+        <span className="scope-long">
+          {scope.length ? '问答 · ' + scope.length + ' 篇' : label}
+        </span>
         <span className="scope-short">{scope.length} 篇</span>
         <ChevronDown size={14} />
       </button>
