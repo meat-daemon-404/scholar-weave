@@ -1042,6 +1042,30 @@ function normalizeGpuCounts(part: string) {
   );
 }
 
+// Derive clause-local bindings only for complete bilingual BLEU rows.
+// The repeated direction columns after the scores carry training cost, not BLEU.
+function pairedBleuRows(text: string) {
+  const header = /^BLEU Training Cost \(FLOPs\)\nModel\n(EN-(?:DE|FR)) (EN-(?:DE|FR)) \1 \2\n/gim;
+  const headers = [...text.matchAll(header)];
+  if (headers.length !== 1) return text;
+  const h = headers[0]!;
+  if (h[1]!.toUpperCase() === h[2]!.toUpperCase()) return text;
+  const facts: string[] = [];
+  for (const line of text.slice(h.index + h[0].length).split('\n')) {
+    if (!/\d$/.test(line.trim())) break;
+    // Skip sparse baselines: after PDF flattening, a lone score has no column.
+    const row = line.match(
+      /^([A-Za-z][\w-]*(?: \([A-Za-z -]+\))?) (\d+\.\d+) (\d+\.\d+)(?: \d+\.\d+ · 10 \d+){1,2}$/,
+    );
+    if (!row) continue;
+    facts.push(
+      row[1] + ' ' + h[1] + ' ' + row[2] + ' BLEU',
+      row[1] + ' ' + h[2] + ' ' + row[3] + ' BLEU',
+    );
+  }
+  return [text, ...facts].join('\n');
+}
+
 function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: number[]) {
   const unsupported = new Set<string>();
   const badRefs = new Set<string>();
@@ -1070,7 +1094,7 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
   const clauses = spans.map((parts) =>
     parts.flatMap((s) =>
       factClauses(
-        s
+        pairedBleuRows(s)
           .replace(
             /^BLEU[ \t]*\nModel[ \t]+(EN-(?:DE|FR))[ \t]+(EN-(?:DE|FR))[ \t]*\n([^\d\n]+?)[ \t]+(\d+\.\d+)[ \t]+(\d+\.\d+)[ \t]*$/gim,
             (row, first: string, second: string, name: string, a: string, b: string) =>
@@ -1168,7 +1192,23 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
       }
       if (mentions.length === 1) eligible = matching;
     }
-    const plain = withoutLocators(line.replace(manuscriptId, ' '), (key, label) => {
+    // A verbatim section heading is a locator, not a model name to bind
+    // to each number. Only strip a title attached to that exact cited section.
+    const located = line.replace(
+      /正文\s*(\d{1,2}(?:\.\d{1,2}){1,3})[ \t]+([A-Z][a-z]+(?:[ \t]+[A-Za-z-]+){0,6})(?=[（(：:])/g,
+      (label, id: string, title: string) => {
+        const heading = id + ' ' + title;
+        if (eligible.length !== 1) return label;
+        const chunk = hits[eligible[0]!]!.chunk;
+        if (![chunk.section, ...chunk.text.split('\n')].some((s) => s.trim() === heading)) {
+          badRefs.add(label);
+          report('locator');
+          return label;
+        }
+        return '正文 ' + id;
+      },
+    );
+    const plain = withoutLocators(located.replace(manuscriptId, ' '), (key, label) => {
       if (!eligible.some((i) => locators[i]?.has(key))) {
         badRefs.add(label);
         report('locator');
@@ -1279,6 +1319,9 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
             s,
           ) && evidence.includes(s.toLowerCase()),
       );
+      const namedRow =
+        /\bBLEU\b/i.test(clause) &&
+        clause.match(/\b[A-Za-z][\w-]*\s*\((?:base(?: model)?|big|large|small)\)/i);
       const nums = extractSignificantNumbers(clause);
       for (const m of clause.matchAll(SINGLE_DIGIT)) {
         if (anchors.length || boundUnits(clause, m[0]).length) nums.push(m[0]);
@@ -1318,6 +1361,12 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
             if (writtenGpu) part = normalizeGpuCounts(part);
             const lower = part.toLowerCase();
             if (!hasNumericToken(lower, lower, num)) return false;
+            if (
+              namedRow &&
+              units.includes('bleu') &&
+              !lower.replace(/\s+/g, ' ').includes(namedRow[0].toLowerCase().replace(/\s+/g, ' '))
+            )
+              return false;
             if (units.length) {
               const actual = boundUnits(part, num);
               if (!units.every((unit) => actual.includes(unit))) return false;
@@ -1371,7 +1420,7 @@ export function verifyClaimAgainstSources(
   // omit an exact question echo in a closed denial, never a free-form claim.
   const prose = opts?.question
     ? trimmedAnswer.replace(
-        /(?:无法核实|不能确认)\s*(\d+)\s*(?:这一|这个|该)数值(?=\s*(?:[。！；\n]|$))|(?:没有证据显示使用了?|无证据表明使用了?|(?:无法|不能|未能)(?:确认|核实|证实)(?:使用了?)?|没有出现(?=[^。；\n]{1,30}的说法)|未提及(?=[^。；\n]{1,30}的说法))\s*(\d+)\s*(?:块|台|个|张)?\s*([GT]PUs?)\s*(?:的说法)?(?=\s*(?:[。，；\n]|$))/gi,
+        /(?:无法核实|不能确认)\s*(\d+)\s*(?:这一|这个|该)数值(?=\s*(?:[。！；\n]|$))|(?:没有证据显示使用了?|没有证据支持(?=[^。；\n]{1,30}的说法)|无证据表明使用了?|(?:无法|不能|未能)(?:确认|核实|证实)(?:使用了?)?|没有出现(?=[^。；\n]{1,30}的说法)|未提及(?=[^。；\n]{1,30}的说法))\s*(\d+)\s*(?:块|台|个|张)?\s*([GT]PUs?)\s*(?:的说法)?(?=\s*(?:[。，；\n]|$))/gi,
         (
           phrase,
           number: string | undefined,

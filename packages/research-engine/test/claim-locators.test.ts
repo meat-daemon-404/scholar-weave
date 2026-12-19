@@ -124,8 +124,47 @@ it('checks single-digit dimensions independently and against the right cited pas
   expect(review('Transformer 编码器层数 = 6 [E1]。Transformer 注意力头数 = 8 [E2]。')).toEqual([]);
   for (const text of [
     'Transformer 编码器层数 = 8 [E1]',
+    'Transformer 编码器注意力头数 = 6 [E2]',
     'Transformer 注意力头数 = 6 [E2]',
     'Transformer 编码器层数 = 6 [E2]',
   ])
     expect(review(text)?.length, text).toBeGreaterThan(0);
+});
+
+it('recognizes a denied device count only for the exact premise being challenged', () => {
+  const review = (text: string) =>
+    verifyClaimAgainstSources(
+      text + '；训练使用 8 NVIDIA P100 GPUs [E1]。',
+      [paper(7, 'We trained our models on one machine with 8 NVIDIA P100 GPUs.')],
+      {
+        evidenceIds: [1],
+        question: '训练用了 512 块 TPU 吗？请核对 GPU 型号和设备数量，有引文才回答。',
+      },
+    );
+  const correct = review('没有证据支持 512 块 TPU 的说法');
+  expect(correct.issues).toEqual([]);
+  expect(correct.verifiedNumbers).not.toContain('512');
+  for (const claim of [
+    '没有证据支持 512 块 GPU 的说法',
+    '没有证据支持 256 块 TPU 的说法',
+    '有证据支持 512 块 TPU 的说法',
+    '没有证据支持 512 块 TPU 的说法有误',
+  ])
+    expect(review(claim).issues?.length, claim).toBeGreaterThan(0);
+});
+it('audits a WMT reading with both a section name and a translation direction', () => {
+  const review = (text: string) =>
+    verifyClaimAgainstSources(
+      text + ' [E1]',
+      [
+        paper(
+          9,
+          '6.1 Machine Translation\nWMT 2014 English-to-French … our big model achieves a BLEU score of 41.0',
+        ),
+      ],
+      { evidenceIds: [1] },
+    );
+  const line = '- 正文 6.1 Machine Translation（WMT 2014 English-to-French）：BLEU = 41.0';
+  expect(review(line).issues).toEqual([]);
+  expect(review(line.replace('41.0', '41.9')).issues?.length).toBeGreaterThan(0);
 });

@@ -70,7 +70,7 @@ export function checkScientificBinding(line: string, sources: string[]) {
   // Single-digit counts are meaningful here even without a physical unit.
   // Do not let the encoder count and attention-head count trade places.
   const dimension = statement.match(
-    /^[-•]?\s*(?:Transformer\s*(?:[（(]?base[）)]?)?\s*[:：]?\s*)?(编码器层数|(?:自)?注意力头数)\s*([Nh])?\s*(?:为|=|[:：])\s*(\d{1,3})\s*(?:层|个)?\s*[。.]?$/i,
+    /^[-•]?\s*(?:Transformer\s*(?:[（(]?base[）)]?)?\s*[:：]?\s*)?(编码器层数|(?:编码器)?(?:自)?注意力头数)\s*([Nh])?\s*(?:为|=|[:：])\s*(\d{1,3})\s*(?:层|个)?\s*[。.]?$/i,
   );
   if (dimension) {
     const field = dimension[1]!.endsWith('层数') ? '编码器层数' : '注意力头数';
@@ -83,7 +83,7 @@ export function checkScientificBinding(line: string, sources: string[]) {
     return { match, values: [value], atomic: false };
   }
   const config = statement.match(
-    /^[-•]?\s*([A-Za-z][\w-]{1,32})[ _-]+(BASE|LARGE)\s*[:：]?\s*(编码器层数|层数|(?:自)?注意力头数)\s*([LA])?\s*(?:为|=|[:：])\s*(\d{1,3})\s*[。.]?$/i,
+    /^[-•]?\s*([A-Za-z][\w-]{1,32})[ _-]+(BASE|LARGE)\s*[:：]?\s*(编码器层数|层数|(?:编码器)?(?:自)?注意力头数)\s*([LA])?\s*(?:为|=|[:：])\s*(\d{1,3})\s*[。.]?$/i,
   );
   if (config) {
     const model = (config[1] + ' ' + config[2]).toLowerCase();

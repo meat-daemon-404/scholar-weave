@@ -3,6 +3,7 @@ import { searchWithCoverage } from '../src/lib/evidence-search';
 import { extractPremiseClaims, verifyClaimAgainstSources } from '@scholarweave/research-engine';
 import {
   checkForQuestion,
+  completeTableHit,
   directReadout,
   comparisonEvidence,
   focusedAnswer,
@@ -433,4 +434,35 @@ it('keeps unstructured comparisons balanced even when the global ranking is domi
     new Set(['one', 'two']),
   );
   expect(result.hits.slice(0, 4).filter((h) => h.chunk.paperId === 'two')).toHaveLength(2);
+});
+
+it('recovers only adjacent rows on the same original page and validates their bilingual order', () => {
+  const start =
+    'Table 5: Model results\nBLEU Training Cost (FLOPs)\nModel\nEN-FR EN-DE EN-FR EN-DE\nOther [5] 24.6 33.2 2.3 · 10 19';
+  const table =
+    start + '\nVega (base model) 33.1 21.0 1.3 · 10 19\nVega (big) 35.7 23.9 1.4 · 10 19';
+  const h = hit('p', 'p1', start);
+  const extend = (text: string) =>
+    completeTableHit(h, {
+      id: 'p',
+      hasBinary: true,
+      pages: [
+        { num: 1, text },
+        { num: 2, text: 'Next 39.9 11.4' },
+      ],
+    } as WorkspacePaper);
+  const full = extend(table + '\nResults and Discussion\nOrion 19.5 20.0');
+  expect(full.chunk.text).toBe(table);
+  expect(extend(start)).toBe(h);
+  expect(extend(table + '\n' + table)).toBe(h);
+  const verify = (score: string, src = full) =>
+    verifyClaimAgainstSources('表 5 Vega (big) 英译法 BLEU = ' + score + ' [E1]', [src], {
+      evidenceIds: [1],
+    });
+  expect(verify('35.7').issues).toEqual([]);
+  for (const n of ['23.9', '33.2', '33.1', '1.4'])
+    expect(verify(n).issues?.length, n).toBeGreaterThan(0);
+  expect(
+    verify('35.7', hit('p', 'p2', table.replace('EN-FR EN-DE', 'EN-DE EN-FR'))).issues?.length,
+  ).toBeGreaterThan(0);
 });

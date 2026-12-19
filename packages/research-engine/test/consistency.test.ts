@@ -228,3 +228,12 @@ it('aligns complete compact rows in header order and rejects missing slots', () 
   expect(scan('Accuracy (%) Accuracy (%)', 'Vega 84.6 90.1')).toEqual([]);
   expect(scan('Accuracy (%) Recall (%)', 'Vega 90.1')).toEqual([]);
 });
+
+it('keeps the evaluation split independent of the training sample budget', () => {
+  const trial = (n: string, split: string, v: string) =>
+    'With ' + n + ' training samples, Model Audio achieved a ' + split + ' accuracy of ' + v + '%.';
+  const first = trial('5,000', 'test', '87.4');
+  expect(compare(first, trial('5,000', 'test', '90.2')).some((g) => g.differs)).toBe(true);
+  expect(compare(first, trial('8,000', 'test', '90.2')).some((g) => g.differs)).toBe(false);
+  expect(compare(first, trial('5,000', 'validation', '90.2')).some((g) => g.differs)).toBe(false);
+});

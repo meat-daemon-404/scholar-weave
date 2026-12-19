@@ -103,6 +103,35 @@ export function asksForSections(q: string) {
   );
 }
 
+// An indexed passage can end midway through a table. Recover contiguous
+// rows from its unique original location, including previously indexed PDFs.
+export function completeTableHit(hit: RagSearchHit, paper: WorkspacePaper) {
+  const c = hit.chunk;
+  if (
+    !paper.hasBinary ||
+    c.paperId !== paper.id ||
+    c.pageStart !== c.pageEnd ||
+    !/^(?:Table|表)\s*\d+\s*[:：.]/im.test(c.text)
+  )
+    return hit;
+  const page = paper.pages?.find((p) => p.num === c.pageStart);
+  if (!page || page.ocrStatus) return hit;
+  const start = page.text.indexOf(c.text);
+  if (start < 0 || start !== page.text.lastIndexOf(c.text)) return hit;
+  const tail = page.text.slice(start + c.text.length);
+  let text = c.text;
+  for (const match of tail.matchAll(/\r?\n([^\r\n]+)/g)) {
+    if (
+      match.index !== text.length - c.text.length ||
+      text.length + match[0].length > 1150 ||
+      !/^[\p{L}][^。:：]{0,72}\s\d+(?:\.\d+)?%?(?:\s+[-+·\d.%±]+)*\s*$/u.test(match[1]!)
+    )
+      break;
+    text += match[0];
+  }
+  return text === c.text ? hit : { ...hit, chunk: { ...c, text } };
+}
+
 function readingHit(
   id: string,
   page: number,

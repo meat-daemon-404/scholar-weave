@@ -683,6 +683,8 @@ describe('managed DeepSeek latency', () => {
     expect(fake).toHaveBeenCalledTimes(1);
     expect(prompt.tools).toBeUndefined();
     expect(prompt.messages[0].content).toContain('bidirectional Transformer');
+    expect(prompt.messages[0].content).toContain('第2段：b → [E2]');
+    expect(prompt.messages[0].content).toContain('共2段');
     expect(prompt.messages[0].content).not.toContain('Hidden encoder');
     expect(prompt.messages[0].content.match(/stacked encoder/g)).toHaveLength(1);
     expect(answer).toContain('"ids":[3]');

@@ -26,6 +26,11 @@ export function tableAxis(label: string) {
   return { kind: 'other', value: label.toLowerCase() };
 }
 
+// A counted training population describes the input budget, not the
+// evaluation split. Keep the original text for the size comparison.
+function evaluationText(text: string) {
+  return text.replace(/\b\d+(?:,\d{3})*\s+(?:labelled |labeled )?training samples\b/gi, ' ');
+}
 const splitRule =
   /\b(?:train(?:ing)?|validation|dev|test(?:ing)?)\b(?=[ -]+(?:set|data|split|accuracy|precision|recall|macro|micro|F1|AUC|sample|queries|cohort))|训练集|测试集|验证集|(?:测试|训练|验证)(?=准确率|精确率|召回率|F1|误差率)/i;
 // Papers often omit "set" after a benchmark name. Require a proper name
@@ -357,8 +362,10 @@ export function conditions(text: string) {
     /\b(?:control|intervention|treatment|placebo|experimental|adult|child|pediatric)\s+(?:group|cohort|arm|participants?)\b|对照组|实验组|干预组|成人组|儿童组/i,
   );
   capture('年份', /(?:\b(?:in|during|for|year)\s+|于)((?:19|20)\d{2})\b/i);
-  capture('数据划分', splitRule);
-  const abbreviated = !fields['数据划分'] && text.match(shortSplit);
+  const evaluated = evaluationText(text);
+  const explicitSplit = evaluated.match(splitRule);
+  if (explicitSplit) fields['数据划分'] = explicitSplit[0]!;
+  const abbreviated = !fields['数据划分'] && evaluated.match(shortSplit);
   const split = fields['数据划分'] || (abbreviated && abbreviated[2]);
   const name = abbreviated ? abbreviated[1]?.toLowerCase() : split && splitName(text);
   if (name) fields['评测集'] = name;
@@ -383,8 +390,9 @@ function unresolved(
   modelNamed: boolean,
   datasetNamed: boolean,
 ) {
-  const multiple = (rule: RegExp) =>
-    new Set(Array.from(text.matchAll(new RegExp(rule, 'gi')), (m) => m[0].toLowerCase())).size > 1;
+  const multiple = (rule: RegExp, context = text) =>
+    new Set(Array.from(context.matchAll(new RegExp(rule, 'gi')), (m) => m[0].toLowerCase())).size >
+    1;
   for (const key of Object.keys(cohortFacets))
     if (!selected[key] && facetValues(text, key).length > 1) return key;
   if (!selected['设备'] && multiple(device)) return '设备';
@@ -392,7 +400,7 @@ function unresolved(
   if (!selected['地区'] && multiple(regionRule)) return '地区';
   if (
     !selected['数据划分'] &&
-    (multiple(splitRule) ||
+    (multiple(splitRule, evaluationText(text)) ||
       /\b(?:training|train|validation|dev|test) and (?:training|train|validation|dev|test) (?:sets?|splits?)\b/i.test(
         text,
       ))
