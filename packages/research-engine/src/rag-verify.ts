@@ -975,6 +975,29 @@ function manuscriptMatches(chunk: HierarchicalChunk, id: string) {
   return (/v\d+$/i.test(id) ? source : source.replace(/v\d+$/i, '')) === id.toLowerCase();
 }
 
+// Compare written single-digit counts only inside explicit GPU phrases.
+// Keep the original spans intact for quote matching and other measurements.
+const gpuDigits = 'zero one two three four five six seven eight nine'.split(' ');
+function normalizeGpuCounts(part: string) {
+  return part.replace(
+    /\b(on|with|using|used|uses)\s+(one|two|three|four|five|six|seven|eight|nine)(?=\s+(?:NVIDIA\s+)?(?:[a-z]+\d+[a-z0-9-]*\s+)?GPUs?\b)/gi,
+    (phrase, lead: string, count: string, offset: number) => {
+      const prefix =
+        part
+          .slice(0, offset)
+          .split(/[.;!?]/)
+          .pop() ?? '';
+      if (
+        /\b(?:not|never|no|without|neither|instead of|rather than|didn't|couldn't|wasn't|weren't)\b/i.test(
+          prefix,
+        )
+      )
+        return phrase;
+      return lead + ' ' + gpuDigits.indexOf(count.toLowerCase());
+    },
+  );
+}
+
 function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: number[]) {
   const unsupported = new Set<string>();
   const badRefs = new Set<string>();
@@ -1234,9 +1257,12 @@ function checkBoundFacts(text: string, hits: RagSearchHit[], evidenceIds?: numbe
           }
           if (version && /v\d+\b/i.test(id) && !new RegExp('v' + version + '\\b', 'i').test(id))
             return false;
-          if (!hasNumericToken(src, src, num)) return false;
+          const writtenGpu =
+            units.includes('gpu') && /^[1-9]$/.test(num) && src.includes(gpuDigits[Number(num)]!);
+          if (!writtenGpu && !hasNumericToken(src, src, num)) return false;
           if (!anchors.length && !units.length && !bindTask) return true;
           return clauses[i]?.some(({ part, pairs: actualPairs }) => {
+            if (writtenGpu) part = normalizeGpuCounts(part);
             const lower = part.toLowerCase();
             if (!hasNumericToken(lower, lower, num)) return false;
             if (units.length) {

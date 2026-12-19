@@ -450,3 +450,25 @@ it('separates lack of evidence from the assertion that hardware was not used', (
   expect(audit('未使用 512 块 TPU。').unverifiedNumbers).toContain('512');
   expect(audit('无法确认 256 块 TPU 的说法。').unverifiedNumbers).toContain('256');
 });
+
+it('reads written GPU counts in the cited passage without inventing a model or a partial count', () => {
+  const check = (source: string, reading = '8 块 GPU') =>
+    verifyClaimAgainstSources(
+      'Transformer 使用 ' + reading + ' [E2]。',
+      [transformer, hit('abstract', source)],
+      { evidenceIds: [1, 2] },
+    );
+  const original = 'Our model finished training for 3.5 days on eight GPUs.';
+  expect(check(original).unverifiedNumbers).toEqual([]);
+  expect(check('We trained with four P100 GPUs.', '4 块 P100 GPU').unverifiedNumbers).toEqual([]);
+  for (const other of [
+    'We trained on twenty eight GPUs.',
+    'We trained on twenty-eight GPUs.',
+    'We trained for eight hours on two GPUs.',
+    'We trained on eight CPUs.',
+    'We did not train on eight GPUs.',
+  ])
+    expect(check(other).unverifiedNumbers).toContain('8');
+  expect(check(original, '8 块 P100 GPU').unverifiedNumbers).toContain('8');
+  expect(check(original, '4 块 GPU').unverifiedNumbers).toContain('4');
+});
