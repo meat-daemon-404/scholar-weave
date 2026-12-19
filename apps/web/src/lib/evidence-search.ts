@@ -1,4 +1,4 @@
-import type { RagSearchHit } from '@scholarweave/research-engine';
+import { architectureValues, type RagSearchHit } from '@scholarweave/research-engine';
 
 type Search = (q: string, k: number, id?: string) => RagSearchHit[];
 
@@ -103,6 +103,18 @@ function identityRank(hit: RagSearchHit) {
   );
 }
 const followUps = [
+  {
+    label: '编码器层数',
+    ask: /编码器(?:的)?(?:层数|深度|有几层|有多少层)|层数|encoder (?:layers?|depth)|how many (?:encoder )?layers/i,
+    query: 'encoder stack identical layers depth Transformer blocks 编码器 层数',
+    matches: /\blayers?\b|编码器/i,
+  },
+  {
+    label: '注意力头数',
+    ask: /注意力头|多头数|几(?:个)?头|多少(?:个)?头|attention heads?|\bheads?\b/i,
+    query: 'heads parallel attention self-attention number hidden size 注意力头',
+    matches: /heads?|注意力头/i,
+  },
   { ...modelIdentity, label: '模型名称' },
   { ...objective, label: '训练目标' },
   {
@@ -184,6 +196,7 @@ export interface EvidenceRetrieval {
   goals?: { rows: GoalEvidence[]; summary: string };
 }
 type Mention = {
+  settings?: ReturnType<typeof architectureValues>;
   equipment?: { name: string; devices: string; chips: string; snippet: string }[];
   snippet: string;
   caveat: '' | '缺报线索' | '未达线索';
@@ -258,6 +271,12 @@ function equipmentLineScore(s: string) {
   );
 }
 function metricMention(text: string, rule: (typeof followUps)[number], bleu: boolean) {
+  if (rule.label === '编码器层数' || rule.label === '注意力头数') {
+    const settings = architectureValues(text).filter((f) => f.field === rule.label);
+    return settings[0]
+      ? { snippet: settings[0].snippet, settings, caveat: '' as const }
+      : undefined;
+  }
   if (rule.label === '训练设备') {
     const compact = text.replace(/\s*\n\s*/g, ' ');
     const lines = compact.split(/(?<=[。!?])|(?<=\.)\s+(?=[A-Z\d])/);
@@ -354,7 +373,9 @@ function planEvidence(
     calls++;
     byGoal[g]!++;
     byPaper[p]!++;
-    for (const h of search(goal.query, goal.label === '训练设备' ? 32 : 8, id)) take(h, id, g);
+    const architecture = goal.label === '编码器层数' || goal.label === '注意力头数';
+    for (const h of search(goal.query, architecture || goal.label === '训练设备' ? 32 : 8, id))
+      take(h, id, g);
   }
   const remaining = [...pool.values()];
   if (tasks.some((g) => g.label === '训练设备')) {
@@ -457,7 +478,7 @@ export function searchWithCoverage(
   const bleu = /\bBLEU\b/i.test(query);
   if (bleu && !goals.some((g) => isDirection(g.label)))
     goals.push({ label: 'BLEU', ask: /\bBLEU\b/i, query: 'BLEU score', matches: /\bBLEU\b/i });
-  if (goals.length > 1 || goals[0]?.label === '训练设备')
+  if (goals.length > 1 || ['训练设备', '编码器层数', '注意力头数'].includes(goals[0]?.label ?? ''))
     return planEvidence(initial, ids, goals, search, compare, bleu);
   const intent = goals[0];
   const metric =
@@ -588,17 +609,20 @@ export function searchWithCoverage(
   if (compare) {
     const covered = new Set([...front, ...initial.slice(0, 5)].map((h) => h.chunk.paperId));
     for (const id of ids.slice(0, 12)) {
-      if (covered.has(id)) continue;
-      const hit = initial.find((h) => h.chunk.paperId === id) ?? search(query, 1, id)[0];
-      if (hit && hit.chunk.paperId === id) {
-        index.set(chunkKey(hit), hit);
-        covered.add(id);
+      const count = initial.filter((h) => h.chunk.paperId === id).length;
+      if (covered.has(id) && count >= 3) continue;
+      for (const h of search(query, 5, id)) {
+        if (h.chunk.paperId === id) index.set(chunkKey(h), h);
       }
     }
     const best = new Map<string, RagSearchHit>();
     for (const hit of [...front, ...index.values()])
       if (!best.has(hit.chunk.paperId)) best.set(hit.chunk.paperId, hit);
-    front.push(...best.values());
+    const groups = [...best.keys()].map((id) =>
+      [...index.values()].filter((h) => h.chunk.paperId === id),
+    );
+    for (let rank = 0; rank < 5; rank++)
+      for (const group of groups) if (group[rank]) front.push(group[rank]!);
     const n = Math.min(5, best.size);
     trace.push(
       '首批证据覆盖 ' +

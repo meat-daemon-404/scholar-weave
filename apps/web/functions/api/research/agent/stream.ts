@@ -905,11 +905,11 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
       reqSignal?.removeEventListener('abort', onClientAbort);
     };
 
-    const resetIdleTimer = () => {
+    const resetIdleTimer = (delay = IDLE_TIMEOUT_MS) => {
       if (idleTimer !== undefined) clearTimeout(idleTimer);
       idleTimer = setTimeout(() => {
         streamAbort.abort('idle_timeout');
-      }, IDLE_TIMEOUT_MS);
+      }, delay);
     };
 
     const sse = new ReadableStream<Uint8Array>({
@@ -934,7 +934,13 @@ export async function onRequestPost(context: EdgeFunctionContext): Promise<Respo
           controller.close();
         };
 
-        resetIdleTimer();
+        // HTTP headers are not model progress. Use the remaining first-token
+        // budget once, then revert to the short inactivity limit after output.
+        resetIdleTimer(
+          managedEvidence
+            ? Math.max(IDLE_TIMEOUT_MS, EVIDENCE_OPEN_MS - headerMs)
+            : IDLE_TIMEOUT_MS,
+        );
         keepaliveTimer = setInterval(() => {
           if (!closed && !cancelled) {
             try {

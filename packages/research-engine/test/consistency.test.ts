@@ -190,3 +190,41 @@ describe('within-document measurement review', () => {
     expect(report.groups.some((g) => g.differs)).toBe(false);
   });
 });
+
+it('separates training sample counts and does not compare non-results', () => {
+  const base = 'Model Vega achieved a test accuracy of 93.6%.';
+  for (const other of [
+    'Model Vega did not achieve a test accuracy of 90.1%.',
+    'We set a target test accuracy of 90.1% for Model Vega.',
+    'Model Vega achieved a test accuracy of at least 90.1%.',
+  ]) {
+    expect(
+      compare(base, other).some((g) => g.differs),
+      other,
+    ).toBe(false);
+  }
+  const train = (n: number, score: string) =>
+    'With ' + n + ' training examples, ' + base.replace('93.6', score);
+  expect(compare(train(10, '93.6'), train(100, '90.1')).some((g) => g.differs)).toBe(false);
+  expect(compare(train(10, '93.6'), train(10, '90.1')).some((g) => g.differs)).toBe(true);
+});
+
+it('aligns complete compact rows in header order and rejects missing slots', () => {
+  const first = page(1, 'Abstract\nModel Vega achieved a test accuracy of 93.6%.');
+  const scan = (header: string, row: string) => {
+    const tableRows = [row.split(' '), ['Orion', '80.2', '74.2']];
+    return scanConsistency([
+      first,
+      page(
+        2,
+        'Table 1: Results on the test set.\nModel ' + header + '\n' + row + '\nOrion 80.2 74.2',
+        { tableRows },
+      ),
+    ]).groups.filter((g) => g.records.length > 1);
+  };
+  const valid = scan('Recall (%) Accuracy (%)', 'Vega 84.6 90.1');
+  expect(valid[0]?.records.map((r) => r.value)).toEqual(['93.6', '90.1']);
+  expect(valid[0]?.differs).toBe(true);
+  expect(scan('Accuracy (%) Accuracy (%)', 'Vega 84.6 90.1')).toEqual([]);
+  expect(scan('Accuracy (%) Recall (%)', 'Vega 90.1')).toEqual([]);
+});

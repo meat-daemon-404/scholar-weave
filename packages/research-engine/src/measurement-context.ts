@@ -187,6 +187,17 @@ export function conditions(text: string) {
     /(?:第\s*)?(\d{1,2}(?:\.\d+)?)\s*(?:百分位|(?:st|nd|rd|th) percentile)/i,
   );
   if (percentile) fields['统计口径'] = 'p' + percentile[1];
+  const trainingSizes = new Set(
+    Array.from(
+      text.matchAll(
+        /(?:\b(\d+(?:,\d{3})*)\s+(?:(?:labelled|labeled)\s+)?training (?:examples|samples|instances)\b|(\d+(?:,\d{3})*)\s*(?:个|条|份)?训练样本)/gi,
+      ),
+      (m) => (m[1] ?? m[2]!).replaceAll(',', ''),
+    ),
+  );
+  if (trainingSizes.size)
+    fields['训练样本数'] =
+      trainingSizes.size === 1 ? [...trainingSizes][0]! : '多组 · ' + [...trainingSizes].join('/');
   capture('聚合方式', aggregationRule);
   // An unqualified AUC carries no evidence of the curve family.
   if (/\b(?:ROC[- ]?AUC|AUC[- ]?ROC|AUROC)\b/i.test(text)) fields['曲线类型'] = 'ROC';
@@ -506,6 +517,7 @@ export function claimContext(
     '分词方式',
     '后处理',
     '训练轮数',
+    '训练样本数',
     '计算精度',
     '分辨率',
     '温度',

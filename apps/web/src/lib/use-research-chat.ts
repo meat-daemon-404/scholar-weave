@@ -378,7 +378,7 @@ export function useResearchChat() {
 
       // The gateway has connected. Give the body its own idle deadline,
       // without allowing heartbeats to keep the draft alive.
-      network.progress();
+      network.connected();
       for await (const parsed of agentFrames(resp.body, network.signal)) {
         network.signal.throwIfAborted();
         if (parsed.error) {
@@ -702,7 +702,7 @@ export function useResearchChat() {
         ? ragHits.map((h) => h.chunk)
         : retrieval.targeted
           ? candidates.map((h) => h.chunk)
-          : selectEvidence(ragHits, candidates);
+          : selectEvidence(ragHits, candidates, comparison);
     const evidence = evidenceChunks.map((c) => ({
       paperId: c.paperId,
       arxivId: papers.find((p) => p.id === c.paperId)?.arxivId,
@@ -864,12 +864,23 @@ export function useResearchChat() {
             .join('\n')}\n</immune_memory>`
         : '<immune_memory>（本轮无高危历史错因）</immune_memory>';
 
+    // Use stable request-local aliases only on the wire. Keep every local
+    // citation, digest, archived selection and raw PDF string untouched.
+    const aliases = new Map(
+      selectedIds.map((id, i) => {
+        let suffix = '';
+        for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26))
+          suffix = String.fromCharCode(65 + ((n - 1) % 26)) + suffix;
+        return [id, id.startsWith('upload-') ? 'Paper-' + suffix : id];
+      }),
+    );
+    const wireId = (id: string) => aliases.get(id) ?? id;
     const evidenceBlock =
       ragHits.length > 0
         ? ragHits
             .map(
               (h, i) =>
-                `[E${i + 1} · ${h.chunk.paperId} · ${evidence[i]?.original ? 'P.' : '示例或摘要片段 #'}${h.chunk.pageStart} · ${h.chunk.section}]\n${evidence[i]?.text}`,
+                `[E${i + 1} · ${wireId(h.chunk.paperId)} · ${evidence[i]?.original ? 'P.' : '示例或摘要片段 #'}${h.chunk.pageStart} · ${h.chunk.section}]\n${evidence[i]?.text}`,
             )
             .join('\n\n')
         : '（已勾选的本地文献中无直接匹配片段；请结合严谨学术知识或调用 search_arxiv_live 实时检索作答，切勿编造具体页码或虚假数值。）';
@@ -913,11 +924,15 @@ export function useResearchChat() {
         ? '三条均为同一 v7 论文的人工转录节选，非 PDF 原件。按摘要、表 2、正文逐一列出英译法读数和证据号。表头 EN-FR 对应最后一列。摘要型号是推定，不能据此直接判错。'
         : '',
       focus?.group
-        ? '同一份 PDF 的不同位置不是不同版本。只回答所问对象。按每条证据的章节和原句逐项引用，不输出文件 ID。不复述提问中的错误数字。'
+        ? '同一份 PDF 的不同位置不是不同版本。每行只写位置、原始读数、单位与 [E编号]。位置写摘要、表号或正文，不附加章节编号。仅列读数，不判断谁写错。不得补入推定的型号或复述提问中的错误数字。'
         : '',
       '只回答问题要求的字段，不写额外背景、脚注或文献编号。纠正错误前提时直接写正确读数，不复述错误数字。参数按符号 = 数值 [E编号] 逐行输出。Cloud TPU 数量与 TPU chips 总数必须分别标明，不能互换。每句只写一项有直接原文支持的结论并紧接引用，勿输出模板或无关数字。不同翻译方向是不同任务。不要把工具结果或示例片段编号当成原页。',
       /β|epsilon|Adam|优化器/i.test(question)
         ? '参数出处直接在各行末尾用 [E编号] 标明。不附参考文献作者、出版年份、论文题名或额外段落。'
+        : '',
+      'Paper- 开头的文献代号只用于调用工具，不输出代号、文件名或 UUID。使用原文中的模型名和对应的 [E编号]。',
+      work.some((w) => w.name === '编码器层数' || w.name === '注意力头数')
+        ? '每个型号的每个字段各写一行，格式为「型号 编码器层数 = 数值 [E编号]」或「型号 注意力头数 = 数值 [E编号]」。配置中 L 表示层数，A 表示头数，H 是隐藏维度。区分编码器与解码器。仅引用本篇直接描述本模型的段落，缺项明示，不推算，不反问。'
         : '',
       work.some((w) => w.name === '训练设备')
         ? '按模型逐行列出设备数量和芯片总数，例如「模型名 使用 数量 台 Cloud TPUs（共 数量 个 TPU chips）[E编号]」。保留原单位，未提及的字段省略。若需原文，另起一行用原句：“…” [E编号] 引用。'
@@ -1074,7 +1089,7 @@ export function useResearchChat() {
         trimmed,
         exactSystemPrompt,
         fallbackText,
-        evidence,
+        evidence.map((ev) => ({ ...ev, paperId: wireId(ev.paperId) })),
         controller.signal,
         restricted ||
           !!focus ||
@@ -1103,7 +1118,7 @@ export function useResearchChat() {
           /文献检索工具|检索(?:所选|已选|选中)文献|search_selected_papers|compare_papers/i.test(
             question,
           )
-          ? selectedIds
+          ? selectedIds.map(wireId)
           : undefined,
         {
           onRoute: (modelUsed, fallbackFrom) =>

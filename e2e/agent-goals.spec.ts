@@ -136,3 +136,23 @@ test('a shared evidence number opens the right device sentence for each model', 
   expect(calls).toHaveLength(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+test('opens each architecture setting at its source and keeps upload identifiers out of the model input', async ({
+  page,
+}) => {
+  const calls = await setup(page, [
+    'BERT BASE (L=12, H=768, A=12) and BERT LARGE (L=24, H=1024, A=16).',
+  ]);
+  const box = page.getByLabel('输入科研目标或问题');
+  await box.fill('BERT 的编码器层数和注意力头数各是多少？');
+  await box.press('Enter');
+  const card = page.locator('.sw-findings').last();
+  const item = card.getByRole('button', { name: /bert large编码器层数/i });
+  await expect(item).toContainText('24');
+  await expect(card.getByRole('button', { name: /bert large注意力头数/i })).toContainText('16');
+  await expect.poll(() => calls.length).toBe(1);
+  expect(calls[0]!.systemPrompt).not.toContain('upload-');
+  expect(JSON.stringify(calls[0]!.evidence)).not.toContain('upload-');
+  await item.click();
+  await expect(page.locator('[aria-current=location]').first()).toContainText('L=24');
+});

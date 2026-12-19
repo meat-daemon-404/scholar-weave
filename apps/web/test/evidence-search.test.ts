@@ -386,3 +386,43 @@ it('keeps the literal score sentence but retains context for training questions 
     'We trained only on test labels. ' + score,
   );
 });
+
+it('fills architecture gaps by paper and field, without using decoder counts for an encoder', () => {
+  const unrelated = hit('other', 'z', 'Our encoder uses 12 layers and 16 attention heads.');
+  const model = hit(
+    'a',
+    'A',
+    'Model BASE (L=12, H=768, A=12) and Model LARGE (L=24, H=1024, A=16).',
+  );
+  const layers = hit('b', 'l', 'The encoder is composed of a stack of N = 7 identical layers.');
+  const heads = hit('b', 'h', 'We employ h = 9 parallel attention layers, or heads.');
+  const search = vi.fn((_q: string, _n: number, id?: string) =>
+    id === 'b'
+      ? [unrelated, layers, heads]
+      : [model, hit('b', 'bad', 'The decoder is composed of a stack of N = 6 identical layers.')],
+  );
+  const plan = searchWithCoverage(
+    '比较两篇的编码器层数和注意力头数，区分 Base 和 Large。',
+    ['a', 'b'],
+    search,
+  );
+  expect(plan.goals?.rows.map((r) => [r.name, r.missing])).toEqual([
+    ['编码器层数', 0],
+    ['注意力头数', 0],
+  ]);
+  expect(plan.hits.map((h) => h.chunk.id).sort()).toEqual(['A', 'h', 'l']);
+  const missing = searchWithCoverage('两篇论文各有多少个注意力头？', ['a', 'b'], () => [model]);
+  expect(missing.goals?.rows[0]?.missingIds).toEqual(['b']);
+});
+
+it('keeps unstructured comparisons balanced even when the global ranking is dominated by one paper', () => {
+  const group = (id: string) =>
+    Array.from({ length: 16 }, (_, i) => hit(id, id + i, 'inference pipeline'));
+  const result = searchWithCoverage('对比两篇的推断流程', ['one', 'two'], (_q, n, id) =>
+    group(id ?? 'one').slice(0, n),
+  );
+  expect(new Set(result.hits.slice(0, 4).map((h) => h.chunk.paperId))).toEqual(
+    new Set(['one', 'two']),
+  );
+  expect(result.hits.slice(0, 4).filter((h) => h.chunk.paperId === 'two')).toHaveLength(2);
+});

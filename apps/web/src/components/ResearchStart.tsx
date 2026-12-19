@@ -271,7 +271,7 @@ export function Welcome({
                       aria-label="论文矛盾检测 · 核对三处原文"
                       onClick={() => runScan(demo)}
                     >
-                      核对 v7 三处原文 <ArrowRight size={17} />
+                      先看三处摘录 <ArrowRight size={17} />
                     </button>
                   ) : (
                     <button
@@ -396,7 +396,7 @@ export function Welcome({
                     aria-label="打开 PDF，载入 v7 原件并定位摘要"
                     title="从 arXiv 载入 v7 原件，定位第 1 页"
                   >
-                    {upload.importing && upload.original ? '载入中' : '打开 PDF'}{' '}
+                    {upload.importing && upload.original ? '载入中' : '打开原件'}{' '}
                     <ArrowUpRight size={14} />
                   </button>
                 )}

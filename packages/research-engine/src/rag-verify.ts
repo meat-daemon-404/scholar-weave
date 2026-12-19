@@ -48,9 +48,34 @@ function paperEnds(chunks: readonly HierarchicalChunk[]): number[] | null {
 
 export function createEvidenceSelector(selected: readonly HierarchicalChunk[]) {
   let ends: number[] | null | undefined;
-  return (hits: readonly RagSearchHit[], candidates: readonly RagSearchHit[]) => {
+  return (
+    hits: readonly RagSearchHit[],
+    candidates: readonly RagSearchHit[],
+    balancePapers = false,
+  ) => {
     const limit = 32;
     const evidence = new Set(hits.map((hit) => hit.chunk));
+    if (balancePapers && hits.length) {
+      // Keep E1..E5 stable. Reserve space for ranked hits before nearby
+      // context. Only expand the pages selected by the first pass.
+      const groups = new Map<string, { pages: Set<number>; extra: Set<HierarchicalChunk> }>();
+      for (const { chunk: c } of hits) {
+        if (!groups.has(c.paperId)) groups.set(c.paperId, { pages: new Set(), extra: new Set() });
+        groups.get(c.paperId)!.pages.add(c.pageStart);
+      }
+      for (const { chunk: c } of candidates) if (evidence.size < limit) evidence.add(c);
+      if (evidence.size === limit) return [...evidence];
+      for (const c of selected) {
+        const g = groups.get(c.paperId);
+        if (g && g.extra.size < limit && g.pages.has(c.pageStart) && !evidence.has(c))
+          g.extra.add(c);
+      }
+      const queues = [...groups.values()].map((g) => [...g.extra]);
+      for (let rank = 0; rank < limit && evidence.size < limit; rank++) {
+        for (const q of queues) if (q[rank] && evidence.size < limit) evidence.add(q[rank]!);
+      }
+      return [...evidence];
+    }
     if (hits.length) {
       if (ends === undefined) ends = paperEnds(selected);
       if (ends === null) {
@@ -590,39 +615,46 @@ function withoutLocators(
       (label, id: string) => replace('section', id, label),
     );
   }
-  return text
-    .replace(PAGE_REFERENCE, ' ')
-    .replace(
-      /[「《](\d{1,2}(?:\.\d{1,2}){1,3})[ \t]+(?=[A-Z][a-z]+(?:[ \t]+[A-Za-z-]+){0,8}[」》])/g,
-      (label, id: string) => replace('section', id, label),
-    )
-    .replace(
-      /(?:原文|正文|中的|见|出处[：:])\s*(\d{1,2}(?:\.\d{1,2}){1,3})\s+(?=[A-Z][a-z]+(?:[ \t]+[A-Za-z-]+){0,6}[ \t]*(?:一节|小节|节|[（(]))/g,
-      (label, id: string) => replace('section', id, label),
-    )
-    .replace(
-      /(?:\b(table|tab\.?|figure|fig\.?|section|sec\.?|chapter|ch\.?)|(表格?|图|§))\s*(\d+(?:\.\d+)*)(?!\d|\.\d|\s*(?:[%％]|块|张|台|天|小时|秒|[gt]pus?\b|ms\b|bleu\b))/gi,
-      (label, en: string, zh: string, id: string) => {
-        const name = en ?? zh;
-        const kind = /^(?:tab|表)/i.test(name)
-          ? 'table'
-          : /^(?:fig|图)/i.test(name)
-            ? 'figure'
-            : /^(?:ch)/i.test(name)
-              ? 'chapter'
-              : 'section';
-        return replace(kind, id, label);
-      },
-    )
-    .replace(
-      /(?:第\s*|(?:正文|出处[：:]?)\s*)(\d+(?:\.\d+)*)\s*([章节])/g,
-      (label, id: string, kind: string) =>
-        replace(kind === '章' ? 'chapter' : 'section', id, label),
-    )
-    .replace(
-      /\b(SQuAD|ImageNet|COCO|MNIST|GLUE|CIFAR-\d+)\s*(?:v(?:ersion)?\.?\s*)?(\d\.\d+)(?!\d|\.\d|\s*(?:[%％]|分(?!别|析|组|数|类|布)|块|张|台|天|小时|秒|[gt]pus?\b|ms\b|bleu\b|points?\b))/gi,
-      (label, name: string, id: string) => name + replace(name.toLowerCase(), id, label),
-    );
+  return (
+    text
+      .replace(PAGE_REFERENCE, ' ')
+      // A section label still has to resolve in the cited passage. Never
+      // consume a decimal followed by its measurement unit.
+      .replace(/正文\s*(\d{1,2}(?:\.\d{1,2}){1,3})(?=\s*[（(：:])/g, (label, id: string) =>
+        replace('section', id, label),
+      )
+      .replace(
+        /[「《](\d{1,2}(?:\.\d{1,2}){1,3})[ \t]+(?=[A-Z][a-z]+(?:[ \t]+[A-Za-z-]+){0,8}[」》])/g,
+        (label, id: string) => replace('section', id, label),
+      )
+      .replace(
+        /(?:原文|正文|中的|见|出处[：:])\s*(\d{1,2}(?:\.\d{1,2}){1,3})\s+(?=[A-Z][a-z]+(?:[ \t]+[A-Za-z-]+){0,6}[ \t]*(?:一节|小节|节|[（(]))/g,
+        (label, id: string) => replace('section', id, label),
+      )
+      .replace(
+        /(?:\b(table|tab\.?|figure|fig\.?|section|sec\.?|chapter|ch\.?)|(表格?|图|§))\s*(\d+(?:\.\d+)*)(?!\d|\.\d|\s*(?:[%％]|块|张|台|天|小时|秒|[gt]pus?\b|ms\b|bleu\b))/gi,
+        (label, en: string, zh: string, id: string) => {
+          const name = en ?? zh;
+          const kind = /^(?:tab|表)/i.test(name)
+            ? 'table'
+            : /^(?:fig|图)/i.test(name)
+              ? 'figure'
+              : /^(?:ch)/i.test(name)
+                ? 'chapter'
+                : 'section';
+          return replace(kind, id, label);
+        },
+      )
+      .replace(
+        /(?:第\s*|(?:正文|出处[：:]?)\s*)(\d+(?:\.\d+)*)\s*([章节])/g,
+        (label, id: string, kind: string) =>
+          replace(kind === '章' ? 'chapter' : 'section', id, label),
+      )
+      .replace(
+        /\b(SQuAD|ImageNet|COCO|MNIST|GLUE|CIFAR-\d+)\s*(?:v(?:ersion)?\.?\s*)?(\d\.\d+)(?!\d|\.\d|\s*(?:[%％]|分(?!别|析|组|数|类|布)|块|张|台|天|小时|秒|[gt]pus?\b|ms\b|bleu\b|points?\b))/gi,
+        (label, name: string, id: string) => name + replace(name.toLowerCase(), id, label),
+      )
+  );
 }
 
 export function extractSignificantNumbers(text: string): string[] {

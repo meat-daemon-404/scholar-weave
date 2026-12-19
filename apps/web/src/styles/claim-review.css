@@ -275,3 +275,26 @@
   color: var(--gold);
   font-weight: 600;
 }
+
+@media (max-width: 600px) {
+  .paper-coverage > div {
+    gap: 6px;
+  }
+  .paper-coverage button {
+    padding: 8px 10px;
+    gap: 4px;
+  }
+  .paper-coverage button > span {
+    -webkit-line-clamp: 2;
+    font-size: 14px;
+  }
+  .paper-coverage button strong {
+    font-size: 13px;
+  }
+  .research-turn .review-jump {
+    min-height: 42px;
+    width: 100%;
+    margin: 6px 0;
+    font-size: 13px;
+  }
+}

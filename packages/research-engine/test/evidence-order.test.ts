@@ -44,3 +44,24 @@ it.each(['sorted', 'unsorted', 'fragmented', 'repeated runs'])(
     }
   },
 );
+
+it('reserves cross-paper context without leaking another page or changing the leading ids', () => {
+  const pool = ['a', 'b', 'c'].flatMap((paperId) =>
+    Array.from({ length: 64 }, (_, i) => ({
+      id: paperId + i,
+      paperId,
+      chapter: '',
+      section: '',
+      pageStart: i === 1 ? 2 : 1,
+      pageEnd: 1,
+      chunkIndex: i,
+      text: 'test',
+      hasMath: false,
+    })),
+  );
+  const first = [pool[0]!, pool[64]!].map((chunk) => ({ chunk, score: 1, matchedTerms: [] }));
+  const selected = createEvidenceSelector(pool)(first, first, true);
+  expect(selected.slice(0, 2)).toEqual(first.map((h) => h.chunk));
+  expect(selected.filter((c) => c.paperId === 'b')).toHaveLength(16);
+  expect(selected.every((c) => c.pageStart === 1 && c.paperId !== 'c')).toBe(true);
+});

@@ -435,6 +435,10 @@ export function ConsistencyPanel({
     }
   }
   const backed = paper && (!check.demo || group?.records.every((o) => !!matchPoint(paper, o)));
+  const remainingOcr =
+    paper?.pages?.filter(
+      (p) => p.ocrStatus && p.ocrStatus !== 'pending' && p.ocrStatus !== 'recognized',
+    ) ?? [];
   const pendingPages = paper?.pages?.filter((p) => p.ocrStatus === 'pending').length ?? 0;
   const recognized = paper?.pages?.filter((p) => p.ocrStatus === 'recognized').length ?? 0;
   const saved =
@@ -851,6 +855,31 @@ export function ConsistencyPanel({
               </span>
             )}
           </div>
+        )}
+        {!check.demo && paper && remainingOcr.length > 0 && (
+          <details className="sw-linked-work">
+            <summary>查看 {remainingOcr.length} 页未识别原因与原件</summary>
+            {remainingOcr.map((p) => (
+              <button
+                key={p.num}
+                type="button"
+                onClick={() => {
+                  setStudioExpanded(false);
+                  openCitationInReader({ paperId: paper.id, page: p.num, snippet: '' });
+                }}
+              >
+                第 {p.num} 页 ·{' '}
+                {p.ocrStatus === 'blank'
+                  ? '正文区空白'
+                  : p.ocrStatus === 'empty'
+                    ? '未识别到文字'
+                    : p.ocrStatus === 'low-quality'
+                      ? '识别质量较低'
+                      : '识别失败，可在文献中重试'}{' '}
+                <b>核对原件 ↗</b>
+              </button>
+            ))}
+          </details>
         )}
         {!check.demo && pendingPages > 0 && (
           <p role="status" className="cons-coverage">

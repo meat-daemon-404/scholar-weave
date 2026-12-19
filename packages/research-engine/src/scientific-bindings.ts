@@ -1,3 +1,4 @@
+import { architectureValues } from './architecture-fields';
 // Compare typed values before generic number matching. Do not let another
 // field containing the same number (e.g. 16 chips vs 16 devices) satisfy it.
 type Binding = { key: string; value: string };
@@ -62,6 +63,44 @@ function hardware(text: string, phase?: 'training' | 'pretraining'): Binding[] {
   return out;
 }
 export function checkScientificBinding(line: string, sources: string[]) {
+  const statement = line
+    .replace(/\*\*/g, '')
+    .replace(/\[E\d+\]/gi, '')
+    .trim();
+  // Single-digit counts are meaningful here even without a physical unit.
+  // Do not let the encoder count and attention-head count trade places.
+  const dimension = statement.match(
+    /^[-•]?\s*(?:Transformer\s*(?:[（(]?base[）)]?)?\s*[:：]?\s*)?(编码器层数|(?:自)?注意力头数)\s*([Nh])?\s*(?:为|=|[:：])\s*(\d{1,3})\s*(?:层|个)?\s*[。.]?$/i,
+  );
+  if (dimension) {
+    const field = dimension[1]!.endsWith('层数') ? '编码器层数' : '注意力头数';
+    const value = dimension[3]!;
+    const match =
+      (!dimension[2] || dimension[2].toLowerCase() === (field === '编码器层数' ? 'n' : 'h')) &&
+      sources.some((source) =>
+        architectureValues(source).some((f) => !f.model && f.field === field && f.value === value),
+      );
+    return { match, values: [value], atomic: false };
+  }
+  const config = statement.match(
+    /^[-•]?\s*([A-Za-z][\w-]{1,32})[ _-]+(BASE|LARGE)\s*[:：]?\s*(编码器层数|层数|(?:自)?注意力头数)\s*([LA])?\s*(?:为|=|[:：])\s*(\d{1,3})\s*[。.]?$/i,
+  );
+  if (config) {
+    const model = (config[1] + ' ' + config[2]).toLowerCase();
+    const depth = config[3]!.endsWith('层数');
+    const value = config[5]!;
+    const match =
+      (!config[4] || config[4].toUpperCase() === (depth ? 'L' : 'A')) &&
+      sources.some((source) =>
+        architectureValues(source).some(
+          (f) =>
+            f.model === model &&
+            f.field === (depth ? '编码器层数' : '注意力头数') &&
+            f.value === value,
+        ),
+      );
+    return { match, values: [value], atomic: true };
+  }
   line = expandFamily(line);
   // A translated reading and its trailing verbatim quote are two checks.
   // Do not let a correct literal mask a swapped chip count in the reading.

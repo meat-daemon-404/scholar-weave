@@ -267,3 +267,44 @@
   font-weight: 600;
   gap: 4px;
 }
+
+.sw-findings button.sw-setting > span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+.sw-findings button.sw-setting > span > strong {
+  color: var(--accent);
+  font-size: 19px;
+  min-width: 2ch;
+  font-variant-numeric: tabular-nums;
+}
+.sw-setting > span > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sw-findings .sw-setting small {
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .sw-findings button.sw-setting > span {
+    gap: 5px;
+    font-size: 12px;
+  }
+  .sw-findings button.sw-setting {
+    gap: 4px;
+    min-height: 42px;
+    padding: 4px 0;
+  }
+  .sw-findings > div:has(.sw-setting) {
+    grid-template-columns: 1fr;
+    gap: 1px;
+  }
+  .sw-findings > div:has(.sw-setting) > strong {
+    color: var(--ink-2);
+    margin: 2px 0;
+  }
+}

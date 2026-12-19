@@ -94,3 +94,38 @@ describe('locators, versions and measurements', () => {
     ]);
   });
 });
+
+it('checks bare prose section references against the cited heading without dropping readings', () => {
+  expect(check('正文 4.1（开发集）为 79.8 F1 [E2]。').issues).toEqual([]);
+  expect(check('正文 4.2（开发集）为 79.8 F1 [E2]。').issues?.length).toBeGreaterThan(0);
+  expect(check('正文 4.1 BLEU [E2]。').unverifiedNumbers).toContain('4.1');
+});
+it('binds architecture values to variant and dimension even if a swapped number occurs nearby', () => {
+  const docs = [paper(3, 'BERT BASE (L=12, H=768, A=12) and BERT LARGE (L=24, H=1024, A=16).')];
+  const evalLine = (line: string) =>
+    verifyClaimAgainstSources(line + ' [E1]', docs, { evidenceIds: [1] });
+  expect(evalLine('BERT Large 编码器层数 L = 24').issues).toEqual([]);
+  expect(evalLine('BERT Large 注意力头数 A = 16').issues).toEqual([]);
+  for (const s of [
+    'BERT Base 编码器层数 L = 24',
+    'BERT Large 注意力头数 A = 12',
+    'BERT Large 编码器层数 L = 16',
+  ])
+    expect(evalLine(s).issues?.length, s).toBeGreaterThan(0);
+});
+
+it('checks single-digit dimensions independently and against the right cited passage', () => {
+  const source = [
+    paper(2, 'The encoder is composed of a stack of N = 6 identical layers.'),
+    paper(4, 'We employ h = 8 parallel attention layers, or heads.'),
+  ];
+  const review = (s: string) =>
+    verifyClaimAgainstSources(s, source, { evidenceIds: [1, 2] }).issues;
+  expect(review('Transformer 编码器层数 = 6 [E1]。Transformer 注意力头数 = 8 [E2]。')).toEqual([]);
+  for (const text of [
+    'Transformer 编码器层数 = 8 [E1]',
+    'Transformer 注意力头数 = 6 [E2]',
+    'Transformer 编码器层数 = 6 [E2]',
+  ])
+    expect(review(text)?.length, text).toBeGreaterThan(0);
+});

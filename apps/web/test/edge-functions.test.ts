@@ -624,6 +624,19 @@ describe('managed DeepSeek latency', () => {
     expect(body).not.toContain('"tool_event"');
     expect(JSON.parse(String(fake.mock.calls[0]![1].body)).tools).toHaveLength(5);
   });
+  it('does not mistake early headers for the first model token', () => {
+    vi.useFakeTimers();
+    const clock = modelDeadline(undefined, false, true, true);
+    vi.advanceTimersByTime(12000);
+    clock.connected();
+    vi.advanceTimersByTime(32000);
+    expect(clock.signal.aborted).toBe(false);
+    clock.progress();
+    vi.advanceTimersByTime(30001);
+    expect(clock.signal.aborted).toBe(true);
+    clock.dispose();
+  });
+
   it('keeps a managed evidence browser open across tool synthesis and reinstates idle protection', () => {
     vi.useFakeTimers();
     const clock = modelDeadline(undefined, false, true, true);
@@ -882,7 +895,7 @@ it('keeps a progressing answer alive past the 25s connection deadline and closes
     return ac.signal;
   });
   try {
-    const open = async () => {
+    const open = async (managed = false) => {
       let sink!: ReadableStreamDefaultController<Uint8Array>;
       let signal!: AbortSignal;
       globalThis.fetch = async (_, init) => {
@@ -898,11 +911,30 @@ it('keeps a progressing answer alive past the 25s connection deadline and closes
         );
       };
       const response = await streamPost({
-        env: { LLM_API_KEY: 'fixture', LLM_MODEL: 'test-deadline' },
+        env: managed
+          ? {
+              LLM_API_KEY: 'fixture',
+              LLM_MODEL: 'Deepseek-v4-flash',
+              LLM_BASE_URL: 'https://chatapi.weixin.qq.com/openai/v1',
+            }
+          : { LLM_API_KEY: 'fixture', LLM_MODEL: 'test-deadline' },
         request: new Request('https://example.test/api/research/agent/stream', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ goal: 'Check' }),
+          body: JSON.stringify({
+            goal: 'Check',
+            evidence: managed
+              ? [
+                  {
+                    paperId: 'paper',
+                    text: 'The model has six layers.',
+                    page: 1,
+                    section: 'Results',
+                    original: true,
+                  },
+                ]
+              : undefined,
+          }),
         }),
       });
       return { signal, sink, answer: response.text() };
@@ -922,6 +954,15 @@ it('keeps a progressing answer alive past the 25s connection deadline and closes
     live.sink.enqueue(encoder.encode('data: [DONE]\n\n'));
     live.sink.close();
     expect(await live.answer).toContain('[DONE]');
+    const delayed = await open(true);
+    await vi.advanceTimersByTimeAsync(32000);
+    expect(delayed.signal.aborted).toBe(false);
+    delayed.sink.enqueue(
+      encoder.encode('data: {"choices":[{"delta":{"content":"First token"}}]}\n\n'),
+    );
+    await vi.advanceTimersByTimeAsync(26000);
+    expect(delayed.signal.aborted).toBe(true);
+    expect(await delayed.answer).toContain('"error":"timeout"');
     const heartbeat = await open();
     for (const line of [': ping\n\n', 'data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n']) {
       await vi.advanceTimersByTimeAsync(10000);

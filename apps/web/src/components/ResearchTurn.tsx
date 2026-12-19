@@ -264,42 +264,72 @@ function EvidenceProgress({
             <strong>{row.name}</strong>
             {matches.length ? (
               <section>
-                {matches.map(({ match, source, item }) => (
-                  <button
-                    key={match.id + '-' + match.snippet}
-                    type="button"
-                    title={match.snippet}
-                    aria-label={'查看' + (item?.name ?? '') + row.name + '原句 · E' + match.id}
-                    onClick={() => open({ ...source, snippet: match.snippet })}
-                  >
-                    <span>
-                      {turn.comparison && !item && (
-                        <small>
-                          {
-                            turn.comparison.passages.find(
-                              (p) => p.source.paperId === source.paperId,
-                            )?.title
-                          }
-                        </small>
-                      )}
-                      {item ? (
-                        <>
+                {matches.flatMap(({ match, source, item }) =>
+                  (match.settings?.length ? match.settings : [undefined]).map((setting) => (
+                    <button
+                      key={
+                        match.id +
+                        '-' +
+                        match.snippet +
+                        (setting?.model ?? '') +
+                        (setting?.value ?? '')
+                      }
+                      type="button"
+                      title={setting?.snippet ?? match.snippet}
+                      aria-label={
+                        '查看' +
+                        (item?.name ?? setting?.model ?? '') +
+                        row.name +
+                        '原句 · E' +
+                        match.id +
+                        (setting ? ' · ' + setting.value + ' · ' + source.label : '')
+                      }
+                      onClick={() =>
+                        open({ ...source, snippet: setting?.snippet ?? match.snippet })
+                      }
+                      className={setting ? 'sw-setting' : undefined}
+                    >
+                      <span>
+                        {turn.comparison && !item && !setting && (
                           <small>
-                            {item.name} · {sourcePosition(source)}
+                            {
+                              turn.comparison.passages.find(
+                                (p) => p.source.paperId === source.paperId,
+                              )?.title
+                            }
                           </small>
-                          <strong>{item.devices}</strong> · {item.chips}
-                        </>
-                      ) : row.name === '训练设备' ? (
-                        <DeviceExcerpt text={match.snippet} />
-                      ) : (
-                        match.snippet
-                      )}
-                    </span>
-                    <b>
-                      {row.added?.includes(match.id) && <small>补查</small>}E{match.id} ↗
-                    </b>
-                  </button>
-                ))}
+                        )}
+                        {setting ? (
+                          <>
+                            <strong>{setting.value}</strong>
+                            <span>
+                              {setting.model?.toUpperCase() ||
+                                turn.comparison?.passages.find(
+                                  (p) => p.source.paperId === source.paperId,
+                                )?.title ||
+                                source.label}
+                            </span>
+                            <small>{sourcePosition(source)}</small>
+                          </>
+                        ) : item ? (
+                          <>
+                            <small>
+                              {item.name} · {sourcePosition(source)}
+                            </small>
+                            <strong>{item.devices}</strong> · {item.chips}
+                          </>
+                        ) : row.name === '训练设备' ? (
+                          <DeviceExcerpt text={match.snippet} />
+                        ) : (
+                          match.snippet
+                        )}
+                      </span>
+                      <b>
+                        {row.added?.includes(match.id) && <small>补查</small>}E{match.id} ↗
+                      </b>
+                    </button>
+                  )),
+                )}
                 {!!row.missing && (
                   <small>
                     {row.missing} 篇待补证 · {row.missingTitles?.join('、')}
@@ -397,6 +427,28 @@ export const ResearchTurn = memo(function ResearchTurn({
               : '本轮模型 · ' + turn.modelUsed}
           </div>
         )}
+      {!turn.check?.explicit && turn.modelUsed === 'deterministic-fallback' && !turn.stopped && (
+        <div className="excerpt-warn turn-recover" role="status">
+          <span>
+            <strong>{turn.serviceMessage ?? '模型没有返回完整回答。'}</strong>
+            {turn.excerpts?.length
+              ? '仅显示本地证据，可核对原文。'
+              : '未生成回答，请核对文献范围。'}
+          </span>
+          {turn.restorable && (
+            <button
+              type="button"
+              onClick={onRestore}
+              disabled={!onRestore}
+              title={
+                onRestore ? '仅填入输入框，不会自动发送' : '输入栏为空、无附件且未生成时可填回'
+              }
+            >
+              填回问题
+            </button>
+          )}
+        </div>
+      )}
       {!!lookup.length && (
         <div className="sw-catalogue">
           <strong>
@@ -427,26 +479,28 @@ export const ResearchTurn = memo(function ResearchTurn({
           }
         />
       )}
-      {turn.isolated && turn.check && (turn.review || onReview) && (
-        <button
-          type="button"
-          className="review-jump"
-          onClick={(e) => {
-            const target = e.currentTarget
-              .closest('article')
-              ?.querySelector<HTMLDetailsElement>('.claim-review');
-            if (target) {
-              target.open = true;
-              target.querySelector('summary')?.focus();
-              target.scrollIntoView?.({ block: 'center' });
-            } else onReview?.(turn.id);
-          }}
-        >
-          <CircleAlert size={16} />
-          模型稿已隔离 · 原文可查{' '}
-          <span>{turn.review ? '核对 ' + turn.review.items.length + ' 项' : '查看审计'} ↓</span>
-        </button>
-      )}
+      {turn.isolated &&
+        (turn.check || turn.comparison || turn.goals) &&
+        (turn.review || onReview) && (
+          <button
+            type="button"
+            className="review-jump"
+            onClick={(e) => {
+              const target = e.currentTarget
+                .closest('article')
+                ?.querySelector<HTMLDetailsElement>('.claim-review');
+              if (target) {
+                target.open = true;
+                target.querySelector('summary')?.focus();
+                target.scrollIntoView?.({ block: 'center' });
+              } else onReview?.(turn.id);
+            }}
+          >
+            <CircleAlert size={16} />
+            模型稿已隔离 · 原文可查{' '}
+            <span>{turn.review ? '核对 ' + turn.review.items.length + ' 项' : '查看审计'} ↓</span>
+          </button>
+        )}
       {turn.check && upload && onNote && (
         <ConsistencyPanel
           check={turn.check}
@@ -469,6 +523,7 @@ export const ResearchTurn = memo(function ResearchTurn({
               <p>
                 {turn.scopeLabel && turn.scopeLabel + ' · '}
                 首批原文覆盖 {turn.comparison.count} / {turn.comparison.total} 篇
+                {turn.comparison.count === turn.comparison.total && ' · 片段命中，需逐项核对'}
                 {turn.comparison.count < turn.comparison.total && ' · 其余文献尚缺直接证据'}
               </p>
               {!turn.goals && turn.comparison.passages.length <= 2 && (
@@ -608,28 +663,6 @@ export const ResearchTurn = memo(function ResearchTurn({
             <button className="turn-audit" type="button" onClick={onRestore} disabled={!onRestore}>
               填回问题
             </button>
-          )}
-          {turn.modelUsed === 'deterministic-fallback' && !turn.stopped && (
-            <div className="excerpt-warn turn-recover" role="status">
-              <span>
-                <strong>{turn.serviceMessage ?? '模型没有返回完整回答。'}</strong>
-                {turn.excerpts?.length
-                  ? '仅显示本地证据，可核对原文。'
-                  : '未生成回答，请核对文献范围。'}
-              </span>
-              {turn.restorable && (
-                <button
-                  type="button"
-                  onClick={onRestore}
-                  disabled={!onRestore}
-                  title={
-                    onRestore ? '仅填入输入框，不会自动发送' : '输入栏为空、无附件且未生成时可填回'
-                  }
-                >
-                  填回问题
-                </button>
-              )}
-            </div>
           )}
           {turn.excerpts?.length ? (
             <div className="extracts">

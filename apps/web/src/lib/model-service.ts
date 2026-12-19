@@ -122,6 +122,7 @@ export function modelDeadline(
   if (parent?.aborted) cancel();
   const timeout = () => controller.abort(new Error('模型响应超时，请稍后重试。'));
   const managedEvidence = managedDeepSeek && evidence;
+  const startedAt = Date.now();
   let timer = setTimeout(
     timeout,
     managedEvidence
@@ -134,6 +135,18 @@ export function modelDeadline(
   );
   return {
     signal: controller.signal,
+    connected() {
+      if (!managedEvidence) {
+        this.progress();
+        return;
+      }
+      // A gateway can return headers well before the first model token.
+      clearTimeout(timer);
+      timer = setTimeout(
+        timeout,
+        Math.max(25_000, EVIDENCE_OPEN_MS - (Date.now() - startedAt)) + CLIENT_GRACE_MS,
+      );
+    },
     progress(awaitingSynthesis = false) {
       clearTimeout(timer);
       timer = setTimeout(

@@ -192,6 +192,14 @@ function prose(
   if (!/\d/.test(sentence)) return;
   const metrics = Array.from(sentence.matchAll(measure));
   if (!metrics.length) return;
+  // A target, denial or one-sided bound is not an observed point estimate.
+  // Keep the source readable, but never pass these values to the draft as results.
+  if (
+    /\b(?:(?:did|does|do|could|can|was|were|is|has|have)\s+not|never|failed to|didn't|couldn't)\s+(?:achiev\w*|reach\w*|attain\w*|obtain\w*|yield\w*|exceed\w*|report\w*|equal\w*)\b|\b(?:target|desired|expected|planned|required|minimum required)\s+(?:(?:test|validation|training|macro|micro)\s+)?(?:accuracy|precision|recall|f1|auc|bleu|latency)\b|\b(?:at least|at most|no more than|no less than|above|below|greater than|less than|target of)\s*\d|(?:并非|未达到?|没有达到|未取得|并未达到|不低于|不高于|至少|至多|目标为|期望为)\s*\d|(?:目标|预期|期望)(?:测试|验证)?(?:准确率|精确率|召回率|延迟)/i.test(
+      sentence,
+    )
+  )
+    return;
   // A change measured in points is not a score. Reject both word orders,
   // including a split across PDF lines (e.g. "0.2 accuracy points").
   if (
@@ -388,8 +396,52 @@ function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) =
     if (!heading) continue;
     const window = lines.slice(i, i + 8);
     const cells = pageCells?.filter((c) => c.table.match(/\d+/)?.[0] === heading[1]) ?? [];
-    // Linearized tables are safe only with one explicit metric, one named row
-    // and a single value. Never infer missing slots from a multi-column row.
+    // Some PDFs have ragged spacing but complete row tokens. Only accept a
+    // single, flat, unique metric header with at least two corroborated
+    // full-width rows. A gap or duplicate leaf disables this fallback.
+    if (!cells.length && !lower.size && source.tableRows?.length) {
+      const line = window[1] ?? '';
+      const labels = Array.from(
+        line.matchAll(/\b(?:Accuracy|Precision|Recall|F1|AUC)\b(?:\s*\(%\))?/gi),
+        (m) => m[0],
+      );
+      if (
+        labels.length >= 2 &&
+        labels.length <= 6 &&
+        new Set(labels.map((label) => label.split(/[ (%]/)[0]!.toLowerCase())).size ===
+          labels.length &&
+        line === 'Model ' + labels.join(' ')
+      ) {
+        const complete: string[][] = [];
+        for (const raw of lines.slice(i + 2, i + 42)) {
+          const parts = source.tableRows.find((r) => r.join(' ') === raw);
+          if (!parts) break;
+          if (
+            parts.length !== labels.length + 1 ||
+            !/^(?:Model )?[A-Z][\w-]{1,20}$/.test(parts[0]!) ||
+            !parts.slice(1).every((v) => /^\d+(?:\.\d+)?%?$/.test(v))
+          ) {
+            complete.length = 0;
+            break;
+          }
+          complete.push(parts);
+        }
+        if (complete.length >= 2 && new Set(complete.map((r) => r[0])).size === complete.length) {
+          for (const row of complete)
+            labels.forEach((column, j) =>
+              cells.push({
+                table: heading[0],
+                column,
+                row: row[0]!,
+                slot: j + 1,
+                value: row[j + 1]!,
+                line: row.join(' '),
+              }),
+            );
+        }
+      }
+    }
+    // Plain text without table geometry still needs one unambiguous value.
     if (!cells.length && !lower.size) {
       const header = window[1]?.match(
         /^(?:Model|Method|模型|方法)\s+(Accuracy|Precision|Recall|F1|AUC|准确率|召回率|精确率)(\s*\(%\))?$/i,
@@ -451,7 +503,17 @@ function tableRecords(lines: string[], source: PdfPage, push: (o: Observation) =
         }
       }
       const namedRow = /^(?:our|google|previous|baseline|pretrained)\s/i.test(cell.row);
-      const scope = namedRow ? cell.row : subject(cell.row),
+      // A bare row label is a model only under an explicit Model header.
+      // Preserve the exact line/row for jumping to the original cell.
+      const shortModel =
+        /^[A-Z][a-z][\w-]{1,17}$/.test(cell.row) &&
+        !/^(?:Mean|Average|Baseline|Overall|Total|Test|Train|Dev|Validation|Ours|Best)$/i.test(
+          cell.row,
+        ) &&
+        window.slice(1, 3).some((line) => /^Model\s+/i.test(line));
+      const scope = namedRow
+          ? cell.row
+          : subject(cell.row) || (shortModel ? 'model ' + cell.row.toLowerCase() : ''),
         variant = variantOf(cell.row);
       if (!scope && !variant) continue;
       push({
