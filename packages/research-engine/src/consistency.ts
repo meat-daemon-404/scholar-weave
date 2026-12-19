@@ -195,7 +195,7 @@ function prose(
   // A target, denial or one-sided bound is not an observed point estimate.
   // Keep the source readable, but never pass these values to the draft as results.
   if (
-    /\b(?:(?:did|does|do|could|can|was|were|is|has|have)\s+not|never|failed to|didn't|couldn't)\s+(?:achiev\w*|reach\w*|attain\w*|obtain\w*|yield\w*|exceed\w*|report\w*|equal\w*)\b|\b(?:target|desired|expected|planned|required|minimum required)\s+(?:(?:test|validation|training|macro|micro)\s+)?(?:accuracy|precision|recall|f1|auc|bleu|latency)\b|\b(?:at least|at most|no more than|no less than|above|below|greater than|less than|target of)\s*\d|(?:并非|未达到?|没有达到|未取得|并未达到|不低于|不高于|至少|至多|目标为|期望为)\s*\d|(?:目标|预期|期望)(?:测试|验证)?(?:准确率|精确率|召回率|延迟)/i.test(
+    /\b(?:(?:did|does|do|could|can|was|were|is|has|have)\s+not|never|failed to|didn't|couldn't)\s+(?:achiev\w*|reach\w*|attain\w*|obtain\w*|yield\w*|exceed\w*|report\w*|equal\w*)\b|\b(?:target|desired|expected|planned|required|minimum required)\s+(?:(?:test|validation|training|macro|micro)\s+)?(?:accuracy|precision|recall|f1|auc|bleu|latency)\b|(?:目标|预期|期望)(?:测试|验证)?(?:准确率|精确率|召回率|延迟)/i.test(
       sentence,
     )
   )
@@ -289,6 +289,14 @@ function prose(
     // absolute measurement. Test both ends, including units inside the range.
     const prefix = sentence.slice(0, numberAt);
     const suffix = sentence.slice(numberAt + value.length);
+    // Bounds qualify their own quantity. A later limit on training cost
+    // must not erase a measured score from the same sentence.
+    if (
+      /(?:\b(?:at least|at most|no more than|no less than|above|below|greater than|less than|target of)|并非|未达到?|没有达到|未取得|并未达到|不低于|不高于|至少|至多|目标为|期望为)\s*$/i.test(
+        prefix,
+      )
+    )
+      continue;
     if (/^\s+\d+(?:\.\d+)?\s*(?:%|％|[。,.]|$)/.test(suffix) || /(?:^|[^\w])\d\s+$/.test(prefix))
       continue;
     if (

@@ -237,3 +237,30 @@ it('keeps the evaluation split independent of the training sample budget', () =>
   expect(compare(first, trial('8,000', 'test', '90.2')).some((g) => g.differs)).toBe(false);
   expect(compare(first, trial('5,000', 'validation', '90.2')).some((g) => g.differs)).toBe(false);
 });
+
+it('keeps measured BLEU when a later bound applies to cost and never compares the bound as a score', () => {
+  const abstract =
+    'On the WMT 2014 English-to-French translation task, our big model achieves a BLEU score of 41.8.';
+  const result =
+    'On the WMT 2014 English-to-French translation task, our big model achieves a BLEU score of 41.0, outperforming previous models, with less than 1 / 4 the training cost.';
+  const report = scanConsistency([
+    page(1, 'Abstract\n' + abstract.replace('big model', 'model')),
+    page(
+      8,
+      'Table 2: newstest2014\nBLEU\nModel EN-DE EN-FR\nTransformer (base) 27.3 38.1\nTransformer (big) 28.4 41.8\n6.1 Machine Translation\n' +
+        result,
+    ),
+  ]);
+  expect(report.groups.find((g) => g.differs)?.records.map((r) => [r.page, r.value])).toEqual([
+    [1, '41.8'],
+    [8, '41.8'],
+    [8, '41.0'],
+  ]);
+  expect(
+    compare(abstract, result).some((g) => g.differs && g.records.some((r) => r.value === '41.0')),
+  ).toBe(true);
+  expect(
+    compare(abstract, result.replace('of 41.0', 'of at least 41.0')).some((g) => g.differs),
+  ).toBe(false);
+  expect(compare('准确率为 91%。', '准确率至少 89%。').some((g) => g.differs)).toBe(false);
+});
