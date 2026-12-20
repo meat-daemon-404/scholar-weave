@@ -1540,8 +1540,6 @@
   .consistency:is([data-review-state='difference'], [data-review-state='conditions'], [data-review-state='uncertain'])
     .cons-result
     h3 {
-    padding-inline-end: 8px;
-    border-radius: 0 7px 7px 0;
     background: color-mix(in srgb, var(--cons-state-wash) 72%, transparent);
   }
   .consistency .cons-foot {
