@@ -154,4 +154,5 @@ test('compact citation keeps the PDF line, extracted measurement and return acti
   for (const reading of await report.locator('.cons-entry > button').all()) {
     await expect(reading).toBeInViewport({ ratio: 0.99 });
   }
+  if (isMobile) await expect(report.locator('.cons-foot')).toBeInViewport({ ratio: 0.99 });
 });
