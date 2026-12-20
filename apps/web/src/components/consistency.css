@@ -2138,6 +2138,8 @@
     position: sticky;
     bottom: 0;
     z-index: 4;
+    background: var(--card);
+    border-top: 1px solid var(--line);
     padding-bottom: max(8px, env(safe-area-inset-bottom));
     box-shadow: 0 -10px 18px color-mix(in srgb, var(--card) 78%, transparent);
   }
