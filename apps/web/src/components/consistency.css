@@ -1520,6 +1520,34 @@
   background: transparent;
   box-shadow: none;
 }
+@container report (max-width: 540px) {
+  /* Touch feedback stays inside the existing boxes, so selecting a source
+     never shifts the evidence stack or the mobile scroll position. */
+  .consistency .cons-grid button,
+  .consistency .cons-nav button,
+  .consistency .cons-foot button {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .consistency .cons-grid button:active,
+  .consistency .cons-nav button:active,
+  .consistency .cons-foot button:active {
+    transform: translateY(1px);
+  }
+  .consistency .cons-grid button[data-selected='true'] {
+    box-shadow: inset 3px 0 currentColor, 0 0 0 1px currentColor;
+  }
+  .consistency:is([data-review-state='difference'], [data-review-state='conditions'], [data-review-state='uncertain'])
+    .cons-result
+    h3 {
+    padding-inline-end: 8px;
+    border-radius: 0 7px 7px 0;
+    background: color-mix(in srgb, var(--cons-state-wash) 72%, transparent);
+  }
+  .consistency .cons-foot {
+    gap: 6px;
+  }
+}
 @container report (max-width:540px) {
   .consistency .cons-grid .cons-split {
     display: none;
