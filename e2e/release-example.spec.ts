@@ -139,6 +139,9 @@ test('compact citation keeps the PDF line, extracted measurement and return acti
   }
   await back.click();
   await expect(source).toBeFocused();
+  await expect
+    .poll(() => source.locator(':scope > span:first-child').evaluate((el) => getComputedStyle(el).color))
+    .not.toBe('rgb(255, 255, 255)');
   await expect(report.locator('.cons-verdict')).toContainText('不直接计算差值');
   await expect(report.locator('.cons-verdict')).toBeInViewport({ ratio: 1 });
   if (!isMobile)
