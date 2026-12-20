@@ -1187,6 +1187,11 @@ export function ConsistencyPanel({
                     aria-label={
                       (check.demo && !paper ? '载入原件并定位' : '定位') +
                       recordLabel(o) +
+                      (pair && i > 0
+                        ? values[i - 1] === values[i]
+                          ? ' · 与上一处读数相同'
+                          : ' · 与上一处读数不同'
+                        : '') +
                       ' · 点击打开原文 · ' +
                       o.value +
                       o.unit
