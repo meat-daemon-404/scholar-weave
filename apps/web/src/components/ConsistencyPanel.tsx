@@ -1187,7 +1187,7 @@ export function ConsistencyPanel({
                     aria-label={
                       (check.demo && !paper ? '载入原件并定位' : '定位') +
                       recordLabel(o) +
-                      ' · ' +
+                      ' · 点击打开原文 · ' +
                       o.value +
                       o.unit
                     }

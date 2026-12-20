@@ -1598,6 +1598,20 @@
   .consistency .cons-grid button[aria-current='location'] > span:first-child {
     font-weight: 650;
   }
+  .consistency .cons-grid button[aria-current='location'] > span:first-child::before {
+    content: '当前原文';
+    flex: none;
+    align-self: center;
+    padding: 2px 5px;
+    border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+    border-radius: 999px;
+    color: currentColor;
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.25;
+    letter-spacing: 0;
+  }
 }
 
 /* The source and its inclusion control form one evidence strip. */
