@@ -1585,6 +1585,7 @@
   }
   .consistency .cons-grid button[aria-current='location'] .cons-excerpt {
     color: var(--ink);
+    box-shadow: inset 2px 0 currentColor;
   }
   .consistency .cons-grid button[aria-current='location'] {
     border-color: color-mix(in srgb, currentColor 48%, var(--line));
