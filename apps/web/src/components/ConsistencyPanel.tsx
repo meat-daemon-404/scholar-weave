@@ -1204,7 +1204,14 @@ export function ConsistencyPanel({
                       {inferred && o.kind === 'abstract' && !o.variant && (
                         <small className="cons-inferred">型号推定</small>
                       )}
-                      {!unavailable && <ArrowUpRight size={15} />}
+                      {!unavailable && (
+                        <>
+                          <small aria-hidden="true" className="cons-source-action">
+                            {picked === i ? '当前原文' : '打开原文'}
+                          </small>
+                          <ArrowUpRight size={15} />
+                        </>
+                      )}
                     </span>
                     <strong>
                       {protocol ? o.conditions?.陈述 : o.value}

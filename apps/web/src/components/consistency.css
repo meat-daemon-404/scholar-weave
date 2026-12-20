@@ -1598,8 +1598,8 @@
   .consistency .cons-grid button[aria-current='location'] > span:first-child {
     font-weight: 650;
   }
-  .consistency .cons-grid button[aria-current='location'] > span:first-child::before {
-    content: '当前原文';
+  .consistency .cons-grid button .cons-source-action {
+    display: inline-flex;
     flex: none;
     align-self: center;
     padding: 2px 5px;
@@ -1690,6 +1690,9 @@
 .consistency .cons-grid button > span:first-child {
   overflow-wrap: anywhere;
   white-space: normal;
+}
+.cons-source-action {
+  display: none;
 }
 .consistency .cons-grid button[data-selected='true'] .cons-excerpt mark {
   color: inherit;
