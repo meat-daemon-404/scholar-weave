@@ -1579,6 +1579,13 @@
     flex: none;
     opacity: 0.68;
   }
+  .consistency .cons-grid button[aria-current='location'] > span:first-child svg {
+    color: currentColor;
+    opacity: 1;
+  }
+  .consistency .cons-grid button[aria-current='location'] .cons-excerpt {
+    color: var(--ink);
+  }
 }
 
 /* The source and its inclusion control form one evidence strip. */
