@@ -1612,6 +1612,14 @@
     line-height: 1.25;
     letter-spacing: 0;
   }
+  /* The selected source is the return target. Use a filled state badge so it
+     reads instantly on a phone without adding a row or changing card height. */
+  .consistency .cons-grid button[aria-current='location'] .cons-source-action {
+    color: var(--cta-ink);
+    background: var(--cons-state);
+    border-color: var(--cons-state);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--cons-state) 22%, transparent);
+  }
 }
 
 /* The source and its inclusion control form one evidence strip. */
