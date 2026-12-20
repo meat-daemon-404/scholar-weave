@@ -1342,6 +1342,173 @@
 .consistency .cons-grid button[data-selected='true'] .cons-split {
   color: inherit;
 }
+
+/* Evidence-first hierarchy for the contradiction review surface. The state
+   rail is derived from the detector's existing data attributes, so it adds
+   orientation without changing the verdict or provenance model. */
+.consistency {
+  position: relative;
+  --cons-state: var(--accent);
+  --cons-state-wash: var(--accent-soft);
+}
+.consistency::before {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  inset: 0 0 auto;
+  block-size: 3px;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--cons-state), color-mix(in srgb, var(--cons-state) 28%, transparent));
+}
+.consistency[data-review-state='difference'] {
+  --cons-state: var(--gold);
+  --cons-state-wash: var(--gold-wash);
+}
+.consistency[data-review-state='conditions'],
+.consistency[data-review-state='uncertain'] {
+  --cons-state: var(--gold);
+  --cons-state-wash: var(--gold-wash);
+}
+.consistency[data-review-state='unreadable'],
+.consistency[data-review-state='unmatched'],
+.consistency[data-review-state='unaligned'] {
+  --cons-state: var(--ink-3);
+  --cons-state-wash: var(--surface-1);
+}
+.consistency[data-review-state='aligned'] {
+  --cons-state: var(--teal);
+  --cons-state-wash: var(--teal-wash);
+}
+.consistency[data-explicit='true'] .cons-head {
+  padding-top: 14px;
+}
+.consistency[data-explicit='true'] .cons-result {
+  margin: 0 -4px 5px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--cons-state) 18%, var(--line-field));
+  border-radius: 13px;
+  background: linear-gradient(105deg, var(--cons-state-wash), var(--card) 72%);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--card) 80%, transparent);
+}
+.consistency[data-explicit='true'] .cons-result h3 {
+  color: var(--cons-state);
+}
+.consistency[data-explicit='true'] .cons-result h3::after {
+  content: '';
+  display: inline-block;
+  inline-size: 7px;
+  block-size: 7px;
+  margin-inline-start: 9px;
+  vertical-align: 0.2em;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 12%, transparent);
+}
+.cons-nav {
+  padding: 3px;
+  border: 1px solid var(--line-field);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-1) 78%, var(--card));
+}
+.cons-nav .cons-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 32px;
+  padding-inline: 4px;
+  border-radius: 7px;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.cons-nav .cons-jump select {
+  max-width: min(34cqi, 280px);
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font: 550 12px/1.2 var(--font-sans);
+  cursor: pointer;
+}
+.cons-nav .cons-jump:focus-within {
+  box-shadow: 0 0 0 2px var(--color-focus);
+}
+.cons-grid {
+  scroll-snap-type: y proximity;
+  overscroll-behavior: contain;
+  scrollbar-color: color-mix(in srgb, var(--cons-state) 42%, var(--line)) transparent;
+}
+.cons-entry {
+  scroll-snap-align: start;
+}
+.cons-entry:focus-within {
+  filter: drop-shadow(0 5px 10px color-mix(in srgb, var(--cons-state) 12%, transparent));
+}
+.cons-grid button {
+  background: linear-gradient(145deg, var(--wash), color-mix(in srgb, var(--cons-state-wash) 32%, var(--wash)));
+}
+.cons-grid button[data-secondary='true'] {
+  background: linear-gradient(145deg, var(--gold-wash), color-mix(in srgb, var(--gold-wash) 48%, var(--wash)));
+}
+.cons-entry .cons-pick {
+  transition: background-color 0.16s, color 0.16s, border-color 0.16s;
+}
+.cons-entry .cons-pick:hover {
+  color: var(--cons-state);
+  background: var(--cons-state-wash);
+}
+.cons-basis.cons-verdict {
+  border-inline-start-width: 4px;
+  border-inline-start-color: var(--cons-state);
+  background: linear-gradient(90deg, var(--cons-state-wash), transparent 86%);
+}
+.cons-foot {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--card) 88%, transparent), var(--card));
+}
+@container report (max-width: 540px) {
+  .consistency[data-explicit='true'] .cons-result {
+    margin-inline: -2px;
+    padding: 9px 10px;
+  }
+  .cons-nav {
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .cons-nav .cons-jump {
+    min-width: 0;
+    flex: 1;
+  }
+  .cons-nav .cons-jump select {
+    max-width: none;
+    width: 100%;
+  }
+}
+@media (max-height: 830px) {
+  .consistency[data-explicit='true'] .cons-head {
+    padding-top: 12px;
+  }
+  .consistency[data-explicit='true'] .cons-result {
+    margin: 0 -2px 2px;
+    padding: 5px 10px;
+  }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .consistency[data-explicit='true'] .cons-result {
+    margin: 0;
+    padding: 3px 8px;
+  }
+  .consistency[data-explicit='true'] .cons-result h3::after {
+    inline-size: 6px;
+    block-size: 6px;
+    margin-inline-start: 6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .consistency .cons-entry .cons-pick,
+  .consistency .cons-grid button {
+    transition: none;
+  }
+}
 @container report (max-width:540px) {
   .consistency .cons-grid .cons-split {
     display: none;

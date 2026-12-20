@@ -53,17 +53,36 @@
   transform: translateY(1px);
 }
 .workspace-bar {
+  position: relative;
+  z-index: 20;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 10px;
   padding-inline: clamp(14px, 1.5vw, 30px);
   min-height: 64px;
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 94%, var(--accent-soft));
   border-bottom: 1px solid var(--line);
   white-space: nowrap;
   color: var(--ink-2);
   font-size: 14px;
+  box-shadow: 0 8px 24px -22px rgb(20 54 120 / 0.48);
+}
+.workspace-bar::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: -1px;
+  block-size: 2px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--accent) 48%, transparent) 34%,
+    color-mix(in srgb, var(--teal) 44%, transparent) 72%,
+    transparent 100%
+  );
+  opacity: 0.42;
 }
 .brand-block {
   width: min(100%, calc(var(--shelf-width) - 34px));
@@ -156,7 +175,7 @@
   font-size: 13px;
   font-weight: 550;
   border: 1px solid var(--line);
-  background: var(--card);
+  background: color-mix(in srgb, var(--card) 88%, var(--accent-soft));
   border-radius: var(--r-pill);
   margin-right: 8px;
 }
@@ -186,6 +205,14 @@
 .model-select i[data-online='true'] {
   background: #0daf81;
   box-shadow: 0 0 0 3px rgb(13 175 129/0.11);
+}
+.model-select:has(i[data-online='true']) {
+  border-color: color-mix(in srgb, var(--teal) 34%, var(--line));
+  background: color-mix(in srgb, var(--teal-wash) 54%, var(--card));
+}
+.model-select:has(i[data-failed='true']) {
+  border-color: color-mix(in srgb, var(--gold) 48%, var(--line));
+  background: color-mix(in srgb, var(--gold-wash) 62%, var(--card));
 }
 :is(.icon-action, .model-select, .studio-bar button, .paper-actions button):hover {
   background: var(--surface-hover);
@@ -1048,9 +1075,17 @@
     grid-row: 2;
     min-height: 38px;
     gap: 2px;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior-inline: contain;
+  }
+  .workspace-nav::-webkit-scrollbar {
+    display: none;
   }
   .workspace-nav button {
-    flex: 1;
+    flex: 0 0 auto;
+    min-width: 68px;
     padding: 0;
     min-height: 36px;
     font-size: 13px;

@@ -729,6 +729,21 @@ export function ConsistencyPanel({
       data-conditional={!!differences.length}
       data-protocol={protocol}
       data-demo={check.demo}
+      data-review-state={
+        unreadable
+          ? 'unreadable'
+          : !group
+            ? differentSubjects
+              ? 'unaligned'
+              : 'unmatched'
+            : review === '实验条件不同' || group.status === 'conditions'
+              ? 'conditions'
+              : review === '需核对解析' || group.status === 'uncertain'
+                ? 'uncertain'
+                : group.differs
+                  ? 'difference'
+                  : 'aligned'
+      }
     >
       <div className="cons-head">
         {onDismissExample && !paper && (
