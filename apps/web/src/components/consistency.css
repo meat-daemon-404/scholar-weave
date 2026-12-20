@@ -2080,6 +2080,10 @@
     border-color: color-mix(in srgb, currentColor 42%, var(--line));
     background: color-mix(in srgb, currentColor 7%, var(--card));
   }
+  .consistency .cons-grid button[aria-current='location'] .cons-excerpt {
+    color: var(--ink);
+    box-shadow: inset 2px 0 currentColor;
+  }
   .consistency .cons-grid button[aria-current='location'] .cons-source-action {
     display: inline-flex;
     flex: none;
