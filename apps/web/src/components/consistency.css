@@ -1693,6 +1693,7 @@
 }
 .cons-source-action {
   display: none;
+  white-space: nowrap;
 }
 .consistency .cons-grid button[data-selected='true'] .cons-excerpt mark {
   color: inherit;
