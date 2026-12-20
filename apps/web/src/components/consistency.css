@@ -1537,6 +1537,16 @@
   .consistency .cons-grid button[data-selected='true'] {
     box-shadow: inset 3px 0 currentColor, 0 0 0 1px currentColor;
   }
+  .consistency .cons-grid {
+    scroll-padding-block: 10px;
+  }
+  .consistency .cons-entry {
+    scroll-margin-block: 10px;
+  }
+  .consistency .cons-grid button:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: -4px;
+  }
   .consistency:is([data-review-state='difference'], [data-review-state='conditions'], [data-review-state='uncertain'])
     .cons-result
     h3 {

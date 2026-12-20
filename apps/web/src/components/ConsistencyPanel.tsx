@@ -1193,6 +1193,7 @@ export function ConsistencyPanel({
                     }
                     onClick={() => open(o, i)}
                     data-selected={picked === i}
+                    aria-current={picked === i ? 'location' : undefined}
                     data-precision={!protocol && !method && o.value.length > 5}
                     data-fetch-target={i === fetchIndex ? true : undefined}
                     data-secondary={pair && values[i] !== values[0]}
