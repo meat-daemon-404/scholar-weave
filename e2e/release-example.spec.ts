@@ -45,6 +45,7 @@ test('dark keyboard review exposes both readings and returns to the disclosure w
     r.fulfill({ json: { defaultLlmConfigured: false } }),
   );
   await page.goto('/');
+  if (isMobile) await expect(page.locator('.workspace-nav button').last()).toBeInViewport({ ratio: 1 });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   const file = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: '导入我的论文' }).press('Enter');
