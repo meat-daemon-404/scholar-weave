@@ -1571,6 +1571,15 @@
     white-space: nowrap;
   }
 }
+@container report (min-width:360px) and (max-width:540px) {
+  /* Keep a quiet source affordance on normal phones. The 320px layout still
+     hides it to protect the measured reading and excerpt from wrapping. */
+  .consistency .cons-grid button > span:first-child svg {
+    display: block;
+    flex: none;
+    opacity: 0.68;
+  }
+}
 
 /* The source and its inclusion control form one evidence strip. */
 .cons-entry {
