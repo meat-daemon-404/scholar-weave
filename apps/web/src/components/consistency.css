@@ -2025,6 +2025,19 @@
   }
 }
 
+/* On a phone, opening the source is the clearest next action after reading
+   the detector's evidence. Give it a full-width touch target without adding a
+   new row to the evidence cards themselves. */
+@container report (max-width:540px) {
+  .consistency .cons-foot:has(.cons-open-source) {
+    align-items: stretch;
+  }
+  .consistency .cons-foot .cons-open-source {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+}
+
 /* Keep the source and the value on one line on short presentation screens.
    Leave room for the online disclosure below the composer. */
 @media (max-height: 800px) and (min-width: 801px) {
