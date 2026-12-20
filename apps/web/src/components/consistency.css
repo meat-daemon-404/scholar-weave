@@ -1586,6 +1586,12 @@
   .consistency .cons-grid button[aria-current='location'] .cons-excerpt {
     color: var(--ink);
     box-shadow: inset 2px 0 currentColor;
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--cons-state-wash) 62%, transparent),
+      transparent 72%
+    );
+    border-radius: 0 4px 4px 0;
   }
   .consistency .cons-grid button[aria-current='location'] {
     border-color: color-mix(in srgb, currentColor 48%, var(--line));
@@ -2083,6 +2089,12 @@
   .consistency .cons-grid button[aria-current='location'] .cons-excerpt {
     color: var(--ink);
     box-shadow: inset 2px 0 currentColor;
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--cons-state-wash) 62%, transparent),
+      transparent 72%
+    );
+    border-radius: 0 4px 4px 0;
   }
   .consistency .cons-grid button[aria-current='location'] .cons-source-action {
     display: inline-flex;
