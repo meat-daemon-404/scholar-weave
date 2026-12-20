@@ -2143,6 +2143,26 @@
     padding-bottom: max(8px, env(safe-area-inset-bottom));
     box-shadow: 0 -10px 18px color-mix(in srgb, var(--card) 78%, transparent);
   }
+  .chat-pane[data-inspecting='true']
+    .consistency:not(:has(.cons-queue))
+    .cons-foot:has(.manual-toggle):has(.cons-write) {
+    gap: 3px 5px;
+    padding-top: 4px;
+    padding-bottom: max(4px, env(safe-area-inset-bottom));
+  }
+  .chat-pane[data-inspecting='true']
+    .consistency:not(:has(.cons-queue))
+    .cons-foot:has(.manual-toggle)
+    button,
+  .chat-pane[data-inspecting='true']
+    .consistency:not(:has(.cons-queue))
+    .cons-foot:has(.manual-toggle)
+    .cons-review
+    select {
+    min-height: 36px;
+    padding-block: 1px;
+    font-size: 12px;
+  }
 }
 
 /* Keep the source and the value on one line on short presentation screens.
