@@ -1383,8 +1383,8 @@
   padding-top: 14px;
 }
 .consistency[data-explicit='true'] .cons-result {
-  margin: 0 -4px 5px;
-  padding: 12px 14px;
+  margin: 0 -2px 2px;
+  padding: 4px 10px;
   border: 1px solid color-mix(in srgb, var(--cons-state) 18%, var(--line-field));
   border-radius: 13px;
   background: linear-gradient(105deg, var(--cons-state-wash), var(--card) 72%);
@@ -1392,17 +1392,6 @@
 }
 .consistency[data-explicit='true'] .cons-result h3 {
   color: var(--cons-state);
-}
-.consistency[data-explicit='true'] .cons-result h3::after {
-  content: '';
-  display: inline-block;
-  inline-size: 7px;
-  block-size: 7px;
-  margin-inline-start: 9px;
-  vertical-align: 0.2em;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 12%, transparent);
 }
 .cons-nav {
   padding: 3px;
@@ -1467,8 +1456,8 @@
 }
 @container report (max-width: 540px) {
   .consistency[data-explicit='true'] .cons-result {
-    margin-inline: -2px;
-    padding: 9px 10px;
+    margin-inline: 0;
+    padding: 3px 6px;
   }
   .cons-nav {
     max-width: 100%;
@@ -1488,19 +1477,14 @@
     padding-top: 12px;
   }
   .consistency[data-explicit='true'] .cons-result {
-    margin: 0 -2px 2px;
-    padding: 5px 10px;
+    margin: 0;
+    padding: 2px 6px;
   }
 }
 @media (orientation: landscape) and (max-height: 520px) {
   .consistency[data-explicit='true'] .cons-result {
     margin: 0;
-    padding: 3px 8px;
-  }
-  .consistency[data-explicit='true'] .cons-result h3::after {
-    inline-size: 6px;
-    block-size: 6px;
-    margin-inline-start: 6px;
+    padding: 1px 6px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1508,6 +1492,33 @@
   .consistency .cons-grid button {
     transition: none;
   }
+}
+
+/* Keep the review controls at the same coordinates while the selected group
+   changes. The surface treatment is visual only and must not add a second
+   wrapping row on short phones. */
+.consistency[data-explicit='true'] .cons-result {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.consistency[data-explicit='true'] .cons-result h3 {
+  padding-inline-start: 10px;
+  border-inline-start: 3px solid var(--cons-state);
+}
+.cons-nav {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.cons-nav .cons-jump {
+  min-height: 0;
+  padding-inline: 0;
+  background: transparent;
+  box-shadow: none;
 }
 @container report (max-width:540px) {
   .consistency .cons-grid .cons-split {

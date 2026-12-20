@@ -1139,6 +1139,9 @@
   font-size: 15px;
 }
 @container (max-width: 460px) {
+  .proof-strip .proof-locations .proof-origin {
+    display: inline;
+  }
   .research-cover[data-compact='false'] .proof-read span {
     display: inline;
   }
