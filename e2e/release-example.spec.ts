@@ -5,6 +5,7 @@ test.use({ serviceWorkers: 'block' });
 
 test('the distributed J12 PDF distinguishes resolution changes without calling a model', async ({
   page,
+  isMobile,
 }) => {
   const outbound: string[] = [];
   await page.route('**/api/research/health', (route) =>
@@ -23,6 +24,7 @@ test('the distributed J12 PDF distinguishes resolution changes without calling a
     .click();
   const panel = page.locator('.consistency').last();
   await expect(panel.getByRole('heading', { name: '实验条件不同' })).toBeVisible();
+  if (isMobile) await expect(panel.locator('.cons-entry > button').first().locator('svg')).toBeVisible();
   await expect(panel).toContainText('不直接计算差值');
   await panel.locator('.comparison-detail summary').click();
   const sheet = panel.locator('.comparison-sheet');
