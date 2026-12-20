@@ -2038,6 +2038,23 @@
   }
 }
 
+/* The smallest phone keeps the other cards compact, while the active source
+   still exposes a visible return cue. The icon stays in the existing flex
+   line so the measured value and excerpt keep their original coordinates. */
+@container report (max-width:359px) {
+  .consistency .cons-grid button[aria-current='location'] > span:first-child svg {
+    display: block;
+    flex: none;
+    width: 13px;
+    height: 13px;
+    opacity: 1;
+  }
+  .consistency .cons-grid button[aria-current='location'] {
+    border-color: color-mix(in srgb, currentColor 42%, var(--line));
+    background: color-mix(in srgb, currentColor 7%, var(--card));
+  }
+}
+
 /* Keep the source and the value on one line on short presentation screens.
    Leave room for the online disclosure below the composer. */
 @media (max-height: 800px) and (min-width: 801px) {
