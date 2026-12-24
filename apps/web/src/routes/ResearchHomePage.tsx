@@ -223,7 +223,7 @@ export function ResearchHomePage({
             const contexts = report.querySelectorAll(
               '.cons-head, .cons-coverage, .cons-result, .cons-verdict',
             );
-            for (const context of [...contexts, sources[0]]) {
+            for (const context of [...contexts, sources.item(0)]) {
               const top = context.getBoundingClientRect().top;
               if (bottom - top > limit - region.top - 4) continue;
               if (top < region.top + 4) pane.scrollTop += top - region.top - 4;
