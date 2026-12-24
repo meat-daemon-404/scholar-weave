@@ -153,6 +153,12 @@ test('compact citation keeps the PDF line, extracted measurement and return acti
     });
   for (const reading of await report.locator('.cons-entry > button').all()) {
     await expect(reading).toBeInViewport({ ratio: 0.99 });
+    await expect.poll(() =>
+      reading.evaluate((el) => {
+        const { left, width, bottom } = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(left + width / 2, bottom - 5));
+      }),
+    ).toBe(true);
   }
   if (isMobile) await expect(report.locator('.cons-foot')).toBeInViewport({ ratio: 0.99 });
 });

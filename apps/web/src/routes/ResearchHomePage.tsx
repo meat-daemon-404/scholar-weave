@@ -213,13 +213,29 @@ export function ResearchHomePage({
             const bottom = Math.max(
               ...Array.from(sources, (el) => el.getBoundingClientRect().bottom),
             );
-            for (const context of report.querySelectorAll(
+            // Sticky controls occlude sources even inside the scroll viewport.
+            const tools = report.querySelector('.cons-foot');
+            const reserved =
+              tools && getComputedStyle(tools).position === 'sticky'
+                ? tools.getBoundingClientRect().height
+                : 0;
+            const limit = region.bottom - reserved - 4;
+            const contexts = report.querySelectorAll(
               '.cons-head, .cons-coverage, .cons-result, .cons-verdict',
-            )) {
+            );
+            for (const context of [...contexts, sources[0]]) {
               const top = context.getBoundingClientRect().top;
-              if (bottom - top + 8 > pane.clientHeight) continue;
+              if (bottom - top > limit - region.top - 4) continue;
               if (top < region.top + 4) pane.scrollTop += top - region.top - 4;
-              else if (bottom > region.bottom - 4) pane.scrollTop += bottom - region.bottom + 4;
+              else if (bottom > limit) pane.scrollTop += bottom - limit;
+              return;
+            }
+            if (reserved) {
+              const target = origin.getBoundingClientRect();
+              const start = region.top + 4;
+              if (target.top < start || target.height > limit - start)
+                pane.scrollTop += target.top - start;
+              else if (target.bottom > limit) pane.scrollTop += target.bottom - limit;
               return;
             }
           }
